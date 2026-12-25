@@ -3,7 +3,7 @@ import { type Models } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness, type ModelRef } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
-// The caller owns exclusive write access to the database for the session's lifetime.
+// The caller must ensure a single writer per store.
 export async function openPiSession(path: string, models: Models, model: ModelRef) {
   const context = BACKGROUND_CONTEXT;
   const storage = await openNodeSqliteStorage(path);
