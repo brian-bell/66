@@ -1,0 +1,24 @@
+[Unit]
+Description=66 personal assistant
+After=network.target
+
+[Service]
+Type=exec
+User=assistant66
+Group=assistant66
+WorkingDirectory=/opt/66
+Environment=NODE_ENV=production
+EnvironmentFile=-/etc/66/service.env
+ExecStart=/usr/bin/node /opt/66/dist/main.js
+Restart=on-failure
+RestartSec=5s
+StateDirectory=66
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
