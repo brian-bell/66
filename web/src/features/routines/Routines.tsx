@@ -8,9 +8,9 @@ import { createRoutine, morningRoutine, pauseSchedule, routineQuery, routinesQue
 import { BriefingRunList, briefingStatusLabels } from "../activity/Activity.tsx";
 import { RunBriefing } from "../briefing/RunBriefing.tsx";
 import { occurrenceLabel } from "./occurrenceLabel.ts";
+import { SourceCheckboxes, WeekdayCheckboxes } from "./RoutineCheckboxes.tsx";
 
 const states = { off: "Off", enabled: "Enabled", paused: "Paused" };
-const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const googleStatuses = {
   connected: "Connected",
   disconnected: "Connection required",
@@ -58,7 +58,6 @@ export function Routines() {
 }
 
 const routineRoute = getRouteApi("/routines/$routineId");
-const sourceNames: Record<BriefingSourceId, string> = { calendar: "Calendar", gmail: "Gmail", github: "GitHub" };
 
 export function RoutineDetail() {
   const { routineId } = routineRoute.useParams();
@@ -114,13 +113,7 @@ function CreateRoutineForm({ timeZone, onCancel }: { timeZone?: string; onCancel
       </fieldset>
       <fieldset disabled={save.isPending}>
         <legend>Sources</legend>
-        <div className="routine-days">
-          {briefingSourceIds.map((id) => <label key={id}>
-            <input type="checkbox" checked={sourceIds.includes(id)} onChange={(event) => setSourceIds(
-              event.target.checked ? [...sourceIds, id] : sourceIds.filter((source) => source !== id))} />
-            {sourceNames[id]}
-          </label>)}
-        </div>
+        <SourceCheckboxes selected={sourceIds} onChange={setSourceIds} />
       </fieldset>
       <p className="muted">New routines have a weekday 8 AM schedule. You can edit it after saving.</p>
       <div className="routine-actions">
@@ -210,11 +203,6 @@ function ScheduleForm({ routine }: { routine: BriefingRoutine }) {
     save.reset();
   }
 
-  function toggleDay(day: number) {
-    const days = schedule.weekdays;
-    edit({ ...schedule, weekdays: days.includes(day) ? days.filter((value) => value !== day) : [...days, day].sort((a, b) => a - b) });
-  }
-
   const canSave = valid && Boolean(preview.data) && !preview.isError && !preview.isFetching && !save.isPending;
   return (
     <>
@@ -232,12 +220,7 @@ function ScheduleForm({ routine }: { routine: BriefingRoutine }) {
       }}>
         <fieldset disabled={save.isPending}>
           <legend>Days</legend>
-          <div className="routine-days">
-            {weekdays.map((name, index) => <label key={name}>
-              <input type="checkbox" checked={schedule.weekdays.includes(index + 1)} onChange={() => toggleDay(index + 1)} />
-              <span aria-hidden="true">{name.slice(0, 3)}</span><span className="sr-only">{name}</span>
-            </label>)}
-          </div>
+          <WeekdayCheckboxes selected={schedule.weekdays} onChange={(weekdays) => edit({ ...schedule, weekdays })} />
           <label htmlFor="routine-time">Local time · {routine.timeZone}</label>
           <input id="routine-time" type="time" value={schedule.localTime} required
             onChange={(event) => edit({ ...schedule, localTime: event.target.value })} />

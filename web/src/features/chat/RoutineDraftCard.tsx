@@ -2,16 +2,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CalendarDays, Pencil } from "lucide-react";
 import { useRef, useState } from "react";
-import { briefingSourceIds, routineNameLimit, type BriefingSourceId, type RoutineDraft,
+import { routineNameLimit, type RoutineDraft,
   type RoutineDraftPreview } from "../../../../shared/contracts/routine.ts";
 import { maxRoutineInstructions, maxRoutineSourceUrl, maxRoutineWebSources, routineSourceUrl,
   type WebSourceStatus } from "../../../../shared/contracts/routine-web.ts";
 import { confirmRoutineDraft, routineDraftQuery, routineQuery, routinesQuery, updateRoutineDraft } from "../../api/routine.ts";
 import { occurrenceLabel } from "../routines/occurrenceLabel.ts";
+import { routineSourceNames, SourceCheckboxes, weekdayNames, WeekdayCheckboxes } from "../routines/RoutineCheckboxes.tsx";
 import "./routine-draft.css";
 
-const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const sources: Record<BriefingSourceId, string> = { calendar: "Calendar", gmail: "Gmail", github: "GitHub" };
 const sourceStatus: Record<WebSourceStatus, string> = {
   readable: "Readable", reachable: "Needs readability check", unreachable: "Couldn’t reach",
   blocked: "Blocked", unsupported: "Unsupported content", empty: "No readable text",
@@ -22,9 +21,9 @@ function DraftDetails({ draft, preview }: RoutineDraftPreview) {
     <>
       <dl className="routine-draft-details">
         <dt>Schedule</dt>
-        <dd>{draft.schedule.weekdays.map((day) => days[day - 1]!.slice(0, 3)).join(", ")} · {draft.schedule.localTime} · {draft.timeZone}</dd>
+        <dd>{draft.schedule.weekdays.map((day) => weekdayNames[day - 1]!.slice(0, 3)).join(", ")} · {draft.schedule.localTime} · {draft.timeZone}</dd>
         {draft.instructions && <><dt>Report</dt><dd>{draft.instructions}</dd></>}
-        {draft.sourceIds.length > 0 && <><dt>Connected sources</dt><dd>{draft.sourceIds.map((source) => sources[source]).join(", ")}</dd></>}
+        {draft.sourceIds.length > 0 && <><dt>Connected sources</dt><dd>{draft.sourceIds.map((source) => routineSourceNames[source]).join(", ")}</dd></>}
         {!!draft.webSources?.length && <>
           <dt>Web sources</dt>
           <dd><ul className="routine-draft-web-list">
@@ -129,31 +128,12 @@ export function RoutineDraftCard({ threadId, entryId }: { threadId: number; entr
           </fieldset>
           <fieldset disabled={update.isPending}>
             <legend>Days</legend>
-            <div className="routine-days">
-              {days.map((name, index) => {
-                const day = index + 1;
-                const selected = draft.schedule.weekdays.includes(day);
-                return <label key={name}>
-                  <input type="checkbox" aria-label={name} checked={selected} onChange={() => edit({
-                    ...draft, schedule: { ...draft.schedule, weekdays: selected
-                      ? draft.schedule.weekdays.filter((value) => value !== day) : [...draft.schedule.weekdays, day] },
-                  })} />
-                  {name.slice(0, 3)}
-                </label>;
-              })}
-            </div>
+            <WeekdayCheckboxes selected={draft.schedule.weekdays}
+              onChange={(weekdays) => edit({ ...draft, schedule: { ...draft.schedule, weekdays } })} />
           </fieldset>
           <fieldset disabled={update.isPending}>
             <legend>Connected sources</legend>
-            <div className="routine-days">
-              {briefingSourceIds.map((source) => <label key={source}>
-                <input type="checkbox" checked={draft.sourceIds.includes(source)} onChange={(event) => edit({
-                  ...draft, sourceIds: event.target.checked ? [...draft.sourceIds, source]
-                    : draft.sourceIds.filter((value) => value !== source),
-                })} />
-                {sources[source]}
-              </label>)}
-            </div>
+            <SourceCheckboxes selected={draft.sourceIds} onChange={(sourceIds) => edit({ ...draft, sourceIds })} />
           </fieldset>
           <fieldset className="routine-draft-web-fields" disabled={update.isPending}>
             <legend>Web sources</legend>
