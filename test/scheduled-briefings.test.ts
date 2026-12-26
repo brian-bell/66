@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,7 +121,7 @@ test("startup delivers a still-eligible pending run and pause skips an unstarted
 });
 
 
-test("the Pi wake starts a real host run without a browser or a periodic scan", { timeout: 5000 }, async (t) => {
+test("one Pi wake delivers both routines due at the same instant", { timeout: 5000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "66-automatic-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const piPath = join(directory, "pi.sqlite");
@@ -129,7 +130,10 @@ test("the Pi wake starts a real host run without a browser or a periodic scan", 
   const models = createModels();
   const faux = fauxProvider();
   models.setProvider(faux.provider);
-  faux.setResponses([fauxAssistantMessage("No pull requests are waiting for review.")]);
+  faux.setResponses([
+    fauxAssistantMessage("No pull requests are waiting for review."),
+    fauxAssistantMessage("No pull requests are waiting for review."),
+  ]);
   let service: Briefings;
   const session = await openPiSession(piPath, models, { provider: faux.provider.id, modelId: faux.getModel().id },
     undefined, (wake) => service.checkSchedule(wake));
@@ -144,24 +148,84 @@ test("the Pi wake starts a real host run without a browser or a periodic scan", 
     const schedule = service.routine.get().schedule;
     await service.routine.save(schedule, service.routine.preview(schedule).version, false, session.briefingThread);
     const enabled = await service.routine.save(schedule, service.routine.preview(schedule).version, true, session.briefingThread);
+    const review = service.routines.create({
+      requestId: randomUUID(), name: "Review queue", schedule, sourceIds: ["github"], timeZone: "UTC",
+    });
+    const custom = service.routines.forId(review.id)!;
+    const second = await custom.save(schedule, custom.preview(schedule).version, true, () => session.routineThread(review));
     const dueAt = new Date(Date.now() + 400).toISOString();
     {
       using database = new DatabaseSync(path);
-      database.prepare("UPDATE routines SET value = json_set(value, '$.nextAt', ?) WHERE id = 'morning-briefing'").run(dueAt);
+      database.prepare("UPDATE routines SET value = json_set(value, '$.nextAt', ?)").run(dueAt);
     }
     session.resume();
     service.resume();
     assert.equal(service.activity().length, 0);
-    for (let attempt = 0; attempt < 250 && service.activity()[0]?.status !== "succeeded"; attempt++) await setTimeout(10);
-    const [run] = service.activity();
-    assert.equal(run?.status, "succeeded");
-    assert.equal(run.scheduledAt, dueAt);
-    assert.equal(run.conversationId, enabled.conversationId);
-    assert.equal(service.activity().length, 1);
-    assert.equal(faux.state.callCount, 1);
-    assert.ok(Date.parse(service.routine.get().nextAt!) > Date.parse(dueAt));
+    for (let attempt = 0; attempt < 250 && service.activity().filter((run) => run.status === "succeeded").length < 2; attempt++) {
+      await setTimeout(10);
+    }
+    service.checkSchedule();
+    const runs = service.activity();
+    assert.equal(runs.length, 2);
+    assert.deepEqual(new Set(runs.map(({ conversationId }) => conversationId)), new Set([enabled.conversationId, second.conversationId]));
+    assert.ok(runs.every((run) => run.status === "succeeded" && run.scheduledAt === dueAt));
+    assert.equal(new Set(runs.map(({ requestId }) => requestId)).size, 2);
+    const reviewRun = runs.find(({ routineName }) => routineName === review.name)!;
+    const saved = service.completedRun(reviewRun.conversationId, reviewRun.requestId);
+    assert.deepEqual(saved?.sourceIds, ["github"]);
+    assert.equal(saved?.calendar.reason, "excluded");
+    assert.equal(saved?.gmail, undefined);
+    assert.equal(faux.state.callCount, 2);
+    assert.ok(service.routines.list().every((routine) => Date.parse(routine.nextAt!) > Date.parse(dueAt)));
   } finally {
     await service.close();
     await session.close();
+  }
+});
+
+
+test("restart applies catch-up and pause separately for each enabled routine", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "66-multi-recovery-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let now = new Date("2026-12-26T06:00:00Z");
+  const github = gitHubFixture(join(directory, "github.pem"), [], { pages: [[]] });
+  const config = {
+    path: join(directory, "host.sqlite"), keyPath: join(directory, "google.key"),
+    redirectUri: "http://127.0.0.1:3066", github: github.credentials, fetch: github.fetch,
+    now: () => now, catchUpMs,
+  };
+  const first = openBriefings(config);
+  try {
+    first.saveGitHubSettings({ login: "owner", teams: [] });
+    for (const [conversationId, name, localTime] of [[51, "Early PRs", "07:00"], [52, "Late PRs", "08:00"], [53, "Paused PRs", "08:00"]] as const) {
+      const schedule = { weekdays: [6, 7], localTime };
+      const saved = first.routines.create({ requestId: randomUUID(), name, schedule, timeZone: "UTC", sourceIds: ["github"] });
+      const routine = first.routines.forId(saved.id)!;
+      const enabled = await routine.save(schedule, routine.preview(schedule).version, true, async () => conversationId);
+      if (conversationId === 53) routine.pause(enabled.revision);
+    }
+  } finally {
+    await first.close();
+  }
+
+  now = new Date("2026-12-27T09:30:00Z");
+  const restored = openBriefings(config);
+  try {
+    restored.resume();
+    restored.checkSchedule();
+    const runs = restored.activity();
+    assert.equal(runs.length, 4);
+    assert.ok(runs.filter((run) => run.routineName === "Early PRs").every((run) => run.status === "skipped"));
+    const late = runs.filter((run) => run.routineName === "Late PRs");
+    assert.equal(late.length, 2);
+    assert.equal(late[0]?.scheduledAt, "2026-12-27T08:00:00.000Z");
+    assert.equal(late[1]?.status, "skipped");
+    const latest = late[0]!;
+    for (let attempt = 0; attempt < 100 && !restored.completedRun(52, latest.requestId); attempt++) await setTimeout(10);
+    assert.ok(restored.completedRun(52, latest.requestId));
+    assert.deepEqual(restored.list(52).map(({ requestId }) => requestId), [latest.requestId]);
+    assert.equal(restored.list(53).length, 0);
+  } finally {
+    await restored.close();
   }
 });

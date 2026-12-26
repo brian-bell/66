@@ -22,6 +22,7 @@ test("Pi restores the replacement sleep and wakes it after reopening", { timeout
     assert.equal(harness.wake().at, Date.parse(expected.dueAt));
   }
 
+  const reassigned = { ...replacement, routineId: "review-queue" };
   const observed: RoutineWake[] = [];
   const delivered = Promise.withResolvers<RoutineWake>();
 
@@ -45,6 +46,8 @@ test("Pi restores the replacement sleep and wakes it after reopening", { timeout
     await waitUntilParked(harness, first);
     await wake.arm(harness, root, replacement);
     await waitUntilParked(harness, replacement);
+    await wake.arm(harness, root, reassigned);
+    await waitUntilParked(harness, reassigned);
   } finally {
     await harness.close(BACKGROUND_CONTEXT);
   }
@@ -57,8 +60,8 @@ test("Pi restores the replacement sleep and wakes it after reopening", { timeout
       delivered.promise,
       setTimeout(1000, undefined, { ref: false }).then(() => assert.fail("Persisted wake did not run")),
     ]);
-    assert.deepEqual(input, replacement);
-    assert.deepEqual(observed, [replacement]);
+    assert.deepEqual(input, reassigned);
+    assert.deepEqual(observed, [reassigned]);
   } finally {
     await restored.harness.close(BACKGROUND_CONTEXT);
   }

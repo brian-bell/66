@@ -58,7 +58,7 @@ const gateway = createGateway({
   const text = question === "Second question" ? "Partial reply"
     : question === "Show streamed reply" ? "Streaming **Markdown**"
     : drafting ? "Thanks for checking. I’ll confirm whether Tuesday works."
-    : summary ? `Saved summary for ${structured.calendar.totalEvents} calendar events.`
+    : summary ? `Saved summary for ${structured.calendar?.totalEvents ?? 0} calendar events.`
     : followUp && structured.question === "Do those events overlap?" ? "Daily sync overlaps Design review."
     : followUp ? `This saved briefing has ${structured.savedBriefing.calendar.totalEvents} calendar events.`
     : "Completed reply";

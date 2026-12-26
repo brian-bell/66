@@ -67,8 +67,10 @@ export function registerRoutineRoutes(app: FastifyInstance, briefings: Briefings
     const routine = routines.forId(params.routineId);
     if (!routine) return reply.callNotFound();
     try {
-      await routine.save(ordered(body.schedule), body.version, body.enable, () => session.briefingThread());
-      if (params.routineId === morningBriefingId) briefings.checkSchedule();
+      const saved = routine.configuration();
+      await routine.save(ordered(body.schedule), body.version, body.enable, async () =>
+        saved.conversationId ?? (saved.id === morningBriefingId ? session.briefingThread() : session.routineThread(saved)));
+      briefings.checkSchedule();
       return routine.get();
     } catch (error) {
       return conflict(error, reply);
@@ -86,7 +88,7 @@ export function registerRoutineRoutes(app: FastifyInstance, briefings: Briefings
     if (!routine) return reply.callNotFound();
     try {
       routine.pause(body.revision);
-      if (params.routineId === morningBriefingId) briefings.checkSchedule();
+      briefings.checkSchedule();
       return routine.get();
     } catch (error) {
       return conflict(error, reply);

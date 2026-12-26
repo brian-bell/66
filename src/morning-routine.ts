@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import { briefingSourceIds, defaultBriefingSchedule, morningBriefingId, morningBriefingName,
   type CreateRoutine, type MorningRoutine, type RoutineSources, type Schedule, type SchedulePreview } from "../shared/contracts/routine.ts";
-import { hostTransaction, openRoutineDispatches, type RoutineWake } from "./routine-dispatch.ts";
+import { hostTransaction, openRoutineDispatches, sameRoutineWake, type RoutineWake } from "./routine-dispatch.ts";
 import { upcomingOccurrences } from "./routine-recurrence.ts";
 
 type SavedRoutine = Omit<MorningRoutine, "recentRuns">;
@@ -28,6 +28,7 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
   const read = database.prepare("SELECT value FROM routines WHERE id = ?");
   const thread = database.prepare("SELECT conversation_id FROM briefing_thread WHERE singleton = 1");
   const ids = database.prepare("SELECT id FROM routines ORDER BY rowid");
+  const enabled = database.prepare("SELECT id FROM routines WHERE json_extract(value, '$.status') = 'enabled' ORDER BY id");
   const write = database.prepare(`
     INSERT INTO routines (id, value) VALUES (?, ?)
     ON CONFLICT (id) DO UPDATE SET value = excluded.value
@@ -79,10 +80,14 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
       const timeZone = routine.timeZone;
       const upcoming = upcomingOccurrences(schedule, timeZone, now(), previewCount);
       const connected = (status: string) => status === "connected" || status === "reconnect";
-      const canEnable = isMorning && (connected(current.calendar.google) || connected(current.gmail.google) ||
-        (current.github.credentials === "configured" && Boolean(current.github.login)));
+      const ready = {
+        calendar: connected(current.calendar.google),
+        gmail: connected(current.gmail.google),
+        github: current.github.credentials === "configured" && Boolean(current.github.login),
+      };
+      const canEnable = routine.sourceIds.some((source) => ready[source]);
       const version = createHash("sha256")
-        .update(JSON.stringify([id, routine.revision, schedule, current, upcoming[0]]))
+        .update(JSON.stringify([id, routine.revision, schedule, timeZone, routine.sourceIds.map((source) => current[source]), upcoming[0]]))
         .digest("hex");
       return { timeZone, upcoming, sources: current, canEnable, version };
     }
@@ -95,16 +100,17 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
       }
       const current = preview(schedule);
       if (current.version !== version) throw new RoutineConflict("The schedule or connections changed. Review the updated preview.");
-      if (enabling && !isMorning) throw new RoutineConflict("Use Run once to run this routine.");
       if (enabling && !current.canEnable) throw new RoutineConflict("Set up a briefing source before enabling the schedule.");
       return current;
     }
 
     function nextWake(routine: SavedRoutine): RoutineWake | null {
-      return routine.status === "enabled" && routine.nextAt ? { revision: routine.revision, dueAt: routine.nextAt } : null;
+      return routine.status === "enabled" && routine.nextAt ? { routineId: id, revision: routine.revision, dueAt: routine.nextAt } : null;
     }
 
     return {
+      configuration: saved,
+      wake: () => nextWake(saved()),
       attachConversation(conversationId: number) {
         hostTransaction(database, () => {
           const previous = saved();
@@ -117,7 +123,7 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
         return hostTransaction(database, () => {
           const previous = saved();
           const wake = nextWake(previous);
-          if (expected && (wake?.revision !== expected.revision || wake.dueAt !== expected.dueAt)) return;
+          if (expected && !sameRoutineWake(wake, expected)) return;
           if (!wake || previous.conversationId === null) return { wake: null };
 
           const time = now().getTime();
@@ -172,6 +178,7 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
 
   return {
     forId,
+    enabledIds: () => enabled.all().map(({ id }) => String(id)),
     list: () => ids.all().map(({ id }) => forId(String(id))!.get()),
     create({ requestId: id, name, schedule, sourceIds, timeZone }: CreateRoutine) {
       hostTransaction(database, () => {

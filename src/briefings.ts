@@ -7,7 +7,7 @@ import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import { briefingActivity } from "./briefing-activity.ts";
 import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
 import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
-import { hostTransaction, openRoutineDispatches, type BriefingDispatch, type RoutineWake } from "./routine-dispatch.ts";
+import { hostTransaction, openRoutineDispatches, sameRoutineWake, type BriefingDispatch, type RoutineWake } from "./routine-dispatch.ts";
 import { openRoutines } from "./morning-routine.ts";
 import { morningBriefingId, type BriefingSourceId, type MorningRoutine } from "../shared/contracts/routine.ts";
 import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
@@ -118,12 +118,12 @@ export function openBriefings(options: OpenOptions) {
   `);
   const dispatches = openRoutineDispatches(database);
   const history = database.prepare(`
-    SELECT r.value, d.scheduled_at, r.request_id, r.conversation_id, d.time_zone, d.status, d.reason,
+    SELECT r.value, d.scheduled_at, r.request_id, r.conversation_id, d.time_zone, d.status, d.reason, d.routine_id,
            COALESCE(d.scheduled_at, r.requested_at) AS sort_at, r.rowid AS sort_id
     FROM briefing_runs r LEFT JOIN routine_dispatches d ON d.request_id = r.request_id
     WHERE $routine IS NULL OR r.conversation_id = $conversation OR d.routine_id = $routine
     UNION ALL
-    SELECT NULL, d.scheduled_at, d.request_id, d.conversation_id, d.time_zone, d.status, d.reason, d.scheduled_at, d.rowid
+    SELECT NULL, d.scheduled_at, d.request_id, d.conversation_id, d.time_zone, d.status, d.reason, d.routine_id, d.scheduled_at, d.rowid
     FROM routine_dispatches d
     WHERE NOT EXISTS (SELECT 1 FROM briefing_runs r WHERE r.request_id = d.request_id)
       AND ($routine IS NULL OR d.routine_id = $routine)
@@ -169,12 +169,13 @@ export function openBriefings(options: OpenOptions) {
   }
 
   function activity(limit = -1, routineId: string | null = null, conversationId: number | null = null): BriefingActivity[] {
-    return history.all({ $limit: limit, $routine: routineId, $conversation: conversationId }).map(({ value, scheduled_at, request_id, conversation_id, time_zone, status, reason }) =>
+    return history.all({ $limit: limit, $routine: routineId, $conversation: conversationId }).map(({ value, scheduled_at, request_id, conversation_id, time_zone, status, reason, routine_id }) =>
       value ? briefingActivity(JSON.parse(String(value)) as BriefingRun, scheduled_at ? String(scheduled_at) : undefined)
         : {
           requestId: String(request_id), conversationId: Number(conversation_id), scheduledAt: String(scheduled_at),
           timeZone: String(time_zone), status: status === "skipped" ? "skipped" : "queued",
           reason: reason ? String(reason) : undefined,
+          routineName: routine_id === morningBriefingId ? undefined : routines.forId(String(routine_id))?.configuration().name,
         });
   }
 
@@ -247,7 +248,7 @@ export function openBriefings(options: OpenOptions) {
     active.set(run.requestId, pending);
   }
 
-  function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch, custom?: MorningRoutine): BriefingRun {
+  function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch, custom?: Pick<MorningRoutine, "name" | "sourceIds" | "timeZone">): BriefingRun {
     const previous = readRun.get(requestId);
     if (previous) return JSON.parse(String(previous.value)) as BriefingRun;
     const calendar = settings();
@@ -266,16 +267,33 @@ export function openBriefings(options: OpenOptions) {
 
   function scanSchedule(expected?: RoutineWake) {
     if (stop.signal.aborted) return;
-    const claim = routine.claimDue(options.catchUpMs ?? defaultCatchUpMs, expected);
-    if (!claim) return;
-    if (claim.dispatch) {
-      const dispatch = claim.dispatch;
-      start(dispatch.requestId, dispatch.conversationId, dispatch);
-      dispatches.acknowledge(dispatch.requestId);
+    if (expected) {
+      const saved = routines.forId(expected.routineId ?? morningBriefingId);
+      if (!saved || !sameRoutineWake(saved.wake(), expected)) return;
+    }
+
+    let nextWake: RoutineWake | null = null;
+    for (const id of routines.enabledIds()) {
+      const scheduledRoutine = routines.forId(id);
+      if (!scheduledRoutine) continue;
+      try {
+        const claim = scheduledRoutine.claimDue(options.catchUpMs ?? defaultCatchUpMs);
+        if (claim?.wake && (!nextWake || Date.parse(claim.wake.dueAt) < Date.parse(nextWake.dueAt))) {
+          nextWake = claim.wake;
+        }
+        if (claim?.dispatch) {
+          const dispatch = claim.dispatch;
+          const custom = id === morningBriefingId ? undefined : scheduledRoutine.configuration();
+          start(dispatch.requestId, dispatch.conversationId, dispatch, custom);
+          dispatches.acknowledge(dispatch.requestId);
+        }
+      } catch {
+        options.onScheduleError?.();
+      }
     }
     const arm = options.armRoutineWake;
     if (arm) {
-      arms = arms.then(() => stop.signal.aborted ? undefined : arm(claim.wake))
+      arms = arms.then(() => stop.signal.aborted ? undefined : arm(nextWake))
         .catch(() => options.onScheduleError?.());
     }
   }

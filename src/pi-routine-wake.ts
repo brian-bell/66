@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, defineExtension, defineTask, type Conversation, type Harness, type TaskId } from "@earendil-works/pi-durable";
-import type { RoutineWake } from "./routine-dispatch.ts";
+import { sameRoutineWake, type RoutineWake } from "./routine-dispatch.ts";
 
 const CurrentRoutineWake = defineDoc<{ taskId: number | null; wake: RoutineWake | null }>({
   kind: "66.routine-wake",
@@ -32,7 +32,7 @@ export function createRoutineWakeExtension(onWake: (wake: RoutineWake) => void) 
         const current = await tx.doc(CurrentRoutineWake);
         const previous = current.taskId as TaskId | null;
         if (!previous && !wake) return null;
-        if (previous && wake && current.wake?.dueAt === wake.dueAt && current.wake.revision === wake.revision) {
+        if (previous && wake && sameRoutineWake(current.wake, wake)) {
           const existing = await tx.task(previous);
           if (existing && !existing.abortRequested && existing.state.status !== "terminal" && existing.state.status !== "completing") {
             return null;

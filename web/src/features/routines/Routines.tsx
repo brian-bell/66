@@ -168,7 +168,7 @@ function Preview({ preview, routine }: { preview: SchedulePreview; routine: Morn
           <dd>{routine.name} conversation in Chat</dd>
         </dl>
         <Link to="/settings/connections">{routine.id === morningBriefingId ? "Edit connections and time zone" : "Edit connections"}</Link>
-        {routine.id === morningBriefingId && !preview.canEnable && <p>Connect a briefing source before enabling the schedule.</p>}
+        {!preview.canEnable && <p>Connect at least one selected source before enabling the schedule.</p>}
       </section>
     </div>
   );
@@ -219,7 +219,6 @@ function ScheduleForm({ routine }: { routine: MorningRoutine }) {
           <h3>{states[routine.status]}</h3>
           <p className="muted"><NextRun routine={routine} /></p>
           {routine.status === "enabled" && <p className="muted">66 checks for missed runs when the host wakes up.</p>}
-          {routine.id !== morningBriefingId && <p className="muted">Use Run once to start this routine manually.</p>}
         </div>
         <RunBriefing routineId={routine.id} label="Run once" />
       </section>
@@ -247,7 +246,7 @@ function ScheduleForm({ routine }: { routine: MorningRoutine }) {
           <button className="briefing-button" type="submit" disabled={!canSave || (!changed && routine.revision > 0)}>
             {routine.revision === 0 ? "Save schedule" : "Save changes"}
           </button>
-          {routine.id === morningBriefingId && (routine.status === "enabled"
+          {routine.status === "enabled"
             ? <button type="button" className="routine-secondary" disabled={save.isPending} onClick={() => {
               setNotice("");
               save.mutate("pause");
@@ -256,7 +255,7 @@ function ScheduleForm({ routine }: { routine: MorningRoutine }) {
               onClick={() => {
                 setNotice("");
                 save.mutate("enable");
-              }}>{routine.status === "paused" ? "Resume schedule" : "Enable schedule"}</button>)}
+              }}>{routine.status === "paused" ? "Resume schedule" : "Enable schedule"}</button>}
         </div>
         {notice && <p role="status">{notice}</p>}
         {save.isError && <p role="alert">{save.error.message}</p>}

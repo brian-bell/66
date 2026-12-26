@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
-export type RoutineWake = { revision: number; dueAt: string };
+import { morningBriefingId } from "../shared/contracts/routine.ts";
+
+export type RoutineWake = { revision: number; dueAt: string; routineId?: string };
+export function sameRoutineWake(left: RoutineWake | null, right: RoutineWake) {
+  return left?.dueAt === right.dueAt && left.revision === right.revision &&
+    (left.routineId ?? morningBriefingId) === (right.routineId ?? morningBriefingId);
+}
 export type BriefingDispatch = {
   requestId: string;
   conversationId: number;
