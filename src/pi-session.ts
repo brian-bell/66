@@ -201,7 +201,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         }, context);
       }
 
-      const summarizeBriefing: SummarizeBriefing = async (run, signal) => {
+      const summarizeBriefing: SummarizeBriefing = async (run, signal, priorDigests) => {
         const scoped = withAbortSignal(signal, context);
         const requestId = `briefing-summary:${run.requestId}`;
         const id = await allocateThread(requestId, "summary");
@@ -210,7 +210,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         await configureModel(conversation, model);
         const submission = await conversation.submit({
           type: "input",
-          content: JSON.stringify(briefingSnapshot(run)),
+          content: JSON.stringify({ ...briefingSnapshot(run), ...(priorDigests?.length && { priorDigests }) }),
           requestId,
           whenBusy: "reject",
         }, scoped);
@@ -221,7 +221,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         if (!answer || answer.stopReason !== "stop") throw new Error("Briefing summary was incomplete");
         const text = answer.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("").trim();
         if (!text) throw new Error("Briefing summary was empty");
-        return text.slice(0, run.instructions ? 2000 : 800);
+        return text;
       };
 
       return {

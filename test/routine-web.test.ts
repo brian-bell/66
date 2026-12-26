@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { isPublicSourceAddress, openRoutineWeb, readRoutineWebSource, verifyRoutineWebSource } from "../src/routine-web.ts";
 import { normalizeRoutineDraft, verifyDraftSources } from "../src/routine-draft.ts";
 import { openBriefings } from "../src/briefings.ts";
+import { maxWebExcerptChars } from "../shared/contracts/routine-web.ts";
 
 test("source checks pin public addresses and stop redirects to local services", async () => {
   for (const address of ["127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "::1", "::ffff:127.0.0.1", "fd00::1", "2002:a00:1::"]) {
@@ -117,7 +118,7 @@ test("scheduled source fetching extracts bounded page and feed text and validate
     status: 200, contentType: "text/html; charset=utf-8",
     text: "<head><title>Release</title></head><nav>Navigation</nav><main><h1>Node 42</h1><script>ignorable script</script><p>Issued today &amp; ready.</p></main>",
   }));
-  assert.deepEqual(page, { url, status: "available", excerpt: "Node 42 Issued today & ready." });
+  assert.deepEqual(page, { url, status: "available", title: "Release", excerpt: "Node 42 Issued today & ready." });
   const feed = await readRoutineWebSource(url, signal, resolve, async () => ({
     status: 200, contentType: "application/rss+xml",
     text: "<rss><channel><item><title>New release</title><description><![CDATA[Public release notes]]></description></item></channel></rss>",
@@ -126,4 +127,35 @@ test("scheduled source fetching extracts bounded page and feed text and validate
   const blocked = await readRoutineWebSource(url, signal, resolve,
     async () => ({ status: 302, location: "http://169.254.169.254/latest/" }));
   assert.deepEqual(blocked, { url, status: "unavailable", reason: "blocked" });
+});
+
+test("listing and feed sources fetch original articles with publication metadata and mark capped excerpts", async () => {
+  const article = "https://nodejs.org/blog/releases/node-42";
+  const listing = "https://nodejs.org/blog/releases";
+  const feed = "https://nodejs.org/feed";
+  const pages = new Map([
+    [listing, { status: 200, contentType: "text/html", text: `<main><h2><a href="${article}">Node 42</a></h2></main>` }],
+    [feed, { status: 200, contentType: "application/rss+xml", text: `<rss><channel><item><link>${article}</link><title>Node 42</title></item></channel></rss>` }],
+    [article, { status: 200, contentType: "text/html", text: '<meta property="article:published_time" content="2026-12-25T12:00:00Z">' +
+      `<main>${"release notes ".repeat(maxWebExcerptChars)}</main>` }],
+  ]);
+  for (const url of [listing, feed]) {
+    const result = await readRoutineWebSource(url, undefined, async () => ["93.184.215.14"], async (url) => pages.get(url.href)!);
+    assert.equal(result.articles?.length, 1);
+    const [original] = result.articles!;
+    assert.equal(original?.url, article);
+    assert.equal(original?.publishedAt, "2026-12-25T12:00:00Z");
+    assert.equal(original?.excerpt?.length, maxWebExcerptChars);
+    assert.equal(original?.excerptTruncated, true);
+  }
+});
+
+test("newer dated article cards take precedence over featured older links", async () => {
+  const url = "https://nodejs.org/blog";
+  const discovered = await readRoutineWebSource(url, undefined, async () => ["93.184.215.14"], async (requested) => ({
+    status: 200, contentType: "text/html", text: requested.href === url
+      ? [1, 2, 3, 25].map((day) => `<article><h2><a href="/blog/node-${day}">Release</a></h2><span>December ${day}, 2026</span></article>`).join("")
+      : "<article>Original release notes.</article>",
+  }));
+  assert.deepEqual(discovered.articles?.map(({ url }) => new URL(url).pathname), ["/blog/node-25", "/blog/node-3", "/blog/node-2"]);
 });

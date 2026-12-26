@@ -107,6 +107,12 @@ export function openBriefings(options: OpenOptions) {
     SELECT value FROM briefing_runs WHERE conversation_id = ? AND json_extract(value, '$.status') = 'completed'
     ORDER BY requested_at DESC, rowid DESC LIMIT 1
   `);
+  const priorDigests = database.prepare(`
+    SELECT json_extract(value, '$.date') AS date, json_extract(value, '$.summary.text') AS text
+    FROM briefing_runs WHERE conversation_id = ? AND rowid < (SELECT rowid FROM briefing_runs WHERE request_id = ?)
+      AND json_extract(value, '$.summary.status') = 'ready'
+    ORDER BY requested_at DESC, rowid DESC LIMIT 4
+  `);
   const insertRun = database.prepare(`
     INSERT INTO briefing_runs (request_id, conversation_id, requested_at, preferences, value) VALUES (?, ?, ?, ?, ?)
   `);
@@ -188,7 +194,9 @@ export function openBriefings(options: OpenOptions) {
     if (!options.summarize || run.summary?.status !== "pending" || stop.signal.aborted) return;
     let summary: NonNullable<CompletedBriefing["summary"]>;
     try {
-      const text = await options.summarize(run, stop.signal);
+      const earlier = run.instructions ? priorDigests.all(run.conversationId, run.requestId)
+        .map(({ date, text }) => ({ date: String(date), text: String(text) })) : undefined;
+      const text = await options.summarize(run, stop.signal, earlier);
       summary = { status: "ready", text };
     } catch {
       summary = { status: "failed" };

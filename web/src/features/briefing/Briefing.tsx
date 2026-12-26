@@ -1,4 +1,4 @@
-import { routineSourceUrl } from "../../../../shared/contracts/routine-web.ts";
+import { routineSourceUrl, type WebBriefingPage } from "../../../../shared/contracts/routine-web.ts";
 import { Link } from "@tanstack/react-router";
 import { Globe, CalendarDays, ChevronDown, History, Sparkles } from "lucide-react";
 import type { BriefingReference, BriefingRun, CalendarEvent, CalendarResult } from "../../../../shared/contracts/briefing.ts";
@@ -58,22 +58,33 @@ function CalendarAgenda({ result, timeZone }: { result: CalendarResult; timeZone
   );
 }
 
+function WebPage({ page }: { page: WebBriefingPage }) {
+  const link = routineSourceUrl(page.url);
+  const label = page.title || page.url;
+  return <>
+    {link && page.reason !== "blocked" ? <a href={link} target="_blank" rel="noreferrer">{label}</a> : label}
+    {page.publishedAt && <small> · Published {page.publishedAt.slice(0, 10)}</small>}
+    {page.excerptTruncated && <small className="muted"> · Excerpt shortened</small>}
+    {page.status === "unavailable" && <p className="muted">{
+      page.reason === "blocked" ? "Blocked" : page.reason === "unsupported" ? "Unsupported content"
+        : page.reason === "empty" ? "No readable text" : "Couldn’t reach this source"
+    }</p>}
+  </>;
+}
+
 function WebBriefingResults({ pages }: { pages: NonNullable<BriefingRun["web"]> }) {
   const unavailable = pages.filter(({ status }) => status === "unavailable").length;
-  const label = unavailable === pages.length ? "Unavailable" : unavailable ? `${unavailable} unavailable` : `${pages.length} checked`;
+  const articleUnavailable = pages.some(({ articles }) => articles?.some(({ status }) => status === "unavailable"));
+  const label = unavailable === pages.length ? "Unavailable" : unavailable || articleUnavailable ? "Partial results" : `${pages.length} checked`;
   return (
     <BriefingSource icon={Globe} name="Web sources" status={label}>
       <ul className="briefing-items">
-        {pages.map((page) => {
-          const link = routineSourceUrl(page.url);
-          return <li key={page.url}>
-            {link && page.reason !== "blocked" ? <a href={link} target="_blank" rel="noreferrer">{page.url}</a> : page.url}
-            {page.status === "unavailable" && <p className="muted">{
-              page.reason === "blocked" ? "Blocked" : page.reason === "unsupported" ? "Unsupported content"
-                : page.reason === "empty" ? "No readable text" : "Couldn’t reach this source"
-            }</p>}
-          </li>;
-        })}
+        {pages.map((page) => <li key={page.url}>
+          <WebPage page={page} />
+          {page.articles?.length ? <ul>{page.articles.map((article) => <li key={article.url}>
+            <WebPage page={article} />
+          </li>)}</ul> : null}
+        </li>)}
       </ul>
     </BriefingSource>
   );

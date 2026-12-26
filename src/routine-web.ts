@@ -2,8 +2,8 @@ import { Resolver } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
-import { Parser } from "htmlparser2";
-import { routineSourceUrl, type WebBriefingSource, type WebSourceStatus } from "../shared/contracts/routine-web.ts";
+import { DomUtils, parseDocument, Parser } from "htmlparser2";
+import { maxWebExcerptChars, routineSourceUrl, type WebBriefingPage, type WebBriefingSource, type WebSourceStatus } from "../shared/contracts/routine-web.ts";
 
 type SearchHit = { url: string; title: string; description: string };
 export type RoutineWeb = {
@@ -47,9 +47,9 @@ async function resolvePublicHost(hostname: string, signal: AbortSignal) {
   }
 }
 
-type PublicResponse = { status: number; location?: string; contentType?: string; text?: string };
+type PublicResponse = { status: number; location?: string; contentType?: string; text?: string; truncated?: boolean };
 const maxSourceBytes = 256 * 1024;
-const maxExcerpt = 2800;
+const maxLinkedArticles = 3;
 
 function readResponse(url: URL, address: string, signal: AbortSignal) {
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
@@ -73,15 +73,15 @@ function readResponse(url: URL, address: string, signal: AbortSignal) {
       }
       const chunks: Buffer[] = [];
       let size = 0;
-      const finish = () => resolve({ ...response, text: Buffer.concat(chunks).toString("utf8") });
+      const finish = (truncated = false) => resolve({ ...response, text: Buffer.concat(chunks).toString("utf8"), truncated });
       incoming.on("error", reject);
-      incoming.on("end", finish);
+      incoming.on("end", () => finish());
       incoming.on("data", (chunk: Buffer) => {
         const prefix = chunk.subarray(0, maxSourceBytes - size);
         chunks.push(prefix);
         size += prefix.length;
-        if (size === maxSourceBytes) {
-          finish();
+        if (prefix.length < chunk.length) {
+          finish(true);
           incoming.destroy();
         }
       });
@@ -96,7 +96,7 @@ function supportedContent(contentType?: string) {
 }
 
 async function readPublicSource(source: string, signal: AbortSignal, resolveHost: typeof resolvePublicHost,
-  request: typeof readResponse): Promise<PublicResponse | "blocked" | "unreachable"> {
+  request: typeof readResponse): Promise<(PublicResponse & { finalUrl: string }) | "blocked" | "unreachable"> {
   let current = source;
   try {
     for (let redirects = 0; redirects <= 4; redirects++) {
@@ -107,7 +107,7 @@ async function readPublicSource(source: string, signal: AbortSignal, resolveHost
       if (addresses.some((address) => !isPublicSourceAddress(address))) return "blocked";
       if (!addresses[0]) return "unreachable";
       const response = await request(url, addresses[0], signal);
-      if (!response.location || !redirectStatus.has(response.status)) return response;
+      if (!response.location || !redirectStatus.has(response.status)) return { ...response, finalUrl: safe };
       current = new URL(response.location, safe).href;
     }
   } catch {
@@ -118,12 +118,12 @@ async function readPublicSource(source: string, signal: AbortSignal, resolveHost
 
 export async function verifyRoutineWebSource(source: string, resolveHost = resolvePublicHost,
   request = readResponse): Promise<WebSourceStatus> {
-  const result = await readRoutineWebSource(source, undefined, resolveHost, request);
+  const { page: result } = await readWebPage(source, undefined, resolveHost, request);
   return result.status === "available" ? "readable" : result.reason ?? "unreachable";
 }
 
 function extractExcerpt(text: string, contentType: string) {
-  if (/plain|markdown|json/i.test(contentType)) return plainText(text, maxExcerpt);
+  if (/plain|markdown|json/i.test(contentType)) return plainText(text);
   const ignored = new Set(["script", "style", "noscript", "svg", "nav", "footer", "head", "template"]);
   let ignoredDepth = 0;
   let mainDepth = 0;
@@ -145,21 +145,158 @@ function extractExcerpt(text: string, contentType: string) {
     },
   }, { xmlMode: /xml/i.test(contentType) });
   parser.end(text);
-  return (primary.length ? primary : all).join(" ").replace(/\s+/g, " ").trim().slice(0, maxExcerpt);
+  return (primary.length ? primary : all).join(" ").replace(/\s+/g, " ").trim();
+}
+
+function rankArticleLinks(text: string, base: URL, links: Set<string>) {
+  if (links.size <= maxLinkedArticles) return [...links];
+  const dates = new Map<string, number>();
+  const datePattern = /\b(?:\d{4}-\d{2}-\d{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4})\b/g;
+  for (const anchor of DomUtils.getElementsByTagName("a", parseDocument(text).children)) {
+    if (!anchor.attribs.href) continue;
+    let url: string | undefined;
+    try { url = routineSourceUrl(new URL(anchor.attribs.href, base).href); } catch { continue; }
+    if (!url || !links.has(url)) continue;
+    for (const container of [anchor, anchor.parent, anchor.parent?.parent]) {
+      if (!container) continue;
+      const card = DomUtils.filter((node) => node.type === "text", container, true, 80)
+        .map(({ data }) => data).join(" ").replace(/\s+/g, " ");
+      if (card.length > maxWebExcerptChars) break;
+      const matches = [...new Set(card.match(datePattern))];
+      if (matches.length === 0) continue;
+      if (matches.length > 1) break;
+      const date = Date.parse(matches[0]!);
+      if (Number.isFinite(date)) dates.set(url, Math.max(date, dates.get(url) ?? 0));
+      break;
+    }
+  }
+  return [...links].sort((left, right) => (dates.get(right) ?? 0) - (dates.get(left) ?? 0)).slice(0, maxLinkedArticles);
+}
+
+function pageDetails(text: string, contentType: string, finalUrl: string, findArticles: boolean) {
+  const base = new URL(finalUrl);
+  const site = (url: URL) => url.hostname.replace(/^www\./, "");
+  const links = new Set<string>();
+  let title: string | undefined;
+  let publishedAt: string | undefined;
+  let updatedAt: string | undefined;
+  let isArticle = false;
+  const xml = /xml/i.test(contentType);
+  let feedEntry = false;
+  let feedLink = false;
+  let inTitle = false;
+  let heading = false;
+  let anchor: string | undefined;
+  let navigationDepth = 0;
+  let structuredData: string | undefined;
+  function add(href: string) {
+    if (!findArticles) return;
+    try {
+      const target = new URL(href.trim(), base);
+      const url = routineSourceUrl(target.href);
+      if (url && site(target) === site(base) && target.pathname !== base.pathname) links.add(url);
+    } catch {}
+  }
+  function date(value: unknown) {
+    return typeof value === "string" && /^\d{4}-\d{2}-\d{2}(?:$|T)/.test(value) && Number.isFinite(Date.parse(value)) ? value : undefined;
+  }
+  function readStructuredDates(json: string) {
+    type Metadata = { "@type"?: string | string[]; "@graph"?: Metadata[]; datePublished?: unknown; dateModified?: unknown };
+    try {
+      const metadata = JSON.parse(json) as Metadata | Metadata[];
+      const nodes = Array.isArray(metadata) ? metadata : metadata?.["@graph"] ?? [metadata];
+      for (const node of nodes) {
+        const types = [node?.["@type"]].flat();
+        if (!types.some((type) => typeof type === "string" && /(?:Article|BlogPosting)$/.test(type))) continue;
+        isArticle = true;
+        publishedAt ??= date(node.datePublished);
+        updatedAt ??= date(node.dateModified);
+      }
+    } catch {}
+  }
+  const parser = new Parser({
+    onopentag(name, attrs) {
+      if (xml) {
+        if (name === "item" || name === "entry") feedEntry = true;
+        if (feedEntry && name === "link" && (!attrs.rel || attrs.rel === "alternate")) {
+          if (attrs.href) add(attrs.href);
+          else feedLink = true;
+        }
+        return;
+      }
+      if (name === "title") inTitle = true;
+      if (name === "script" && attrs.type === "application/ld+json") structuredData = "";
+      if (name === "nav" || name === "footer") navigationDepth++;
+      if (name === "meta") {
+        const key = (attrs.property ?? attrs.name ?? attrs.itemprop)?.toLowerCase();
+        if (key === "og:title" || key === "citation_title") title = attrs.content ?? title;
+        if (key === "og:type" && attrs.content === "article") isArticle = true;
+        if (key === "article:published_time" || key === "datepublished" || key === "citation_publication_date" || key === "citation_date" || key === "dc.date") {
+          publishedAt ??= date(attrs.content?.replaceAll("/", "-"));
+        }
+        if (key === "article:modified_time" || key === "datemodified") updatedAt ??= date(attrs.content);
+      }
+      if (name === "time" && attrs.itemprop === "datePublished") publishedAt ??= date(attrs.datetime);
+      if (name === "time" && attrs.itemprop === "dateModified") updatedAt ??= date(attrs.datetime);
+      if (navigationDepth) return;
+      if (/^h[2-4]$/.test(name)) {
+        heading = true;
+        if (anchor) add(anchor);
+      }
+      if (name === "a" && attrs.href) {
+        anchor = attrs.href;
+        if (heading || /\/(?:abs|blog|posts?|articles?|research|engineering|publications?)\/[\w.-]+\/?(?:[?#].*)?$/i.test(anchor)) add(anchor);
+      }
+    },
+    ontext(value) {
+      if (inTitle && value.trim()) title ??= value.trim();
+      if (feedLink && value.trim()) add(value);
+      if (structuredData !== undefined) structuredData += value;
+    },
+    onclosetag(name) {
+      if (name === "item" || name === "entry") feedEntry = false;
+      if (name === "link") feedLink = false;
+      if (name === "title") inTitle = false;
+      if (name === "script" && structuredData !== undefined) {
+        readStructuredDates(structuredData);
+        structuredData = undefined;
+      }
+      if (name === "nav" || name === "footer") navigationDepth--;
+      if (/^h[2-4]$/.test(name)) heading = false;
+      if (name === "a") anchor = undefined;
+    },
+  }, { xmlMode: xml });
+  parser.end(text);
+  const candidates = isArticle || publishedAt ? [] : xml ? [...links].slice(0, maxLinkedArticles) : rankArticleLinks(text, base, links);
+  return { title, publishedAt, updatedAt, links: candidates };
+}
+
+async function readWebPage(url: string, signal: AbortSignal | undefined, resolveHost: typeof resolvePublicHost,
+  request: typeof readResponse, findArticles = false): Promise<{ page: WebBriefingPage; links?: string[] }> {
+  const timeout = AbortSignal.timeout(deadlineMs);
+  const response = await readPublicSource(url, signal ? AbortSignal.any([signal, timeout]) : timeout, resolveHost, request);
+  const unavailable = (reason: WebBriefingPage["reason"]) => ({ page: { url, status: "unavailable" as const, reason } });
+  if (typeof response === "string") return unavailable(response);
+  if (response.status < 200 || response.status >= 300) return unavailable("unreachable");
+  if (response.text === undefined || !supportedContent(response.contentType)) return unavailable("unsupported");
+  const excerpt = extractExcerpt(response.text, response.contentType!);
+  if (!excerpt) return unavailable("empty");
+  const { links, title, publishedAt, updatedAt } = pageDetails(response.text, response.contentType!, response.finalUrl, findArticles);
+  return { page: { url, status: "available", excerpt: excerpt.slice(0, maxWebExcerptChars),
+    ...(response.truncated || excerpt.length > maxWebExcerptChars ? { excerptTruncated: true } : {}),
+    ...(title && { title }), ...(publishedAt && { publishedAt }), ...(updatedAt && { updatedAt }),
+  }, links };
 }
 
 export async function readRoutineWebSource(url: string, signal?: AbortSignal, resolveHost = resolvePublicHost,
   request = readResponse): Promise<WebBriefingSource> {
-  const timeout = AbortSignal.timeout(deadlineMs);
-  const response = await readPublicSource(url, signal ? AbortSignal.any([signal, timeout]) : timeout, resolveHost, request);
-  if (typeof response === "string") return { url, status: "unavailable", reason: response };
-  if (response.status < 200 || response.status >= 300) return { url, status: "unavailable", reason: "unreachable" };
-  if (response.text === undefined || !supportedContent(response.contentType)) return { url, status: "unavailable", reason: "unsupported" };
-  const excerpt = extractExcerpt(response.text, response.contentType!);
-  return excerpt ? { url, status: "available", excerpt } : { url, status: "unavailable", reason: "empty" };
+  const { page, links } = await readWebPage(url, signal, resolveHost, request, true);
+  if (!links?.length) return page;
+  const articles = await Promise.all(links.map(async (link) => (await readWebPage(link, signal, resolveHost, request)).page));
+  return { ...page, articles };
 }
 
-function plainText(value: unknown, limit: number) {
+function plainText(value: unknown, limit?: number) {
   return typeof value === "string" ? value.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().slice(0, limit) : "";
 }
 

@@ -21,6 +21,9 @@ export function briefingActivity(run: BriefingRun, scheduledAt?: string): Briefi
   if (run.web?.some((source) => source.status === "unavailable")) {
     gaps.push(webAvailable ? "Web sources incomplete" : "Web sources unavailable");
   }
+  if (run.web?.some(({ articles }) => articles?.some(({ status }) => status === "unavailable"))) {
+    gaps.push("Some linked articles unavailable");
+  }
   if (!webAvailable && !sources.some(({ result }) => result?.status === "available" || result?.status === "partial")) {
     return { ...entry, status: "failed", reason: gaps.join(" · ") || "No sources configured" };
   }

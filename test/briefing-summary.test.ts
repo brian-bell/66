@@ -24,7 +24,8 @@ test("a scheduled briefing’s persisted Pi summary is reconciled when 66 stops 
   const models = createModels();
   const faux = fauxProvider();
   models.setProvider(faux.provider);
-  faux.setResponses([fauxAssistantMessage("Calendar, Gmail, and GitHub were unavailable.")]);
+  const summary = "Calendar, Gmail, and GitHub were unavailable. ".repeat(50) + "End of briefing.";
+  faux.setResponses([fauxAssistantMessage(summary)]);
   const model = { provider: faux.provider.id, modelId: faux.getModel().id };
   const reachedPi = Promise.withResolvers<void>();
   const session = await openPiSession(piPath, models, model);
@@ -73,7 +74,7 @@ test("a scheduled briefing’s persisted Pi summary is reconciled when 66 stops 
       await setTimeout(10);
     }
     assert.deepEqual(second.completedRun(threadId, requestId)?.summary, {
-      status: "ready", text: "Calendar, Gmail, and GitHub were unavailable.",
+      status: "ready", text: summary,
     });
     assert.equal(faux.state.callCount, 1);
     assert.equal(second.list(threadId).length, 1);
@@ -95,5 +96,28 @@ test("a scheduled briefing’s persisted Pi summary is reconciled when 66 stops 
   } finally {
     await second.close();
     await restored.close();
+  }
+});
+
+test("custom summaries get earlier completed digests from the same routine conversation", async () => {
+  const service = openBriefings({
+    path: ":memory:", keyPath: "unused", redirectUri: "http://127.0.0.1:3066",
+    now: () => new Date("2026-12-26T08:00:00Z"),
+    async summarize(run, _signal, prior) {
+      assert.deepEqual(prior, run.requestId === "second" ? [{ date: "2026-12-26", text: "first" }] : []);
+      return run.requestId;
+    },
+  });
+  const custom = { name: "Weekly digest", sourceIds: [], timeZone: "UTC", instructions: "Skip previously reported items." };
+  try {
+    for (const [requestId, conversationId] of [["first", 1], ["other", 2], ["second", 1]] as const) {
+      service.start(requestId, conversationId, undefined, custom);
+      for (let attempt = 0; attempt < 100 && service.completedRun(conversationId, requestId)?.summary?.status !== "ready"; attempt++) {
+        await setTimeout(10);
+      }
+      assert.deepEqual(service.completedRun(conversationId, requestId)?.summary, { status: "ready", text: requestId });
+    }
+  } finally {
+    await service.close();
   }
 });

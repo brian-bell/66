@@ -1,6 +1,7 @@
 export const maxRoutineWebSources = 8;
 export const maxRoutineSourceUrl = 2048;
 export const maxRoutineInstructions = 1000;
+export const maxWebExcerptChars = 6000;
 
 export type WebSourceStatus = "readable" | "reachable" | "unreachable" | "blocked" | "unsupported" | "empty";
 export type RoutineWebSource = { url: string; verification?: { status: WebSourceStatus; checkedAt: string } };
@@ -19,9 +20,15 @@ export function routineSourceUrl(value: unknown): string | undefined {
   }
 }
 
-export type WebBriefingSource = {
+export type WebBriefingPage = {
   url: string;
   status: "available" | "unavailable";
   excerpt?: string;
+  excerptTruncated?: boolean;
+  title?: string;
+  publishedAt?: string;
+  updatedAt?: string;
   reason?: "blocked" | "unreachable" | "unsupported" | "empty";
 };
+
+export type WebBriefingSource = WebBriefingPage & { articles?: WebBriefingPage[] };
