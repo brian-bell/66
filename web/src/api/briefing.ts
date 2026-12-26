@@ -65,4 +65,4 @@ export const connectGmail = () => post<{ url: string }>("/api/connections/gmail"
 export const saveGmailSettings = (query: string) => post<GmailSettings>(gmailSettingsUrl, { query });
 export const saveGitHubSettings = (settings: GitHubPreferences) => post<GitHubSettings>(githubSettingsUrl, settings);
 export const suggestGmailReply = (requestId: string, messageId: string) =>
-  post<{ text: string }>(`/api/briefings/${requestId}/gmail/reply`, { messageId }, 35_000);
+  post<{ text: string }>(`/api/briefings/${requestId}/gmail/reply`, { messageId }, 125_000);

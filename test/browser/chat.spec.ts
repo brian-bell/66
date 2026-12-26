@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import type { Turn } from "../../shared/contracts/chat.ts";
 import { freePort } from "../fixtures/free-port.ts";
+import { gmailFixtureReply } from "../fixtures/gmail.ts";
 
 type ChatService = {
   url: string;
@@ -536,7 +537,7 @@ test("briefs Calendar, Gmail, and GitHub and generates an editable reply only on
   await candidate.getByText("Reply suggestion", { exact: true }).click();
   await candidate.getByRole("button", { name: "Generate reply suggestion" }).click();
   const suggestion = candidate.getByLabel("Suggested reply");
-  await expect(suggestion).toHaveValue("Thanks for checking. I’ll confirm whether Tuesday works.");
+  await expect(suggestion).toHaveValue(gmailFixtureReply);
   await suggestion.fill("Thanks. Tuesday works for me.");
   await expect(suggestion).toHaveValue("Thanks. Tuesday works for me.");
   expect(service.questions).toHaveLength(1);

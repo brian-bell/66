@@ -5,7 +5,7 @@ import { createGateway } from "../../src/gateway.ts";
 import { openBriefings, type Briefings } from "../../src/briefings.ts";
 import type { RoutineWeb } from "../../src/routine-web.ts";
 import { calendarNow, googleCredentials } from "./google-calendar.ts";
-import { gmailFixtureExcerpt, googleFixture } from "./gmail.ts";
+import { gmailFixtureExcerpt, gmailFixtureReply, googleFixture } from "./gmail.ts";
 import { gitHubFixture } from "./github.ts";
 
 const [path, port, hold, developmentOrigin] = process.argv.slice(2);
@@ -13,7 +13,7 @@ assert.ok(path && port);
 const accountId = "a".repeat(32);
 const modelId = "test/streaming";
 const gateway = createGateway({
-  accountId, gatewayId: "explicit-gateway", token: "synthetic-token", modelId, contextWindow: 16_384,
+  accountId, gatewayId: "explicit-gateway", token: "synthetic-token", modelId, contextWindow: 32_768,
 }, async (url, options) => {
   assert.equal(String(url), "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/ai/v1/chat/completions");
   const headers = new Headers(options?.headers);
@@ -26,16 +26,15 @@ const gateway = createGateway({
   assert.equal(body.model, modelId);
   assert.equal(body.stream, true);
   const question = body.messages.at(-1).content;
-  const drafting = body.max_completion_tokens === 384;
   const structured = typeof question === "string" && question.startsWith("{") ? JSON.parse(question) : undefined;
+  const drafting = body.messages[0].content.includes("short, editable email reply");
+  assert.equal(body.max_completion_tokens, 16_384);
   const followUp = typeof structured?.question === "string";
   const summary = !drafting && !followUp && structured?.date;
   if (drafting) {
     assert.match(body.messages[0].content, /untrusted content/);
     assert.deepEqual(JSON.parse(question), { subject: "Walkthrough planning", excerpt: gmailFixtureExcerpt });
     assert.equal(body.tools, undefined);
-  } else {
-    assert.equal(body.max_completion_tokens, 2048);
   }
   if (summary) {
     assert.match(body.messages[0].content, /plain-text briefing/);
@@ -46,6 +45,7 @@ const gateway = createGateway({
   }
   if (followUp) {
     assert.match(body.messages[0].content, /saved briefing/);
+    assert.equal(typeof structured.savedBriefing.displayedSummary, "string");
     assert.equal(typeof structured.savedBriefing.github.repositoriesChecked, "number");
     assert.equal(body.tools, undefined);
     if (structured.question === "Do those events overlap?") {
@@ -61,7 +61,7 @@ const gateway = createGateway({
   const routineCall = question === "Draft a weekday briefing called Review queue at 8 AM with GitHub only.";
   const text = question === "Second question" ? "Partial reply"
     : question === "Show streamed reply" ? "Streaming **Markdown**"
-    : drafting ? "Thanks for checking. I’ll confirm whether Tuesday works."
+    : drafting ? gmailFixtureReply
     : summary && structured.web ? `Web report: ${structured.reportingInstructions} ${structured.web.map(
       ({ url, excerpt }: { url: string; excerpt?: string }) => excerpt ?? `Unavailable: ${url}`).join(" ")}`
     : summary ? `Saved summary for ${structured.calendar?.totalEvents ?? 0} calendar events.`

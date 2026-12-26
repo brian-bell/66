@@ -393,7 +393,7 @@ export function openBriefings(options: OpenOptions) {
       const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)]);
       const excerpt = await gmailReplyExcerpt(google.gmail, candidate.id, signal);
       if (google.gmail.grantId() !== grant) throw new GoogleConnectionRequired("connect");
-      return { text: await options.draftReply({ subject: candidate.subject, excerpt }, signal) };
+      return { text: await options.draftReply({ subject: candidate.subject, excerpt }, stop.signal) };
     },
     checkSchedule,
     resume() {
