@@ -63,6 +63,7 @@ briefings = openBriefings({
   } : undefined,
   draftReply,
   summarize: session.summarizeBriefing,
+  resolveRoutineThread: session.routineThread,
   armRoutineWake: session.armRoutineWake,
   catchUpMs,
   onScheduleError: () => app.log.error("Could not process the briefing schedule"),

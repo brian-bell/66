@@ -16,7 +16,7 @@ import type { RoutineWake } from "./routine-dispatch.ts";
 import { RoutineDraftEdit, routineDraftResult, routineDrafting, verifyDraftSources } from "./routine-draft.ts";
 import { openRoutineWeb, type RoutineWeb } from "./routine-web.ts";
 import { RoutineConflict } from "./morning-routine.ts";
-import type { RoutineDraft } from "../shared/contracts/routine.ts";
+import { morningBriefingId, type RoutineDraft } from "../shared/contracts/routine.ts";
 import { requestTimeoutMs } from "./gateway.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -254,18 +254,8 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         },
         summarizeBriefing,
         routineThread(routine: { id: string; name: string }) {
+          if (routine.id === morningBriefingId) return allocateThread("briefing", "briefing");
           return allocateThread(`briefing:${routine.id}`, "briefing", routine);
-        },
-        async briefingThread() {
-          const id = await allocateThread("briefing", "briefing");
-          using database = new DatabaseSync(`${path}.host.sqlite`);
-          database.exec("CREATE TABLE IF NOT EXISTS briefing_thread (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), conversation_id INTEGER NOT NULL)");
-          database.prepare(`
-            INSERT INTO briefing_thread (singleton, conversation_id) VALUES (1, ?)
-            ON CONFLICT (singleton) DO UPDATE SET conversation_id = excluded.conversation_id
-            WHERE conversation_id != excluded.conversation_id
-          `).run(id);
-          return id;
         },
         async close() {
           try {

@@ -138,12 +138,12 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
 
   registerThreadRoutes(app, "/api/chat", "/api/chat", () => session, activeStreams);
   registerThreadRoutes(app, "/api/conversations/:threadId", "/api/conversations/:threadId/turns", findThread, activeStreams, briefings);
-  if (briefings) registerBriefings(app, briefings, session, findThread);
+  if (briefings) registerBriefings(app, briefings, findThread);
 }
 
-function registerBriefings(app: FastifyInstance, briefings: Briefings, session: PiSession, findThread: ResolveThread) {
-  registerRoutineRoutes(app, briefings, session);
-  registerRoutineDraftRoutes(app, briefings, findThread, session);
+function registerBriefings(app: FastifyInstance, briefings: Briefings, findThread: ResolveThread) {
+  registerRoutineRoutes(app, briefings);
+  registerRoutineDraftRoutes(app, briefings, findThread);
   app.get("/api/activity", () => briefings.activity());
   app.get("/api/settings/calendar", () => briefings.settings());
   app.post<{ Body: CalendarPreferences }>("/api/settings/calendar", {
@@ -207,11 +207,8 @@ function registerBriefings(app: FastifyInstance, briefings: Briefings, session: 
     const { requestId, routineId = morningBriefingId } = request.body;
     const handle = briefings.routines.forId(routineId);
     if (!handle) return reply.callNotFound();
-    const routine = handle.get();
-    const custom = routineId !== morningBriefingId ? routine : undefined;
-    const conversationId = routine.conversationId ??
-      (custom ? await session.routineThread(custom) : await session.briefingThread());
-    handle.attachConversation(conversationId);
+    const conversationId = await briefings.ensureRoutineThread(routineId);
+    const custom = routineId !== morningBriefingId ? handle.configuration() : undefined;
     const run = briefings.start(requestId, conversationId, undefined, custom);
     if (run.conversationId !== conversationId) return reply.code(409).send({ error: "Request ID belongs to another routine." });
     return reply.code(202).send(run);

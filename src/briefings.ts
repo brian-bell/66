@@ -9,10 +9,10 @@ import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
 import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
 import { hostTransaction, openRoutineDispatches, sameRoutineWake, type BriefingDispatch, type RoutineWake } from "./routine-dispatch.ts";
 import { openRoutines } from "./morning-routine.ts";
-import { morningBriefingId, type BriefingSourceId, type MorningRoutine } from "../shared/contracts/routine.ts";
+import { morningBriefingId, type BriefingSourceId, type MorningRoutine, type Schedule } from "../shared/contracts/routine.ts";
 import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
 import { openGitHub, type GitHubCredentials } from "./github-briefing.ts";
-import { readRoutineWebSource } from "./routine-web.ts";
+import { readRoutineWebSource, verifyRoutineWebSource, type RoutineWeb } from "./routine-web.ts";
 import { GoogleConnectionRequired, openGoogle } from "./google.ts";
 
 const githubTimeoutMs = 5 * 60_000;
@@ -46,9 +46,11 @@ type OpenOptions = {
   onError?: () => void;
   onScheduleError?: () => void;
   armRoutineWake?: (wake: RoutineWake | null) => Promise<void>;
+  resolveRoutineThread?: (routine: Pick<MorningRoutine, "id" | "name">) => Promise<number>;
   catchUpMs?: number;
   draftReply?: DraftReply;
   readWebSource?: typeof readRoutineWebSource;
+  verifyWebSource?: RoutineWeb["verify"];
   summarize?: SummarizeBriefing;
 };
 
@@ -138,6 +140,7 @@ export function openBriefings(options: OpenOptions) {
   const now = options.now ?? (() => new Date());
   const active = new Map<string, Promise<void>>();
   const stop = new AbortController();
+  const threadAssignments = new Map<string, Promise<number>>();
   let wakeCheck: ReturnType<typeof setInterval> | undefined;
   let arms = Promise.resolve();
 
@@ -282,6 +285,27 @@ export function openBriefings(options: OpenOptions) {
     return run;
   }
 
+  async function ensureRoutineThread(id: string) {
+    const routine = routines.forId(id);
+    if (!routine) throw new Error("Routine does not exist");
+    const saved = routine.configuration();
+    if (saved.conversationId !== null) return saved.conversationId;
+    const pending = threadAssignments.get(id);
+    if (pending) return pending;
+    const resolve = options.resolveRoutineThread;
+    if (!resolve) throw new Error("Routine conversation is unavailable");
+    const assignment = Promise.resolve().then(async () => {
+      const conversationId = await resolve(saved);
+      routine.attachConversation(conversationId);
+      return conversationId;
+    }).finally(() => threadAssignments.delete(id)).then((conversationId) => {
+      checkSchedule();
+      return conversationId;
+    });
+    threadAssignments.set(id, assignment);
+    return assignment;
+  }
+
   function scanSchedule(expected?: RoutineWake) {
     if (stop.signal.aborted) return;
     if (expected) {
@@ -294,6 +318,12 @@ export function openBriefings(options: OpenOptions) {
       const scheduledRoutine = routines.forId(id);
       if (!scheduledRoutine) continue;
       try {
+        if (scheduledRoutine.configuration().conversationId === null) {
+          if (options.resolveRoutineThread && !threadAssignments.has(id)) {
+            void ensureRoutineThread(id).catch(() => options.onScheduleError?.());
+          }
+          continue;
+        }
         const claim = scheduledRoutine.claimDue(options.catchUpMs ?? defaultCatchUpMs);
         if (claim?.wake && (!nextWake || Date.parse(claim.wake.dueAt) < Date.parse(nextWake.dueAt))) {
           nextWake = claim.wake;
@@ -327,6 +357,27 @@ export function openBriefings(options: OpenOptions) {
     google,
     routine,
     routines,
+    async finishRoutineSave(saved: MorningRoutine) {
+      checkSchedule();
+      const assignment = threadAssignments.get(saved.id);
+      if (!assignment) return saved;
+      await Promise.allSettled([assignment]);
+      return routines.forId(saved.id)!.get();
+    },
+    async previewSchedule(id: string, schedule: Schedule) {
+      const routine = routines.forId(id);
+      if (!routine) return;
+      const { webSources } = routine.configuration();
+      if (webSources?.length && !webSources.some(({ verification }) => verification?.status === "readable")) {
+        const verify = options.verifyWebSource ?? verifyRoutineWebSource;
+        const checkedAt = new Date().toISOString();
+        const checks = await Promise.all(webSources.map(async ({ url }) => ({
+          url, verification: { status: await verify(url), checkedAt },
+        })));
+        routine.updateWebChecks(checks);
+      }
+      return routine.preview(schedule);
+    },
     settings: calendarSettings,
     saveSettings(preferences: CalendarPreferences) {
       hostTransaction(database, () => {
@@ -347,6 +398,7 @@ export function openBriefings(options: OpenOptions) {
       return { ...preferences, credentials: github.status };
     },
     start,
+    ensureRoutineThread,
     list(conversationId: number): BriefingRun[] {
       return list.all(conversationId).map(({ value }) => JSON.parse(String(value)) as BriefingRun);
     },
@@ -382,7 +434,7 @@ export function openBriefings(options: OpenOptions) {
         launch(JSON.parse(String(row.value)) as BriefingRun, JSON.parse(String(row.preferences)) as RunPreferences);
       }
       checkSchedule();
-      if (options.armRoutineWake && !wakeCheck) {
+      if ((options.armRoutineWake || options.resolveRoutineThread) && !wakeCheck) {
         wakeCheck = setInterval(checkSchedule, wakeCheckMs);
         wakeCheck.unref();
       }
@@ -391,6 +443,7 @@ export function openBriefings(options: OpenOptions) {
       stop.abort();
       clearInterval(wakeCheck);
       github.close();
+      await Promise.allSettled(threadAssignments.values());
       await Promise.all([arms, google.close(), ...active.values()]);
       database.close();
     },

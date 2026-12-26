@@ -573,6 +573,7 @@ test("previews, saves, enables and pauses the morning briefing schedule", async 
   await expect(upcoming.locator("time").first()).toHaveAttribute("datetime", "2026-03-09T12:00:00Z");
   await enable.click();
   await expect(page.getByText("Schedule enabled.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open conversation" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Current schedule" }).locator("time"))
     .toHaveAttribute("datetime", "2026-03-09T12:00:00Z");
 
@@ -700,21 +701,22 @@ test("discovers official web sources and persists the edited list in a web-only 
   await expect(card.getByRole("heading", { name: "Node releases" })).toBeVisible();
   await expect(card).toContainText("Summarize new Node.js releases.");
   await expect(card.getByRole("link", { name: "https://nodejs.org/en/blog/release" })).toBeVisible();
-  await expect(card.getByText("Reachable", { exact: true })).toBeVisible();
+  await expect(card.getByText("Readable", { exact: true })).toBeVisible();
 
   await card.getByRole("button", { name: "Edit draft" }).click();
   await card.getByRole("button", { name: "Add web source" }).click();
-  await card.getByLabel("Web source 2", { exact: true }).fill("https://nodejs.org/en/about/releases");
+  await card.getByLabel("Web source 2", { exact: true }).fill("https://nodejs.org/en/about/releases.pdf");
   await card.getByRole("button", { name: "Remove web source 1" }).click();
   await card.getByRole("button", { name: "Update preview" }).click();
-  await expect(card.getByRole("link", { name: "https://nodejs.org/en/about/releases" })).toBeVisible();
-  await expect(card.getByText("Couldn’t reach")).toBeVisible();
+  await expect(card.getByRole("link", { name: "https://nodejs.org/en/about/releases.pdf" })).toBeVisible();
+  await expect(card.getByText("Unsupported content")).toBeVisible();
+  await expect(card.getByRole("button", { name: "Create and enable" })).toBeDisabled();
   await expect(card.getByRole("link", { name: "https://nodejs.org/en/blog/release" })).toHaveCount(0);
 
   await service.restart();
   await page.reload();
-  await expect(card.getByRole("link", { name: "https://nodejs.org/en/about/releases" })).toBeVisible();
-  await expect(card.getByText("Couldn’t reach")).toBeVisible();
+  await expect(card.getByRole("link", { name: "https://nodejs.org/en/about/releases.pdf" })).toBeVisible();
+  await expect(card.getByText("Unsupported content")).toBeVisible();
   await expect(card.getByRole("button", { name: "Create and enable" })).toBeDisabled();
   await card.getByRole("button", { name: "Save paused" }).click();
   await expect(card.getByText("Routine saved.", { exact: true })).toBeVisible();
@@ -743,7 +745,7 @@ test("confirms one Chat draft and schedules only its approved web sources after 
   const updating = page.waitForRequest((request) => request.method() === "POST" && request.url().includes("/routine-drafts/"));
   await card.getByRole("button", { name: "Update preview" }).click();
   const draftUrl = (await updating).url();
-  await expect(card.getByText("Reachable", { exact: true })).toHaveCount(1);
+  await expect(card.getByText("Readable", { exact: true })).toHaveCount(1);
   await expect(card.getByText("Couldn’t reach", { exact: true })).toHaveCount(1);
 
   const headers = { Authorization: "Bearer " + testKey, Origin: service.url };
@@ -753,6 +755,8 @@ test("confirms one Chat draft and schedules only its approved web sources after 
   expect(stale.status()).toBe(409);
   const savedBeforeConfirm = await (await page.request.get(service.url + "/api/routines", { headers })).json();
   expect(savedBeforeConfirm).toHaveLength(1);
+  const threadsBeforeConfirm = await (await page.request.get(service.url + "/api/conversations", { headers })).json();
+  expect(threadsBeforeConfirm.conversations).not.toContainEqual(expect.objectContaining({ title: "Node releases" }));
 
   const confirming = page.waitForRequest((request) => request.url().endsWith("/confirm") && request.method() === "POST");
   await card.getByRole("button", { name: "Create and enable" }).click();

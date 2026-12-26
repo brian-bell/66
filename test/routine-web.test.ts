@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isPublicSourceAddress, openRoutineWeb, readRoutineWebSource, verifyRoutineWebSource } from "../src/routine-web.ts";
 import { normalizeRoutineDraft, verifyDraftSources } from "../src/routine-draft.ts";
+import { openBriefings } from "../src/briefings.ts";
 
 test("source checks pin public addresses and stop redirects to local services", async () => {
   for (const address of ["127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "::1", "::ffff:127.0.0.1", "fd00::1", "2002:a00:1::"]) {
@@ -19,9 +20,67 @@ test("source checks pin public addresses and stop redirects to local services", 
     });
   assert.equal(result, "blocked");
   assert.deepEqual(requests, ["updates.nodejs.org"]);
-  assert.equal(await verifyRoutineWebSource("https://nodejs.org/feed", async () => ["93.184.215.14"],
-    async () => ({ status: 200 })), "reachable");
   assert.equal(await verifyRoutineWebSource("http://127.0.0.1", async () => assert.fail("Unexpected DNS lookup")), "blocked");
+});
+
+test("a web-only preview requires readable text even when the source responds with HTTP 200", async () => {
+  const url = "https://nodejs.org/feed";
+  const responses = [
+    { contentType: "application/pdf", text: "%PDF", status: "unsupported", canEnable: false },
+    { contentType: "text/html", text: "<script>boot()</script>", status: "empty", canEnable: false },
+    { contentType: "application/rss+xml", text: "<rss><title>New release</title></rss>", status: "readable", canEnable: true },
+  ] as const;
+  const service = openBriefings({ path: ":memory:", keyPath: "unused", redirectUri: "http://127.0.0.1:3066" });
+  try {
+    const draft = normalizeRoutineDraft({
+      type: "briefing", name: "Node updates", timeZone: "UTC", schedule: { weekdays: [5], localTime: "08:00" },
+      sourceIds: [], webSources: [{ url }],
+    })!;
+    for (const { contentType, text, status, canEnable } of responses) {
+      const checked = await verifyDraftSources(draft, {
+        verify: (url) => verifyRoutineWebSource(url, async () => ["93.184.215.14"],
+          async () => ({ status: 200, contentType, text })),
+      });
+      const preview = service.routines.previewDraft(checked, status, 0);
+      assert.equal(checked.webSources?.[0]?.verification?.status, status);
+      assert.equal(preview.canEnable, canEnable);
+      if (!canEnable) {
+        assert.throws(() => service.routines.createFromDraft(status, checked, 0, preview.version, true), /readable web source/);
+        assert.equal(service.routines.forId(status), undefined);
+      }
+    }
+  } finally {
+    await service.close();
+  }
+});
+
+test("a saved web source with a legacy reachability check can be reverified in its schedule preview", async () => {
+  const url = "https://nodejs.org/feed";
+  const service = openBriefings({
+    path: ":memory:", keyPath: "unused", redirectUri: "http://127.0.0.1:3066",
+    async verifyWebSource(approvedUrl) {
+      assert.equal(approvedUrl, url);
+      return "readable";
+    },
+  });
+  try {
+    const id = "legacy-web";
+    const draft = normalizeRoutineDraft({
+      type: "briefing", name: "Node updates", timeZone: "UTC", schedule: { weekdays: [5], localTime: "08:00" },
+      sourceIds: [], webSources: [{ url }],
+    })!;
+    draft.webSources = [{ url, verification: { status: "reachable", checkedAt: "2026-01-01T00:00:00.000Z" } }];
+    const { version } = service.routines.previewDraft(draft, id, 0);
+    service.routines.createFromDraft(id, draft, 0, version, false);
+    const routine = service.routines.forId(id)!;
+    assert.equal(routine.preview(draft.schedule).canEnable, false);
+    const preview = await service.previewSchedule(id, draft.schedule);
+    assert.ok(preview?.canEnable);
+    assert.equal(routine.get().webSources?.[0]?.verification?.status, "readable");
+    assert.equal(routine.save(draft.schedule, preview.version, true).status, "enabled");
+  } finally {
+    await service.close();
+  }
 });
 
 test("search returns public candidates and verification trusts the check rather than client metadata", async () => {

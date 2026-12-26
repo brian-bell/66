@@ -5,7 +5,7 @@ import { morningBriefingId, type RoutineSources } from "../shared/contracts/rout
 import { openRoutineDispatches } from "../src/routine-dispatch.ts";
 import { openRoutines, RoutineConflict } from "../src/morning-routine.ts";
 
-test("schedule changes require a current preview and resuming starts from the current time", async () => {
+test("schedule changes require a current preview and resuming starts from the current time", () => {
   using database = new DatabaseSync(":memory:");
   database.exec("CREATE TABLE briefing_runs (request_id TEXT PRIMARY KEY)");
   let time = new Date("2026-03-06T12:00:00Z");
@@ -16,24 +16,20 @@ test("schedule changes require a current preview and resuming starts from the cu
   };
   const routine = openRoutines(database, () => sources, () => time, () => [], openRoutineDispatches(database)).forId(morningBriefingId)!;
   const { schedule } = routine.get();
-  let resolutions = 0;
-  const conversation = async () => { resolutions++; return 42; };
-
-  await routine.save(schedule, routine.preview(schedule).version, false, conversation);
+  routine.save(schedule, routine.preview(schedule).version, false);
   assert.equal(routine.get().status, "off");
   assert.equal(routine.get().nextAt, null);
-  await assert.rejects(routine.save(schedule, routine.preview(schedule).version, true, conversation), RoutineConflict);
-  assert.equal(resolutions, 0);
+  assert.throws(() => routine.save(schedule, routine.preview(schedule).version, true), RoutineConflict);
 
   sources.gmail.google = "connected";
   const stale = routine.preview(schedule);
   sources.gmail.query = "is:read";
-  await assert.rejects(routine.save(schedule, stale.version, true, conversation), /Review the updated preview/);
-  assert.equal(resolutions, 0);
+  assert.throws(() => routine.save(schedule, stale.version, true), /Review the updated preview/);
 
-  const enabled = await routine.save(schedule, routine.preview(schedule).version, true, conversation);
-  assert.equal(enabled.conversationId, 42);
+  const enabled = routine.save(schedule, routine.preview(schedule).version, true);
+  assert.equal(enabled.conversationId, null);
   assert.equal(enabled.nextAt, "2026-03-06T13:00:00Z");
+  routine.attachConversation(42);
 
   sources.calendar.timeZone = "America/Chicago";
   routine.updateTimeZone(sources.calendar.timeZone);
@@ -42,6 +38,7 @@ test("schedule changes require a current preview and resuming starts from the cu
   const paused = routine.pause(routine.get().revision);
   assert.equal(paused.nextAt, null);
   time = new Date("2026-03-09T15:00:00Z");
-  const resumed = await routine.save(schedule, routine.preview(schedule).version, true, conversation);
+  const resumed = routine.save(schedule, routine.preview(schedule).version, true);
+  assert.equal(resumed.conversationId, 42);
   assert.equal(resumed.nextAt, "2026-03-10T13:00:00Z");
 });

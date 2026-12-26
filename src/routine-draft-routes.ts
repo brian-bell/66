@@ -3,7 +3,6 @@ import { parseConversationId } from "../shared/contracts/chat.ts";
 import { maxRoutineSourceUrl, maxRoutineWebSources } from "../shared/contracts/routine-web.ts";
 import type { RoutineDraft } from "../shared/contracts/routine.ts";
 import type { ResolveThread } from "./app.ts";
-import type { PiSession } from "./pi-session.ts";
 import { stableRoutineRecordId } from "./routine-dispatch.ts";
 import type { Briefings } from "./briefings.ts";
 import { RoutineConflict } from "./morning-routine.ts";
@@ -13,7 +12,7 @@ const path = "/api/conversations/:threadId/routine-drafts/:entryId";
 type Params = { threadId: string; entryId: string };
 type DraftEdit = { draft: RoutineDraft; revision: number };
 
-export function registerRoutineDraftRoutes(app: FastifyInstance, briefings: Briefings, findThread: ResolveThread, session: PiSession) {
+export function registerRoutineDraftRoutes(app: FastifyInstance, briefings: Briefings, findThread: ResolveThread) {
   const inFlight = new Map<string, Promise<unknown>>();
   async function withDraft<T>(id: string, action: () => Promise<T>): Promise<T> {
     const result = (inFlight.get(id) ?? Promise.resolve()).catch(() => undefined).then(action);
@@ -91,13 +90,10 @@ export function registerRoutineDraftRoutes(app: FastifyInstance, briefings: Brie
         if (existing) return existing.get();
         const { revision, version, enable } = request.body;
         if (current.revision !== revision) throw new RoutineConflict("The draft changed. Review the latest preview.");
-        briefings.routines.confirmDraft(current.draft, id, revision, version, enable);
-        const conversationId = enable ? await session.routineThread({ id, name: current.draft.name }) : null;
-        return briefings.routines.createFromDraft(id, current.draft, revision, version, enable, conversationId);
+        return briefings.routines.createFromDraft(id, current.draft, revision, version, enable);
       });
       if (!routine) return reply.callNotFound();
-      briefings.checkSchedule();
-      return routine;
+      return briefings.finishRoutineSave(routine);
     } catch (error) {
       if (!(error instanceof RoutineConflict)) throw error;
       return reply.code(409).send({ error: error.message });

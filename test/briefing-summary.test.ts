@@ -41,12 +41,13 @@ test("a scheduled briefing’s persisted Pi summary is reconciled when 66 stops 
   let requestId: string;
   try {
     session.resume();
-    threadId = await session.briefingThread();
     first.saveSettings({ calendarIds: ["primary"], timeZone: "UTC" });
     first.saveGitHubSettings({ login: "owner", teams: [] });
     const schedule = { weekdays: [6], localTime: "08:00" };
-    await first.routine.save(schedule, first.routine.preview(schedule).version, false, async () => threadId);
-    await first.routine.save(schedule, first.routine.preview(schedule).version, true, async () => threadId);
+    first.routine.save(schedule, first.routine.preview(schedule).version, false);
+    first.routine.save(schedule, first.routine.preview(schedule).version, true);
+    threadId = await session.routineThread(first.routine.configuration());
+    first.routine.attachConversation(threadId);
     now = new Date("2026-12-26T08:00:20Z");
     first.checkSchedule();
     requestId = first.activity()[0]!.requestId;

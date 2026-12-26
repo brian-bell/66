@@ -172,7 +172,7 @@ function Preview({ preview, routine }: { preview: SchedulePreview; routine: Morn
           <dd>{routine.name} conversation in Chat</dd>
         </dl>
         <Link to="/settings/connections">{routine.id === morningBriefingId ? "Edit connections and time zone" : "Edit connections"}</Link>
-        {!preview.canEnable && <p>Enablement requires a reachable web source or a connected integration.</p>}
+        {!preview.canEnable && <p>Enablement requires a readable web source or a connected integration.</p>}
       </section>
     </div>
   );

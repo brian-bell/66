@@ -4,13 +4,18 @@ import { CalendarDays, Pencil } from "lucide-react";
 import { useRef, useState } from "react";
 import { briefingSourceIds, routineNameLimit, type BriefingSourceId, type RoutineDraft,
   type RoutineDraftPreview } from "../../../../shared/contracts/routine.ts";
-import { maxRoutineInstructions, maxRoutineSourceUrl, maxRoutineWebSources, routineSourceUrl } from "../../../../shared/contracts/routine-web.ts";
+import { maxRoutineInstructions, maxRoutineSourceUrl, maxRoutineWebSources, routineSourceUrl,
+  type WebSourceStatus } from "../../../../shared/contracts/routine-web.ts";
 import { confirmRoutineDraft, routineDraftQuery, routineQuery, routinesQuery, updateRoutineDraft } from "../../api/routine.ts";
 import { occurrenceLabel } from "../routines/occurrenceLabel.ts";
 import "./routine-draft.css";
 
 const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const sources: Record<BriefingSourceId, string> = { calendar: "Calendar", gmail: "Gmail", github: "GitHub" };
+const sourceStatus: Record<WebSourceStatus, string> = {
+  readable: "Readable", reachable: "Needs readability check", unreachable: "Couldn’t reach",
+  blocked: "Blocked", unsupported: "Unsupported content", empty: "No readable text",
+};
 
 function DraftDetails({ draft, preview }: RoutineDraftPreview) {
   return (
@@ -30,7 +35,7 @@ function DraftDetails({ draft, preview }: RoutineDraftPreview) {
                 {safe && status !== "blocked"
                   ? <a href={safe} target="_blank" rel="noreferrer">{safe}</a> : <span>{url}</span>}
                 <span className="routine-draft-source-status" data-status={status}>
-                  {status === "reachable" ? "Reachable" : status === "blocked" ? "Blocked" : status === "unreachable" ? "Couldn’t reach" : "Unchecked"}
+                  {status ? sourceStatus[status] : "Unchecked"}
                 </span>
               </li>;
             })}
@@ -41,7 +46,7 @@ function DraftDetails({ draft, preview }: RoutineDraftPreview) {
           <li key={instant}><time dateTime={instant}>{occurrenceLabel(instant, preview.timeZone)}</time></li>)}</ul></dd>
       </dl>
       {!preview.canEnable && <p className="routine-draft-note">
-        Enablement requires a reachable web source or a connected integration.
+        Enablement requires a readable web source or a connected integration.
         {draft.sourceIds.length > 0 && <> <Link to="/settings/connections">Connections</Link></>}
       </p>}
     </>

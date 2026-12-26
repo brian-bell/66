@@ -9,6 +9,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { type SubmissionId } from "@earendil-works/pi-durable";
 import { openPiSession } from "../src/pi-session.ts";
+import { morningBriefingId, morningBriefingName } from "../shared/contracts/routine.ts";
 
 test("a SQLite backup preserves conversation history and submission IDs", { timeout: 15_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "66-"));
@@ -70,10 +71,11 @@ test("the briefing thread is allocated once across concurrent requests and resta
   const model = { provider: faux.provider.id, modelId: faux.getModel().id };
 
   const session = await openPiSession(path, models, model);
+  const routine = { id: morningBriefingId, name: morningBriefingName };
   let id: number;
   try {
     assert.equal((await session.listThreads()).conversations.length, 1);
-    const [first, second] = await Promise.all([session.briefingThread(), session.briefingThread()]);
+    const [first, second] = await Promise.all([session.routineThread(routine), session.routineThread(routine)]);
     assert.equal(first, second);
     assert.notEqual(first, session.conversationId);
     id = first;
@@ -81,11 +83,9 @@ test("the briefing thread is allocated once across concurrent requests and resta
     await session.close();
   }
 
-  await rm(path + ".host.sqlite");
   const restored = await openPiSession(path, models, model);
   try {
-    assert.equal(await restored.briefingThread(), id);
-    assert.equal(await restored.briefingThread(), id);
+    assert.equal(await restored.routineThread(routine), id);
     assert.deepEqual((await restored.listThreads()).conversations, [
       { id, title: "Morning briefing", isRoot: false, kind: "briefing" },
       { id: restored.conversationId, title: "Conversation", isRoot: true },

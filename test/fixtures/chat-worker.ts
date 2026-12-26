@@ -3,6 +3,7 @@ import { openPiSession } from "../../src/pi-session.ts";
 import { buildApp, host } from "../../src/app.ts";
 import { createGateway } from "../../src/gateway.ts";
 import { openBriefings, type Briefings } from "../../src/briefings.ts";
+import type { RoutineWeb } from "../../src/routine-web.ts";
 import { calendarNow, googleCredentials } from "./google-calendar.ts";
 import { gmailFixtureExcerpt, googleFixture } from "./gmail.ts";
 import { gitHubFixture } from "./github.ts";
@@ -109,15 +110,15 @@ const gateway = createGateway({
   }), { headers: { "content-type": "text/event-stream" } });
 });
 let briefings: Briefings;
+const verify: RoutineWeb["verify"] = async (url) =>
+  ["https://nodejs.org/en/blog/release", "https://nodejs.org/en/about/previous-releases"].includes(url)
+    ? "readable" : url.endsWith(".pdf") ? "unsupported" : "unreachable";
 const session = await openPiSession(path, gateway.models, gateway.model, (id, runId) => briefings.completedRun(id, runId), undefined, () => briefings.settings().timeZone, {
   async search(query) {
     assert.equal(query, "official Node.js release notes");
     return [{ url: "https://nodejs.org/en/blog/release", title: "Node.js releases", description: "Official release notes" }];
   },
-  async verify(url) {
-    return ["https://nodejs.org/en/blog/release", "https://nodejs.org/en/about/previous-releases"].includes(url)
-      ? "reachable" : "unreachable";
-  },
+  verify,
 });
 const redirectUri = `http://${host}:${port}`;
 const github = gitHubFixture(`${path}.github.pem`);
@@ -127,6 +128,8 @@ briefings = openBriefings({
   path: `${path}.host.sqlite`, keyPath: `${path}.google.key`, redirectUri,
   google: googleCredentials, github: github.credentials, now: () => briefingTime, draftReply: gateway.draftReply,
   summarize: session.summarizeBriefing,
+  resolveRoutineThread: session.routineThread,
+  verifyWebSource: verify,
   async readWebSource(url) {
     if (url === "https://nodejs.org/en/about/previous-releases") {
       return { url, status: "available", excerpt: "Approved release timetable from the fetched page." };

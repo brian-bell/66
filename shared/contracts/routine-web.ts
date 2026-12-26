@@ -2,7 +2,7 @@ export const maxRoutineWebSources = 8;
 export const maxRoutineSourceUrl = 2048;
 export const maxRoutineInstructions = 1000;
 
-export type WebSourceStatus = "reachable" | "unreachable" | "blocked";
+export type WebSourceStatus = "readable" | "reachable" | "unreachable" | "blocked" | "unsupported" | "empty";
 export type RoutineWebSource = { url: string; verification?: { status: WebSourceStatus; checkedAt: string } };
 
 export function routineSourceUrl(value: unknown): string | undefined {

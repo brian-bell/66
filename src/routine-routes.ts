@@ -1,10 +1,9 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { requestIdPattern } from "../shared/contracts/chat.ts";
-import { briefingSourceIds, morningBriefingId, routineNameLimit, type CreateRoutine, type Schedule } from "../shared/contracts/routine.ts";
+import { briefingSourceIds, routineNameLimit, type CreateRoutine, type Schedule } from "../shared/contracts/routine.ts";
 import { validCalendarPreferences, type Briefings } from "./briefings.ts";
 import { RoutineConflict } from "./morning-routine.ts";
 import { routineScheduleSchema as scheduleSchema } from "./routine-draft.ts";
-import type { PiSession } from "./pi-session.ts";
 
 const collection = "/api/routines";
 const path = `${collection}/:routineId`;
@@ -19,7 +18,7 @@ function conflict(error: unknown, reply: FastifyReply) {
   return reply.code(409).send({ error: error.message });
 }
 
-export function registerRoutineRoutes(app: FastifyInstance, briefings: Briefings, session: PiSession) {
+export function registerRoutineRoutes(app: FastifyInstance, briefings: Briefings) {
   const { routines } = briefings;
   app.get(collection, () => routines.list());
   app.post<{ Body: CreateRoutine }>(collection, {
@@ -45,7 +44,7 @@ export function registerRoutineRoutes(app: FastifyInstance, briefings: Briefings
   app.get<{ Params: Params }>(path, ({ params }, reply) => routines.forId(params.routineId)?.get() ?? reply.callNotFound());
   app.post<{ Params: Params; Body: Schedule }>(`${path}/preview`, {
     bodyLimit: 1024, schema: { body: scheduleSchema },
-  }, ({ params, body }, reply) => routines.forId(params.routineId)?.preview(ordered(body)) ?? reply.callNotFound());
+  }, async ({ params, body }, reply) => await briefings.previewSchedule(params.routineId, ordered(body)) ?? reply.callNotFound());
 
   app.post<{ Params: Params; Body: { schedule: Schedule; version: string; enable: boolean } }>(path, {
     bodyLimit: 1024,
@@ -55,15 +54,12 @@ export function registerRoutineRoutes(app: FastifyInstance, briefings: Briefings
         schedule: scheduleSchema, version: { type: "string", pattern: "^[a-f0-9]{64}$" }, enable: { type: "boolean" },
       },
     } },
-  }, async ({ params, body }, reply) => {
+  }, ({ params, body }, reply) => {
     const routine = routines.forId(params.routineId);
     if (!routine) return reply.callNotFound();
     try {
-      const saved = routine.configuration();
-      await routine.save(ordered(body.schedule), body.version, body.enable, async () =>
-        saved.conversationId ?? (saved.id === morningBriefingId ? session.briefingThread() : session.routineThread(saved)));
-      briefings.checkSchedule();
-      return routine.get();
+      const saved = routine.save(ordered(body.schedule), body.version, body.enable);
+      return briefings.finishRoutineSave(saved);
     } catch (error) {
       return conflict(error, reply);
     }

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { BriefingActivity } from "../shared/contracts/activity.ts";
+import type { RoutineWebSource } from "../shared/contracts/routine-web.ts";
 import { briefingSourceIds, defaultBriefingSchedule, morningBriefingId, morningBriefingName,
   type CreateRoutine, type MorningRoutine, type RoutineDraft, type RoutineSources, type Schedule, type SchedulePreview } from "../shared/contracts/routine.ts";
 import { hostTransaction, openRoutineDispatches, sameRoutineWake, type RoutineWake } from "./routine-dispatch.ts";
@@ -65,9 +66,10 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
       github: current.github.credentials === "configured" && Boolean(current.github.login),
     };
     const canEnable = sourceIds.some((source) => ready[source]) ||
-      Boolean(webSources?.some((source) => source.verification?.status === "reachable"));
+      Boolean(webSources?.some((source) => source.verification?.status === "readable"));
     const version = createHash("sha256")
-      .update(JSON.stringify([...identity, schedule, timeZone, sourceIds.map((source) => current[source]), upcoming[0]]))
+      .update(JSON.stringify([...identity, schedule, timeZone, sourceIds.map((source) => current[source]),
+        webSources?.map(({ url, verification }) => [url, verification?.status]), upcoming[0]]))
       .digest("hex");
     return { timeZone, upcoming, sources: current, canEnable, version };
   }
@@ -124,6 +126,18 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
           write.run(id, JSON.stringify({ ...previous, conversationId }));
         });
       },
+      updateWebChecks(checks: RoutineWebSource[]) {
+        hostTransaction(database, () => {
+          const previous = saved();
+          if (!previous.webSources?.length) return;
+          const webSources = previous.webSources.map((source) => {
+            const checked = checks.find(({ url }) => url === source.url);
+            return checked?.verification && (!source.verification || checked.verification.checkedAt > source.verification.checkedAt)
+              ? checked : source;
+          });
+          write.run(id, JSON.stringify({ ...previous, webSources }));
+        });
+      },
       claimDue(catchUpMs: number, expected?: RoutineWake) {
         return hostTransaction(database, () => {
           const previous = saved();
@@ -145,15 +159,13 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
       },
       get,
       preview,
-      async save(schedule: Schedule, version: string, enabling: boolean, resolveThread: () => Promise<number>) {
-        if (enabling) confirmed(schedule, version, true);
-        const conversationId = enabling ? await resolveThread() : undefined;
+      save(schedule: Schedule, version: string, enabling: boolean) {
         hostTransaction(database, () => {
           const current = confirmed(schedule, version, enabling);
           const previous = saved();
           const status = enabling ? "enabled" : previous.status;
           write.run(id, JSON.stringify({
-            ...previous, schedule, conversationId: conversationId ?? previous.conversationId, status, timeZone: current.timeZone, revision: previous.revision + 1,
+            ...previous, schedule, status, timeZone: current.timeZone, revision: previous.revision + 1,
             nextAt: status === "enabled" ? current.upcoming[0]! : null,
           } satisfies SavedRoutine));
           dispatches.discardPending(id, "Schedule changed");
@@ -182,28 +194,27 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
   }
 
   function previewDraft(draft: RoutineDraft, identity: string, revision: number) {
-    return buildPreview(draft, [identity, revision, JSON.stringify([draft.name, draft.instructions, draft.webSources])]);
+    return buildPreview(draft, [identity, revision, JSON.stringify([draft.name, draft.instructions])]);
   }
 
   function confirmDraft(draft: RoutineDraft, id: string, revision: number, version: string, enable: boolean) {
     const preview = previewDraft(draft, id, revision);
     if (preview.version !== version) throw new RoutineConflict("The preview changed. Review the updated schedule and sources.");
-    if (enable && !preview.canEnable) throw new RoutineConflict("The routine needs a reachable web source or a connected integration.");
+    if (enable && !preview.canEnable) throw new RoutineConflict("The routine needs a readable web source or a connected integration.");
     return preview;
   }
 
   return {
     forId,
     previewDraft,
-    confirmDraft,
-    createFromDraft(id: string, draft: RoutineDraft, revision: number, version: string, enable: boolean, conversationId: number | null) {
+    createFromDraft(id: string, draft: RoutineDraft, revision: number, version: string, enable: boolean) {
       hostTransaction(database, () => {
         if (readRoutine(id)) return;
         const preview = confirmDraft(draft, id, revision, version, enable);
         const { name, schedule, timeZone, sourceIds, webSources, instructions } = draft;
         write.run(id, JSON.stringify({
           id, name, schedule, timeZone, sourceIds, webSources, instructions,
-          status: enable ? "enabled" : "paused", revision: 1, conversationId,
+          status: enable ? "enabled" : "paused", revision: 1, conversationId: null,
           nextAt: enable ? preview.upcoming[0]! : null,
         } satisfies SavedRoutine));
       });

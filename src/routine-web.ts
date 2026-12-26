@@ -51,7 +51,7 @@ type PublicResponse = { status: number; location?: string; contentType?: string;
 const maxSourceBytes = 256 * 1024;
 const maxExcerpt = 2800;
 
-function readResponse(url: URL, address: string, signal: AbortSignal, readContent = false) {
+function readResponse(url: URL, address: string, signal: AbortSignal) {
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
   const family = isIP(address);
   return new Promise<PublicResponse>((resolve, reject) => {
@@ -61,12 +61,11 @@ function readResponse(url: URL, address: string, signal: AbortSignal, readConten
         if (options.all) callback(null, [{ address, family }]);
         else callback(null, address, family);
       },
-      headers: { ...(readContent ? { "Accept-Encoding": "identity" } : { Range: "bytes=0-1023" }),
-        "User-Agent": "66 routine web source" },
+      headers: { "Accept-Encoding": "identity", "User-Agent": "66 routine web source" },
     }, (incoming) => {
       const status = incoming.statusCode ?? 0;
       const response = { status, location: incoming.headers.location, contentType: incoming.headers["content-type"] };
-      if (!readContent || status < 200 || status >= 300 || !supportedContent(response.contentType) ||
+      if (status < 200 || status >= 300 || !supportedContent(response.contentType) ||
         (incoming.headers["content-encoding"] && incoming.headers["content-encoding"] !== "identity")) {
         resolve(response);
         incoming.destroy();
@@ -97,7 +96,7 @@ function supportedContent(contentType?: string) {
 }
 
 async function readPublicSource(source: string, signal: AbortSignal, resolveHost: typeof resolvePublicHost,
-  request: typeof readResponse, readContent = false): Promise<PublicResponse | "blocked" | "unreachable"> {
+  request: typeof readResponse): Promise<PublicResponse | "blocked" | "unreachable"> {
   let current = source;
   try {
     for (let redirects = 0; redirects <= 4; redirects++) {
@@ -107,7 +106,7 @@ async function readPublicSource(source: string, signal: AbortSignal, resolveHost
       const addresses = await resolveHost(url.hostname, signal);
       if (addresses.some((address) => !isPublicSourceAddress(address))) return "blocked";
       if (!addresses[0]) return "unreachable";
-      const response = await request(url, addresses[0], signal, readContent);
+      const response = await request(url, addresses[0], signal);
       if (!response.location || !redirectStatus.has(response.status)) return response;
       current = new URL(response.location, safe).href;
     }
@@ -119,9 +118,8 @@ async function readPublicSource(source: string, signal: AbortSignal, resolveHost
 
 export async function verifyRoutineWebSource(source: string, resolveHost = resolvePublicHost,
   request = readResponse): Promise<WebSourceStatus> {
-  const response = await readPublicSource(source, AbortSignal.timeout(deadlineMs), resolveHost, request);
-  if (typeof response === "string") return response;
-  return response.status >= 200 && response.status < 300 ? "reachable" : "unreachable";
+  const result = await readRoutineWebSource(source, undefined, resolveHost, request);
+  return result.status === "available" ? "readable" : result.reason ?? "unreachable";
 }
 
 function extractExcerpt(text: string, contentType: string) {
@@ -150,9 +148,10 @@ function extractExcerpt(text: string, contentType: string) {
   return (primary.length ? primary : all).join(" ").replace(/\s+/g, " ").trim().slice(0, maxExcerpt);
 }
 
-export async function readRoutineWebSource(url: string, signal: AbortSignal, resolveHost = resolvePublicHost,
+export async function readRoutineWebSource(url: string, signal?: AbortSignal, resolveHost = resolvePublicHost,
   request = readResponse): Promise<WebBriefingSource> {
-  const response = await readPublicSource(url, AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]), resolveHost, request, true);
+  const timeout = AbortSignal.timeout(deadlineMs);
+  const response = await readPublicSource(url, signal ? AbortSignal.any([signal, timeout]) : timeout, resolveHost, request);
   if (typeof response === "string") return { url, status: "unavailable", reason: response };
   if (response.status < 200 || response.status >= 300) return { url, status: "unavailable", reason: "unreachable" };
   if (response.text === undefined || !supportedContent(response.contentType)) return { url, status: "unavailable", reason: "unsupported" };
