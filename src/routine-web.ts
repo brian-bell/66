@@ -2,7 +2,8 @@ import { Resolver } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
-import { routineSourceUrl, type WebSourceStatus } from "../shared/contracts/routine-web.ts";
+import { Parser } from "htmlparser2";
+import { routineSourceUrl, type WebBriefingSource, type WebSourceStatus } from "../shared/contracts/routine-web.ts";
 
 type SearchHit = { url: string; title: string; description: string };
 export type RoutineWeb = {
@@ -46,29 +47,57 @@ async function resolvePublicHost(hostname: string, signal: AbortSignal) {
   }
 }
 
-function readResponse(url: URL, address: string, signal: AbortSignal) {
+type PublicResponse = { status: number; location?: string; contentType?: string; text?: string };
+const maxSourceBytes = 256 * 1024;
+const maxExcerpt = 2800;
+
+function readResponse(url: URL, address: string, signal: AbortSignal, readContent = false) {
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
   const family = isIP(address);
-  return new Promise<{ status: number; location?: string }>((resolve, reject) => {
+  return new Promise<PublicResponse>((resolve, reject) => {
     const outgoing = request(url, {
       agent: false, signal, family,
       lookup: (_name, options, callback) => {
         if (options.all) callback(null, [{ address, family }]);
         else callback(null, address, family);
       },
-      headers: { Range: "bytes=0-1023", "User-Agent": "66 routine source verification" },
+      headers: { ...(readContent ? { "Accept-Encoding": "identity" } : { Range: "bytes=0-1023" }),
+        "User-Agent": "66 routine web source" },
     }, (incoming) => {
-      resolve({ status: incoming.statusCode ?? 0, location: incoming.headers.location });
-      incoming.destroy();
+      const status = incoming.statusCode ?? 0;
+      const response = { status, location: incoming.headers.location, contentType: incoming.headers["content-type"] };
+      if (!readContent || status < 200 || status >= 300 || !supportedContent(response.contentType) ||
+        (incoming.headers["content-encoding"] && incoming.headers["content-encoding"] !== "identity")) {
+        resolve(response);
+        incoming.destroy();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      const finish = () => resolve({ ...response, text: Buffer.concat(chunks).toString("utf8") });
+      incoming.on("error", reject);
+      incoming.on("end", finish);
+      incoming.on("data", (chunk: Buffer) => {
+        const prefix = chunk.subarray(0, maxSourceBytes - size);
+        chunks.push(prefix);
+        size += prefix.length;
+        if (size === maxSourceBytes) {
+          finish();
+          incoming.destroy();
+        }
+      });
     });
     outgoing.on("error", reject);
     outgoing.end();
   });
 }
 
-export async function verifyRoutineWebSource(source: string, resolveHost = resolvePublicHost,
-  request = readResponse): Promise<WebSourceStatus> {
-  const signal = AbortSignal.timeout(deadlineMs);
+function supportedContent(contentType?: string) {
+  return /^(?:text\/(?:html|plain|markdown|xml)|application\/(?:xhtml\+xml|xml|rss\+xml|atom\+xml|json))(?:\s*;|$)/i.test(contentType ?? "");
+}
+
+async function readPublicSource(source: string, signal: AbortSignal, resolveHost: typeof resolvePublicHost,
+  request: typeof readResponse, readContent = false): Promise<PublicResponse | "blocked" | "unreachable"> {
   let current = source;
   try {
     for (let redirects = 0; redirects <= 4; redirects++) {
@@ -78,15 +107,57 @@ export async function verifyRoutineWebSource(source: string, resolveHost = resol
       const addresses = await resolveHost(url.hostname, signal);
       if (addresses.some((address) => !isPublicSourceAddress(address))) return "blocked";
       if (!addresses[0]) return "unreachable";
-      const { status, location } = await request(url, addresses[0], signal);
-      if (status >= 200 && status < 300) return "reachable";
-      if (!location || !redirectStatus.has(status)) return "unreachable";
-      current = new URL(location, safe).href;
+      const response = await request(url, addresses[0], signal, readContent);
+      if (!response.location || !redirectStatus.has(response.status)) return response;
+      current = new URL(response.location, safe).href;
     }
   } catch {
     return "unreachable";
   }
   return "unreachable";
+}
+
+export async function verifyRoutineWebSource(source: string, resolveHost = resolvePublicHost,
+  request = readResponse): Promise<WebSourceStatus> {
+  const response = await readPublicSource(source, AbortSignal.timeout(deadlineMs), resolveHost, request);
+  if (typeof response === "string") return response;
+  return response.status >= 200 && response.status < 300 ? "reachable" : "unreachable";
+}
+
+function extractExcerpt(text: string, contentType: string) {
+  if (/plain|markdown|json/i.test(contentType)) return plainText(text, maxExcerpt);
+  const ignored = new Set(["script", "style", "noscript", "svg", "nav", "footer", "head", "template"]);
+  let ignoredDepth = 0;
+  let mainDepth = 0;
+  const primary: string[] = [];
+  const all: string[] = [];
+  const parser = new Parser({
+    onopentag(name) {
+      if (ignored.has(name)) ignoredDepth++;
+      if (name === "main" || name === "article") mainDepth++;
+    },
+    onclosetag(name) {
+      if (ignored.has(name)) ignoredDepth--;
+      if (name === "main" || name === "article") mainDepth--;
+    },
+    ontext(chunk) {
+      if (ignoredDepth || !chunk.trim()) return;
+      all.push(chunk);
+      if (mainDepth) primary.push(chunk);
+    },
+  }, { xmlMode: /xml/i.test(contentType) });
+  parser.end(text);
+  return (primary.length ? primary : all).join(" ").replace(/\s+/g, " ").trim().slice(0, maxExcerpt);
+}
+
+export async function readRoutineWebSource(url: string, signal: AbortSignal, resolveHost = resolvePublicHost,
+  request = readResponse): Promise<WebBriefingSource> {
+  const response = await readPublicSource(url, AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]), resolveHost, request, true);
+  if (typeof response === "string") return { url, status: "unavailable", reason: response };
+  if (response.status < 200 || response.status >= 300) return { url, status: "unavailable", reason: "unreachable" };
+  if (response.text === undefined || !supportedContent(response.contentType)) return { url, status: "unavailable", reason: "unsupported" };
+  const excerpt = extractExcerpt(response.text, response.contentType!);
+  return excerpt ? { url, status: "available", excerpt } : { url, status: "unavailable", reason: "empty" };
 }
 
 function plainText(value: unknown, limit: number) {

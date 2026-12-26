@@ -221,7 +221,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         if (!answer || answer.stopReason !== "stop") throw new Error("Briefing summary was incomplete");
         const text = answer.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("").trim();
         if (!text) throw new Error("Briefing summary was empty");
-        return text.slice(0, 800);
+        return text.slice(0, run.instructions ? 2000 : 800);
       };
 
       return {

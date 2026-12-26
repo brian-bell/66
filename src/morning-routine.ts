@@ -54,7 +54,7 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
     } satisfies SavedRoutine));
   });
 
-  function buildPreview({ schedule, sourceIds, timeZone }: Pick<RoutineDraft, "schedule" | "sourceIds" | "timeZone">,
+  function buildPreview({ schedule, sourceIds, timeZone, webSources }: Pick<RoutineDraft, "schedule" | "sourceIds" | "timeZone" | "webSources">,
     identity: [string, number, string?]): SchedulePreview {
     const current = sources();
     const upcoming = upcomingOccurrences(schedule, timeZone, now(), previewCount);
@@ -64,7 +64,8 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
       gmail: connected(current.gmail.google),
       github: current.github.credentials === "configured" && Boolean(current.github.login),
     };
-    const canEnable = sourceIds.some((source) => ready[source]);
+    const canEnable = sourceIds.some((source) => ready[source]) ||
+      Boolean(webSources?.some((source) => source.verification?.status === "reachable"));
     const version = createHash("sha256")
       .update(JSON.stringify([...identity, schedule, timeZone, sourceIds.map((source) => current[source]), upcoming[0]]))
       .digest("hex");
@@ -92,8 +93,8 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
     }
 
     function preview(schedule: Schedule): SchedulePreview {
-      const { revision, sourceIds, timeZone } = saved();
-      return buildPreview({ schedule, sourceIds, timeZone }, [id, revision]);
+      const { revision, sourceIds, timeZone, webSources } = saved();
+      return buildPreview({ schedule, sourceIds, timeZone, webSources }, [id, revision]);
     }
 
     function confirmed(schedule: Schedule, version: string, enabling: boolean) {
@@ -180,10 +181,33 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
     };
   }
 
+  function previewDraft(draft: RoutineDraft, identity: string, revision: number) {
+    return buildPreview(draft, [identity, revision, JSON.stringify([draft.name, draft.instructions, draft.webSources])]);
+  }
+
+  function confirmDraft(draft: RoutineDraft, id: string, revision: number, version: string, enable: boolean) {
+    const preview = previewDraft(draft, id, revision);
+    if (preview.version !== version) throw new RoutineConflict("The preview changed. Review the updated schedule and sources.");
+    if (enable && !preview.canEnable) throw new RoutineConflict("The routine needs a reachable web source or a connected integration.");
+    return preview;
+  }
+
   return {
     forId,
-    previewDraft(draft: RoutineDraft, identity: string, revision: number) {
-      return buildPreview(draft, [identity, revision, JSON.stringify([draft.name, draft.instructions, draft.webSources])]);
+    previewDraft,
+    confirmDraft,
+    createFromDraft(id: string, draft: RoutineDraft, revision: number, version: string, enable: boolean, conversationId: number | null) {
+      hostTransaction(database, () => {
+        if (readRoutine(id)) return;
+        const preview = confirmDraft(draft, id, revision, version, enable);
+        const { name, schedule, timeZone, sourceIds, webSources, instructions } = draft;
+        write.run(id, JSON.stringify({
+          id, name, schedule, timeZone, sourceIds, webSources, instructions,
+          status: enable ? "enabled" : "paused", revision: 1, conversationId,
+          nextAt: enable ? preview.upcoming[0]! : null,
+        } satisfies SavedRoutine));
+      });
+      return forId(id)!.get();
     },
     enabledIds: () => enabled.all().map(({ id }) => String(id)),
     list: () => ids.all().map(({ id }) => forId(String(id))!.get()),

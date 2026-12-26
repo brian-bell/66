@@ -27,8 +27,8 @@ export function hostTransaction<T>(database: DatabaseSync, change: () => T): T {
   }
 }
 
-function dispatchId(routineId: string, scheduledAt: string) {
-  const bytes = createHash("sha256").update(`${routineId}:${scheduledAt}`).digest();
+export function stableRoutineRecordId(key: string) {
+  const bytes = createHash("sha256").update(key).digest();
   bytes[6] = (bytes[6]! & 0x0f) | 0x80;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = bytes.subarray(0, 16).toString("hex");
@@ -78,7 +78,7 @@ export function openRoutineDispatches(database: DatabaseSync) {
   return {
     enqueue(routineId: string, dueAt: string, conversationId: number, timeZone: string) {
       const scheduledAt = new Date(dueAt).toISOString();
-      insert.run(routineId, scheduledAt, dispatchId(routineId, scheduledAt), conversationId, timeZone);
+      insert.run(routineId, scheduledAt, stableRoutineRecordId(`${routineId}:${scheduledAt}`), conversationId, timeZone);
     },
     acknowledge(requestId: string) {
       acknowledge.run(requestId);

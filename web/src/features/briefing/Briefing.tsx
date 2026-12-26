@@ -1,5 +1,6 @@
+import { routineSourceUrl } from "../../../../shared/contracts/routine-web.ts";
 import { Link } from "@tanstack/react-router";
-import { CalendarDays, ChevronDown, History, Sparkles } from "lucide-react";
+import { Globe, CalendarDays, ChevronDown, History, Sparkles } from "lucide-react";
 import type { BriefingReference, BriefingRun, CalendarEvent, CalendarResult } from "../../../../shared/contracts/briefing.ts";
 import { Banner } from "../../components/ui/Banner.tsx";
 import { blackAndGold } from "../../themes/black-and-gold/theme.ts";
@@ -57,6 +58,27 @@ function CalendarAgenda({ result, timeZone }: { result: CalendarResult; timeZone
   );
 }
 
+function WebBriefingResults({ pages }: { pages: NonNullable<BriefingRun["web"]> }) {
+  const unavailable = pages.filter(({ status }) => status === "unavailable").length;
+  const label = unavailable === pages.length ? "Unavailable" : unavailable ? `${unavailable} unavailable` : `${pages.length} checked`;
+  return (
+    <BriefingSource icon={Globe} name="Web sources" status={label}>
+      <ul className="briefing-items">
+        {pages.map((page) => {
+          const link = routineSourceUrl(page.url);
+          return <li key={page.url}>
+            {link && page.reason !== "blocked" ? <a href={link} target="_blank" rel="noreferrer">{page.url}</a> : page.url}
+            {page.status === "unavailable" && <p className="muted">{
+              page.reason === "blocked" ? "Blocked" : page.reason === "unsupported" ? "Unsupported content"
+                : page.reason === "empty" ? "No readable text" : "Couldn’t reach this source"
+            }</p>}
+          </li>;
+        })}
+      </ul>
+    </BriefingSource>
+  );
+}
+
 function BriefingResult({ run }: { run: BriefingRun }) {
   const notice = run.status === "interrupted" ? "This briefing was interrupted. Run it again to check your sources."
     : run.status === "failed" ? "66 couldn’t finish this briefing. Run it again to check your sources." : undefined;
@@ -76,6 +98,8 @@ function BriefingResult({ run }: { run: BriefingRun }) {
         : run.status === "running" && (run.sourceIds?.includes("gmail") ?? true) && <p role="status">Checking Gmail…</p>}
       {run.github ? <GitHubReviews result={run.github} />
         : run.status === "running" && (run.sourceIds?.includes("github") ?? true) && <p role="status">Checking GitHub…</p>}
+      {run.web?.length ? <WebBriefingResults pages={run.web} />
+        : run.web && run.status === "running" && <p role="status">Checking web sources…</p>}
     </>
   );
 }

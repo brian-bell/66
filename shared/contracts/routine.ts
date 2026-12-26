@@ -16,6 +16,8 @@ export type RoutineSources = { calendar: CalendarSettings; gmail: GmailSettings;
 export type MorningRoutine = {
   id: string;
   name: string;
+  instructions?: string;
+  webSources?: RoutineWebSource[];
   sourceIds: BriefingSourceId[];
   schedule: Schedule;
   timeZone: string;
@@ -38,4 +40,5 @@ export type RoutineDraftPreview = {
   draft: RoutineDraft;
   preview: SchedulePreview;
   revision: number;
+  savedRoutine?: Pick<MorningRoutine, "id" | "status">;
 };

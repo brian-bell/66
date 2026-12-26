@@ -162,13 +162,17 @@ function Preview({ preview, routine }: { preview: SchedulePreview; routine: Morn
             <dd>{github.login && <>Review requests for {github.login}{github.teams.length > 0 && ` and ${github.teams.join(", ")}`}. </>}
               Repositories accessible to the GitHub App for your account.</dd>
           </>}
+          {routine.instructions && <><dt>Report</dt><dd>{routine.instructions}</dd></>}
+          {!!routine.webSources?.length && <><dt>Web sources</dt><dd>
+            <ul>{routine.webSources.map(({ url }) => <li key={url}>{url}</li>)}</ul>
+          </dd></>}
           <dt>Permissions</dt>
           <dd>Read-only access to the selected sources.</dd>
           <dt>Delivery</dt>
           <dd>{routine.name} conversation in Chat</dd>
         </dl>
         <Link to="/settings/connections">{routine.id === morningBriefingId ? "Edit connections and time zone" : "Edit connections"}</Link>
-        {!preview.canEnable && <p>Connect at least one selected source before enabling the schedule.</p>}
+        {!preview.canEnable && <p>Enablement requires a reachable web source or a connected integration.</p>}
       </section>
     </div>
   );

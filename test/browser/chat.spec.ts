@@ -715,4 +715,68 @@ test("discovers official web sources and persists the edited list in a web-only 
   await page.reload();
   await expect(card.getByRole("link", { name: "https://nodejs.org/en/about/releases" })).toBeVisible();
   await expect(card.getByText("Couldn’t reach")).toBeVisible();
+  await expect(card.getByRole("button", { name: "Create and enable" })).toBeDisabled();
+  await card.getByRole("button", { name: "Save paused" }).click();
+  await expect(card.getByText("Routine saved.", { exact: true })).toBeVisible();
+  await page.reload();
+  await card.getByRole("link", { name: "Open routine" }).click();
+  await expect(page.getByRole("region", { name: "Current schedule" })).toContainText("Paused");
+  service.setBriefingTime("2026-03-13T08:20:00Z");
+  await page.getByRole("link", { name: "Activity", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "No briefing runs yet" })).toBeVisible();
+});
+
+test("confirms one Chat draft and schedules only its approved web sources after restart", async ({ page, service }) => {
+  await page.goto(service.url + "/chat/new");
+  await page.getByRole("textbox", { name: "Message", exact: true })
+    .fill("Find official Node.js release notes for a Friday briefing at 8 AM.");
+  await page.getByRole("button", { name: "Send message" }).click();
+
+  const card = page.getByRole("region", { name: "Routine draft" });
+  await expect(card.getByRole("heading", { name: "Node releases" })).toBeVisible();
+  await card.getByRole("button", { name: "Edit draft" }).click();
+  await card.getByLabel("Time zone").fill("UTC");
+  await card.getByLabel("What to report").fill("Report changes to the release timetable.");
+  await card.getByLabel("Web source 1", { exact: true }).fill("https://nodejs.org/en/about/previous-releases");
+  await card.getByRole("button", { name: "Add web source" }).click();
+  await card.getByLabel("Web source 2", { exact: true }).fill("https://nodejs.org/en/about/releases");
+  const updating = page.waitForRequest((request) => request.method() === "POST" && request.url().includes("/routine-drafts/"));
+  await card.getByRole("button", { name: "Update preview" }).click();
+  const draftUrl = (await updating).url();
+  await expect(card.getByText("Reachable", { exact: true })).toHaveCount(1);
+  await expect(card.getByText("Couldn’t reach", { exact: true })).toHaveCount(1);
+
+  const headers = { Authorization: "Bearer " + testKey, Origin: service.url };
+  const stale = await page.request.post(draftUrl + "/confirm", {
+    headers, data: { revision: 0, version: "0".repeat(64), enable: true },
+  });
+  expect(stale.status()).toBe(409);
+  const savedBeforeConfirm = await (await page.request.get(service.url + "/api/routines", { headers })).json();
+  expect(savedBeforeConfirm).toHaveLength(1);
+
+  const confirming = page.waitForRequest((request) => request.url().endsWith("/confirm") && request.method() === "POST");
+  await card.getByRole("button", { name: "Create and enable" }).click();
+  const request = await confirming;
+  await expect(card.getByText("Routine enabled.", { exact: true })).toBeVisible();
+  const duplicate = await page.request.post(request.url(), { headers, data: request.postDataJSON() });
+  expect(duplicate.ok()).toBe(true);
+  const saved = await duplicate.json();
+  expect(saved.webSources.map(({ url }: { url: string }) => url)).toEqual([
+    "https://nodejs.org/en/about/previous-releases", "https://nodejs.org/en/about/releases",
+  ]);
+
+  await service.restart();
+  service.setBriefingTime("2026-03-13T08:20:00Z");
+  await page.getByRole("link", { name: "Activity", exact: true }).click();
+  const rows = page.getByRole("region", { name: "Briefing runs" }).getByRole("listitem");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Node releases");
+  await expect(rows).toContainText("Scheduled");
+  await expect(rows).toContainText(/Partial\s*Web sources incomplete/);
+  await rows.getByRole("link", { name: /Open result/ }).click();
+  await expect(page.getByText(/Web report: Report changes to the release timetable\. Approved release timetable/)).toBeVisible();
+  await expect(page.getByText(/Content from the original source/)).toHaveCount(0);
+  await page.locator(".briefing-source > summary").filter({ hasText: "Web sources" }).click();
+  await expect(page.getByRole("link", { name: "https://nodejs.org/en/about/previous-releases" })).toBeVisible();
+  await expect(page.getByText("Couldn’t reach this source")).toBeVisible();
 });

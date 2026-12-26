@@ -1,3 +1,4 @@
+import type { WebBriefingSource } from "./routine-web.ts";
 import type { BriefingSourceId } from "./routine.ts";
 
 export const maxCalendars = 8;
@@ -71,6 +72,8 @@ export type BriefingSummary = { status: "pending" | "failed" } | { status: "read
 export type BriefingRun = {
   requestId: string;
   routineName?: string;
+  instructions?: string;
+  web?: WebBriefingSource[];
   sourceIds?: BriefingSourceId[];
   conversationId: number;
   requestedAt: string;

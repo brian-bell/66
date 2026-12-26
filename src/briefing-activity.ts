@@ -17,7 +17,11 @@ export function briefingActivity(run: BriefingRun, scheduledAt?: string): Briefi
   const gaps = sources.flatMap(({ name, result }) =>
     result?.status === "unavailable" ? [`${name} unavailable`]
       : result?.status === "partial" ? [`${name} incomplete`] : []);
-  if (!sources.some(({ result }) => result?.status === "available" || result?.status === "partial")) {
+  const webAvailable = run.web?.some((source) => source.status === "available");
+  if (run.web?.some((source) => source.status === "unavailable")) {
+    gaps.push(webAvailable ? "Web sources incomplete" : "Web sources unavailable");
+  }
+  if (!webAvailable && !sources.some(({ result }) => result?.status === "available" || result?.status === "partial")) {
     return { ...entry, status: "failed", reason: gaps.join(" · ") || "No sources configured" };
   }
   if (run.summary?.status === "failed") gaps.push("AI summary unavailable");

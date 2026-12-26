@@ -12,6 +12,7 @@ import { openRoutines } from "./morning-routine.ts";
 import { morningBriefingId, type BriefingSourceId, type MorningRoutine } from "../shared/contracts/routine.ts";
 import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
 import { openGitHub, type GitHubCredentials } from "./github-briefing.ts";
+import { readRoutineWebSource } from "./routine-web.ts";
 import { GoogleConnectionRequired, openGoogle } from "./google.ts";
 
 const githubTimeoutMs = 5 * 60_000;
@@ -47,10 +48,11 @@ type OpenOptions = {
   armRoutineWake?: (wake: RoutineWake | null) => Promise<void>;
   catchUpMs?: number;
   draftReply?: DraftReply;
+  readWebSource?: typeof readRoutineWebSource;
   summarize?: SummarizeBriefing;
 };
 
-type RunPreferences = CalendarPreferences & { gmailQuery?: string; github?: GitHubPreferences; sourceIds?: BriefingSourceId[] };
+type RunPreferences = CalendarPreferences & { gmailQuery?: string; github?: GitHubPreferences; sourceIds?: BriefingSourceId[]; webUrls?: string[] };
 const emptyGitHub = { login: "", teams: [] } satisfies GitHubPreferences;
 
 export function openBriefings(options: OpenOptions) {
@@ -235,10 +237,22 @@ export function openBriefings(options: OpenOptions) {
         if (!stop.signal.aborted) updateRun.run(JSON.stringify(current), run.requestId);
         return result;
       }) : undefined);
-      const [agenda, mail, reviews] = await Promise.all([calendar, gmail, githubReviews]);
+      const readWebSource = options.readWebSource ?? readRoutineWebSource;
+      const web = (preferences.webUrls?.length || current.web?.length) ? Promise.all(
+        (preferences.webUrls ?? []).map(async (url) => {
+          const saved = current.web?.find((source) => source.url === url);
+          if (saved) return saved;
+          const result = await readWebSource(url, signal)
+            .catch(() => ({ url, status: "unavailable" as const, reason: "unreachable" as const }));
+          current = { ...current, web: [...(current.web ?? []), result] };
+          if (!stop.signal.aborted) updateRun.run(JSON.stringify(current), run.requestId);
+          return result;
+        }),
+      ) : undefined;
+      const [agenda, mail, reviews, pages] = await Promise.all([calendar, gmail, githubReviews, web]);
       if (!stop.signal.aborted) {
         const completed: CompletedBriefing = {
-          ...run, status: "completed", calendar: agenda, gmail: mail, github: reviews,
+          ...run, status: "completed", calendar: agenda, gmail: mail, github: reviews, ...(pages && { web: pages }),
           summary: options.summarize ? { status: "pending" } : undefined,
         };
         updateRun.run(JSON.stringify(completed), run.requestId);
@@ -248,16 +262,19 @@ export function openBriefings(options: OpenOptions) {
     active.set(run.requestId, pending);
   }
 
-  function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch, custom?: Pick<MorningRoutine, "name" | "sourceIds" | "timeZone">): BriefingRun {
+  function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch, custom?: Pick<MorningRoutine, "name" | "sourceIds" | "timeZone" | "instructions" | "webSources">): BriefingRun {
     const previous = readRun.get(requestId);
     if (previous) return JSON.parse(String(previous.value)) as BriefingRun;
     const calendar = settings();
     const timeZone = dispatch?.timeZone ?? custom?.timeZone ?? calendar.timeZone;
-    const preferences = { ...calendar, timeZone, gmailQuery: gmailQuery(), github: githubPreferences(), sourceIds: custom?.sourceIds };
+    const webUrls = custom?.webSources?.map(({ url }) => url);
+    const preferences = { ...calendar, timeZone, gmailQuery: gmailQuery(), github: githubPreferences(), sourceIds: custom?.sourceIds, webUrls };
     const requestedAt = now().toISOString();
     const run = {
       requestId, conversationId, requestedAt, timeZone,
       ...(custom && { routineName: custom.name, sourceIds: custom.sourceIds }),
+      ...(custom?.instructions && { instructions: custom.instructions }),
+      ...(webUrls?.length && { web: [] }),
       date: briefingDate(dispatch?.scheduledAt ?? requestedAt, timeZone), status: "running",
     } satisfies BriefingRun;
     insertRun.run(requestId, conversationId, requestedAt, JSON.stringify(preferences), JSON.stringify(run));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isPublicSourceAddress, openRoutineWeb, verifyRoutineWebSource } from "../src/routine-web.ts";
+import { isPublicSourceAddress, openRoutineWeb, readRoutineWebSource, verifyRoutineWebSource } from "../src/routine-web.ts";
 import { normalizeRoutineDraft, verifyDraftSources } from "../src/routine-draft.ts";
 
 test("source checks pin public addresses and stop redirects to local services", async () => {
@@ -48,4 +48,23 @@ test("search returns public candidates and verification trusts the check rather 
   assert.deepEqual(draft.webSources, [{ url: "https://nodejs.org/en/blog/release" }]);
   const verified = await verifyDraftSources(draft, { verify: async () => "unreachable" });
   assert.equal(verified.webSources?.[0]?.verification?.status, "unreachable");
+});
+
+test("scheduled source fetching extracts bounded page and feed text and validates redirects", async () => {
+  const signal = AbortSignal.timeout(1000);
+  const resolve = async () => ["93.184.215.14"];
+  const url = "https://nodejs.org/en/blog/release";
+  const page = await readRoutineWebSource(url, signal, resolve, async () => ({
+    status: 200, contentType: "text/html; charset=utf-8",
+    text: "<head><title>Release</title></head><nav>Navigation</nav><main><h1>Node 42</h1><script>ignorable script</script><p>Issued today &amp; ready.</p></main>",
+  }));
+  assert.deepEqual(page, { url, status: "available", excerpt: "Node 42 Issued today & ready." });
+  const feed = await readRoutineWebSource(url, signal, resolve, async () => ({
+    status: 200, contentType: "application/rss+xml",
+    text: "<rss><channel><item><title>New release</title><description><![CDATA[Public release notes]]></description></item></channel></rss>",
+  }));
+  assert.equal(feed.excerpt, "New release Public release notes");
+  const blocked = await readRoutineWebSource(url, signal, resolve,
+    async () => ({ status: 302, location: "http://169.254.169.254/latest/" }));
+  assert.deepEqual(blocked, { url, status: "unavailable", reason: "blocked" });
 });

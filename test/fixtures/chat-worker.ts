@@ -37,7 +37,7 @@ const gateway = createGateway({
     assert.equal(body.max_completion_tokens, 2048);
   }
   if (summary) {
-    assert.match(body.messages[0].content, /morning briefing/);
+    assert.match(body.messages[0].content, /plain-text briefing/);
     assert.match(body.messages[0].content, /Describe the findings themselves/);
     assert.equal(structured.github?.repositoriesChecked, undefined);
     assert.equal(structured.github?.repositoryCount, undefined);
@@ -61,6 +61,8 @@ const gateway = createGateway({
   const text = question === "Second question" ? "Partial reply"
     : question === "Show streamed reply" ? "Streaming **Markdown**"
     : drafting ? "Thanks for checking. I’ll confirm whether Tuesday works."
+    : summary && structured.web ? `Web report: ${structured.reportingInstructions} ${structured.web.map(
+      ({ url, excerpt }: { url: string; excerpt?: string }) => excerpt ?? `Unavailable: ${url}`).join(" ")}`
     : summary ? `Saved summary for ${structured.calendar?.totalEvents ?? 0} calendar events.`
     : followUp && structured.question === "Do those events overlap?" ? "Daily sync overlaps Design review."
     : followUp ? `This saved briefing has ${structured.savedBriefing.calendar.totalEvents} calendar events.`
@@ -113,7 +115,8 @@ const session = await openPiSession(path, gateway.models, gateway.model, (id, ru
     return [{ url: "https://nodejs.org/en/blog/release", title: "Node.js releases", description: "Official release notes" }];
   },
   async verify(url) {
-    return url === "https://nodejs.org/en/blog/release" ? "reachable" : "unreachable";
+    return ["https://nodejs.org/en/blog/release", "https://nodejs.org/en/about/previous-releases"].includes(url)
+      ? "reachable" : "unreachable";
   },
 });
 const redirectUri = `http://${host}:${port}`;
@@ -124,6 +127,13 @@ briefings = openBriefings({
   path: `${path}.host.sqlite`, keyPath: `${path}.google.key`, redirectUri,
   google: googleCredentials, github: github.credentials, now: () => briefingTime, draftReply: gateway.draftReply,
   summarize: session.summarizeBriefing,
+  async readWebSource(url) {
+    if (url === "https://nodejs.org/en/about/previous-releases") {
+      return { url, status: "available", excerpt: "Approved release timetable from the fetched page." };
+    }
+    if (url === "https://nodejs.org/en/about/releases") return { url, status: "unavailable", reason: "unreachable" };
+    return { url, status: "available", excerpt: "Content from the original source." };
+  },
   fetch: (url, options) => new URL(String(url)).hostname === "api.github.com" ? github.fetch(url, options) : google(url, options),
 });
 const app = buildApp(Number(port), false, { session, ownerToken: "synthetic-owner-token", developmentOrigin, briefings });

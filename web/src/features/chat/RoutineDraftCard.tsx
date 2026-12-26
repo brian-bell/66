@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import { briefingSourceIds, routineNameLimit, type BriefingSourceId, type RoutineDraft,
   type RoutineDraftPreview } from "../../../../shared/contracts/routine.ts";
 import { maxRoutineInstructions, maxRoutineSourceUrl, maxRoutineWebSources, routineSourceUrl } from "../../../../shared/contracts/routine-web.ts";
-import { routineDraftQuery, updateRoutineDraft } from "../../api/routine.ts";
+import { confirmRoutineDraft, routineDraftQuery, routineQuery, routinesQuery, updateRoutineDraft } from "../../api/routine.ts";
 import { occurrenceLabel } from "../routines/occurrenceLabel.ts";
 import "./routine-draft.css";
 
@@ -40,8 +40,9 @@ function DraftDetails({ draft, preview }: RoutineDraftPreview) {
         <dd><ul>{preview.upcoming.map((instant) =>
           <li key={instant}><time dateTime={instant}>{occurrenceLabel(instant, preview.timeZone)}</time></li>)}</ul></dd>
       </dl>
-      {draft.sourceIds.length > 0 && !preview.canEnable && <p className="routine-draft-note">
-        Connect at least one selected source to run this briefing. <Link to="/settings/connections">Connections</Link>
+      {!preview.canEnable && <p className="routine-draft-note">
+        Enablement requires a reachable web source or a connected integration.
+        {draft.sourceIds.length > 0 && <> <Link to="/settings/connections">Connections</Link></>}
       </p>}
     </>
   );
@@ -69,6 +70,17 @@ export function RoutineDraftCard({ threadId, entryId }: { threadId: number; entr
     },
   });
 
+  const confirm = useMutation({
+    mutationFn: ({ revision, version, enable }: { revision: number; version: string; enable: boolean }) =>
+      confirmRoutineDraft(threadId, entryId, revision, version, enable),
+    onSuccess: (routine) => {
+      client.setQueryData(query.queryKey, (current) => current && { ...current, savedRoutine: { id: routine.id, status: routine.status } });
+      client.setQueryData(routineQuery(routine.id).queryKey, routine);
+      void client.invalidateQueries({ queryKey: routinesQuery.queryKey });
+    },
+    onError: () => { void refetch(); },
+  });
+
   function edit(draft: RoutineDraft) {
     setEditing((previous) => previous && { ...previous, draft });
     update.reset();
@@ -90,7 +102,7 @@ export function RoutineDraftCard({ threadId, entryId }: { threadId: number; entr
           <p className="routine-draft-label">Routine draft</p>
           <h3>{data.draft.name}</h3>
         </div>
-        {!editing && <button ref={editButton} className="routine-secondary" type="button" onClick={() => {
+        {!editing && !data.savedRoutine && <button disabled={confirm.isPending} ref={editButton} className="routine-secondary" type="button" onClick={() => {
           update.reset();
           setEditing({ draft: data.draft, revision: data.revision });
         }}><Pencil aria-hidden="true" /> Edit draft</button>}
@@ -166,7 +178,21 @@ export function RoutineDraftCard({ threadId, entryId }: { threadId: number; entr
             }}>Cancel</button>
           </div>
         </form>
-      ) : <DraftDetails {...data} />}
+      ) : <>
+        <DraftDetails {...data} />
+        <div className="routine-actions">
+          {data.savedRoutine ? <Link className="routine-secondary" to="/routines/$routineId"
+            params={{ routineId: data.savedRoutine.id }}>Open routine</Link> : <>
+            <button type="button" className="briefing-button" disabled={confirm.isPending || !data.preview.canEnable}
+              onClick={() => confirm.mutate({ revision: data.revision, version: data.preview.version, enable: true })}>Create and enable</button>
+            <button type="button" className="routine-secondary" disabled={confirm.isPending}
+              onClick={() => confirm.mutate({ revision: data.revision, version: data.preview.version, enable: false })}>Save paused</button>
+          </>}
+        </div>
+        {confirm.isPending && <p role="status">Saving routine…</p>}
+        {data.savedRoutine && <p role="status">{data.savedRoutine.status === "enabled" ? "Routine enabled." : "Routine saved."}</p>}
+        {confirm.isError && !data.savedRoutine && <p role="alert">{confirm.error.message}</p>}
+      </>}
     </section>
   );
 }

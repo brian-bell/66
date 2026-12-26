@@ -18,3 +18,10 @@ export function routineSourceUrl(value: unknown): string | undefined {
     return;
   }
 }
+
+export type WebBriefingSource = {
+  url: string;
+  status: "available" | "unavailable";
+  excerpt?: string;
+  reason?: "blocked" | "unreachable" | "unsupported" | "empty";
+};

@@ -53,3 +53,6 @@ export const updateRoutineDraft = (threadId: number, entryId: number, draft: Rou
   post<RoutineDraftPreview>(draftPath(threadId, entryId), {
     draft: { ...draft, webSources: draft.webSources?.map(({ url }) => ({ url })) }, revision,
   });
+
+export const confirmRoutineDraft = (threadId: number, entryId: number, revision: number, version: string, enable: boolean) =>
+  post<MorningRoutine>(`${draftPath(threadId, entryId)}/confirm`, { revision, version, enable });
