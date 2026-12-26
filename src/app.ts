@@ -18,6 +18,8 @@ import { validCalendarPreferences, type Briefings } from "./briefings.ts";
 import { validGitHubPreferences } from "./github-briefing.ts";
 import { GoogleConnectionRequired } from "./google.ts";
 import { morningBriefingId } from "../shared/contracts/routine.ts";
+import { routineDraftResult } from "./routine-draft.ts";
+import { registerRoutineDraftRoutes } from "./routine-draft-routes.ts";
 import { registerRoutineRoutes } from "./routine-routes.ts";
 import { registerWeb } from "./web.ts";
 
@@ -25,7 +27,7 @@ export const host = "127.0.0.1";
 
 type ChatOptions = { session: PiSession; ownerToken: string; developmentOrigin?: string; briefings?: Briefings };
 type ThreadParams = { threadId: string };
-type ResolveThread = (request: FastifyRequest<{ Params: ThreadParams }>) =>
+export type ResolveThread = (request: FastifyRequest<{ Params: ThreadParams }>) =>
   PiThread | undefined | Promise<PiThread | undefined>;
 
 function jsonRequest(request: FastifyRequest) {
@@ -41,17 +43,26 @@ function transcript(view: ConversationView): Transcript {
     if (BriefingQuestion.is(entry)) {
       return [{ id: entry.id, role: "user", text: entry.data.text, incomplete: false, briefing: entry.data.briefing }];
     }
+    const routine = routineDraftResult(entry);
+    if (routine && "draft" in routine && routine.draft) {
+      return [{ id: entry.id, role: "assistant", text: "", incomplete: false, routineDraft: true }];
+    }
+    if (routine && "error" in routine) {
+      return [{ id: entry.id, role: "assistant", text: "I couldn’t draft that briefing. Check the days, local time, time zone, and sources. Web sources need distinct public URLs.", incomplete: false }];
+    }
     return (entry.model ?? []).flatMap((message) => {
       if (entry.kind !== "pi.user" && entry.kind !== "pi.assistant") return [];
       if (message.role !== "user" && message.role !== "assistant") return [];
       const text = typeof message.content === "string"
         ? message.content
         : message.content.map((block) => block.type === "text" ? block.text : "").join("");
+      const toolUse = message.role === "assistant" && message.stopReason === "toolUse";
+      if (toolUse && !text.trim()) return [];
       return [{
         id: entry.id,
         role: message.role,
         text,
-        incomplete: message.role === "assistant" && message.stopReason !== "stop",
+        incomplete: message.role === "assistant" && message.stopReason !== "stop" && !toolUse,
       }];
     });
   });
@@ -132,6 +143,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
 
 function registerBriefings(app: FastifyInstance, briefings: Briefings, session: PiSession, findThread: ResolveThread) {
   registerRoutineRoutes(app, briefings, session);
+  registerRoutineDraftRoutes(app, briefings, findThread);
   app.get("/api/activity", () => briefings.activity());
   app.get("/api/settings/calendar", () => briefings.settings());
   app.post<{ Body: CalendarPreferences }>("/api/settings/calendar", {

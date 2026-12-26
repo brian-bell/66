@@ -1,21 +1,13 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { requestIdPattern } from "../shared/contracts/chat.ts";
-import { briefingSourceIds, morningBriefingId, routineNameLimit, scheduleTimePattern, type CreateRoutine, type Schedule } from "../shared/contracts/routine.ts";
+import { briefingSourceIds, morningBriefingId, routineNameLimit, type CreateRoutine, type Schedule } from "../shared/contracts/routine.ts";
 import { validCalendarPreferences, type Briefings } from "./briefings.ts";
 import { RoutineConflict } from "./morning-routine.ts";
+import { routineScheduleSchema as scheduleSchema } from "./routine-draft.ts";
 import type { PiSession } from "./pi-session.ts";
 
 const collection = "/api/routines";
 const path = `${collection}/:routineId`;
-const scheduleSchema = {
-  type: "object", additionalProperties: false, required: ["weekdays", "localTime"],
-  properties: {
-    weekdays: { type: "array", minItems: 1, maxItems: 7, uniqueItems: true,
-      items: { type: "integer", minimum: 1, maximum: 7 } },
-    localTime: { type: "string", pattern: scheduleTimePattern },
-  },
-};
-
 type Params = { routineId: string };
 
 function ordered(schedule: Schedule): Schedule {

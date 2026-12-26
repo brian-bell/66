@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import { morningBriefingId, type CreateRoutine, type MorningRoutine, type Schedule, type SchedulePreview } from "../../../shared/contracts/routine.ts";
+import { morningBriefingId, type CreateRoutine, type MorningRoutine, type RoutineDraft, type RoutineDraftPreview, type Schedule, type SchedulePreview } from "../../../shared/contracts/routine.ts";
 import { apiFetch } from "./auth.ts";
 
 const path = (id: string) => `/api/routines/${encodeURIComponent(id)}`;
@@ -41,3 +41,15 @@ export const createRoutine = (draft: CreateRoutine) => post<MorningRoutine>("/ap
 export const saveSchedule = (id: string, schedule: Schedule, version: string, enable: boolean) =>
   post<MorningRoutine>(path(id), { schedule, version, enable });
 export const pauseSchedule = (id: string, revision: number) => post<MorningRoutine>(`${path(id)}/pause`, { revision });
+
+const draftPath = (threadId: number, entryId: number) => `/api/conversations/${threadId}/routine-drafts/${entryId}`;
+
+export const routineDraftQuery = (threadId: number, entryId: number) => queryOptions({
+  queryKey: ["routine-draft", threadId, entryId],
+  queryFn: async ({ signal }) => read<RoutineDraftPreview>(await apiFetch(draftPath(threadId, entryId), { signal })),
+});
+
+export const updateRoutineDraft = (threadId: number, entryId: number, draft: RoutineDraft, revision: number) =>
+  post<RoutineDraftPreview>(draftPath(threadId, entryId), {
+    draft: { ...draft, webSources: draft.webSources?.map(({ url }) => ({ url })) }, revision,
+  });

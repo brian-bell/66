@@ -1,0 +1,56 @@
+.routine-draft-card {
+  display: grid;
+  gap: .875rem;
+  min-width: 0;
+  padding: 1rem;
+  border-radius: calc(var(--control-radius) + .375rem);
+  background: var(--surface);
+  box-shadow: var(--surface-ring);
+}
+.routine-draft-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .625rem;
+}
+.routine-draft-header > svg { align-self: start; color: var(--accent); }
+.routine-draft-header h3 { font-size: 1.125rem; font-weight: 650; overflow-wrap: anywhere; }
+.routine-draft-label, .routine-draft-note { font-size: .8125rem; color: var(--text-muted); }
+.routine-draft-note a { color: var(--accent); text-decoration: underline; }
+.routine-draft-header button svg { width: 1rem; height: 1rem; }
+.routine-draft-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .375rem .875rem;
+  padding-block-start: .75rem;
+  border-block-start: 1px solid var(--border);
+  font-size: .875rem;
+}
+.routine-draft-details dt { color: var(--text-muted); }
+.routine-draft-details dd { overflow-wrap: anywhere; }
+.routine-draft-form, .routine-draft-fields, .routine-draft-fields label { display: grid; gap: .5rem; }
+.routine-draft-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.routine-draft-fields label:first-child, .routine-draft-instructions { grid-column: 1 / -1; }
+.routine-draft-fields :is(input, textarea), .routine-draft-web-edit input {
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: .375rem .625rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--background);
+}
+.routine-draft-form .routine-days { margin-block: .375rem; }
+@media (max-width: 36rem) {
+  .routine-draft-header { grid-template-columns: auto minmax(0, 1fr); }
+  .routine-draft-header button { grid-column: 2; justify-self: start; }
+  .routine-draft-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+.routine-draft-web-fields { display: grid; gap: .5rem; }
+.routine-draft-web-fields button { justify-self: start; }
+.routine-draft-web-edit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.routine-draft-web-list { display: grid; gap: .375rem; }
+.routine-draft-web-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .125rem .625rem; }
+.routine-draft-web-list a { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
+.routine-draft-source-status { color: var(--text-muted); font-size: .8125rem; }
+.routine-draft-source-status[data-status="reachable"] { color: var(--text); }

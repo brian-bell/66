@@ -11,6 +11,7 @@ import { ChatRequestError, conversationsQuery, rememberThread, submitTurn } from
 import { Banner } from "../../components/ui/Banner.tsx";
 import { blackAndGold } from "../../themes/black-and-gold/theme.ts";
 import { Briefing, briefingLabel } from "../briefing/Briefing.tsx";
+import { RoutineDraftCard } from "./RoutineDraftCard.tsx";
 import { DownloadChat } from "./DownloadChat.tsx";
 import { useChatStream } from "./useChatStream.ts";
 import { useDraft } from "./useDraft.ts";
@@ -22,12 +23,13 @@ function Speaker({ role }: { role: ChatMessage["role"] }) {
   </span>;
 }
 
-function Message({ message }: { message: ChatMessage }) {
+function Message({ message, threadId }: { message: ChatMessage; threadId?: number }) {
   return (
     <li className={`message ${message.role}`}>
       <Speaker role={message.role} />
       {message.briefing && <small className="briefing-reference muted">Briefing · {briefingLabel(message.briefing)}</small>}
-      {message.role === "user" ? <div className="plain-text">{message.text}</div> : (
+      {message.routineDraft && threadId !== undefined ? <RoutineDraftCard threadId={threadId} entryId={message.id} />
+        : message.role === "user" ? <div className="plain-text">{message.text}</div> : (
         <div className="markdown">
           <Markdown
             remarkPlugins={[remarkGfm]}
@@ -203,7 +205,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
           {transcript?.earlier && threadId !== undefined &&
             <p className="earlier"><DownloadChat threadId={threadId}>Export chat</DownloadChat> to read earlier messages.</p>}
           <ol aria-label="Conversation" className="messages">
-            {transcript?.messages.map((message) => <Message key={message.id} message={message} />)}
+            {transcript?.messages.map((message) => <Message key={message.id} message={message} threadId={threadId} />)}
             {progress.partial && (
               <li className="message assistant">
                 <Speaker role="assistant" />

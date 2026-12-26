@@ -645,3 +645,74 @@ test("creates and enables multiple routines that deliver separately after restar
   await calendarRun.click();
   await expect(page.getByRole("heading", { name: "Calendar review", exact: true })).toBeVisible();
 });
+
+test("drafts a routine in Chat and restores the edited preview after a restart", async ({ page, service }) => {
+  await page.goto(service.url + "/chat/new");
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("Draft a weekday briefing called Review queue at 8 AM with GitHub only.");
+  await page.getByRole("button", { name: "Send message" }).click();
+
+  const card = page.getByRole("region", { name: "Routine draft" });
+  await expect(card.getByRole("heading", { name: "Review queue" })).toBeVisible();
+  await expect(card).toContainText("08:00");
+  await expect(card.getByText("GitHub", { exact: true })).toBeVisible();
+  await expect(card.locator("time")).toHaveCount(3);
+
+  await card.getByRole("button", { name: "Edit draft" }).click();
+  await card.getByLabel("Name", { exact: true }).fill("Weekly reviews");
+  await card.getByLabel("Local time").fill("09:30");
+  await card.getByLabel("Time zone").fill("Europe/Nowhere");
+  await card.getByRole("button", { name: "Update preview" }).click();
+  await expect(card.getByRole("alert")).toContainText("valid time zone");
+  await card.getByLabel("Time zone").fill("Europe/London");
+  await card.getByRole("checkbox", { name: "Tuesday" }).uncheck();
+  await card.getByRole("checkbox", { name: "Calendar" }).check();
+  const saving = page.waitForRequest((request) => request.method() === "POST" && request.url().includes("/routine-drafts/"));
+  await card.getByRole("button", { name: "Update preview" }).click();
+  const request = await saving;
+  await expect(card.getByRole("heading", { name: "Weekly reviews" })).toBeVisible();
+  await expect(card).toContainText("Mon, Wed, Thu, Fri");
+  await expect(card).toContainText("Calendar, GitHub");
+  await expect(card.locator("time").first()).toHaveAttribute("datetime", "2026-03-09T09:30:00Z");
+
+  const headers = { Authorization: "Bearer " + testKey, Origin: service.url };
+  const stale = await page.request.post(request.url(), { headers, data: request.postDataJSON() });
+  expect(stale.status()).toBe(409);
+  const ids = await (await page.request.get(service.url + "/api/conversations", { headers })).json();
+  const otherThread = request.url().replace(/conversations\/\d+\//, `conversations/${ids.rootId}/`);
+  expect((await page.request.get(otherThread, { headers })).status()).toBe(404);
+  await service.restart();
+  await page.reload();
+  await expect(card.getByRole("heading", { name: "Weekly reviews" })).toBeVisible();
+  await expect(card.locator("time").first()).toHaveAttribute("datetime", "2026-03-09T09:30:00Z");
+  await page.getByRole("link", { name: "Routines", exact: true }).click();
+  await expect(page.getByRole("main").getByRole("link")).toHaveCount(1);
+  await expect(page.getByRole("main").getByRole("link", { name: /Morning briefing/ })).toBeVisible();
+});
+
+
+test("discovers official web sources and persists the edited list in a web-only draft", async ({ page, service }) => {
+  await page.goto(service.url + "/chat/new");
+  await page.getByRole("textbox", { name: "Message", exact: true })
+    .fill("Find official Node.js release notes for a Friday briefing at 8 AM.");
+  await page.getByRole("button", { name: "Send message" }).click();
+
+  const card = page.getByRole("region", { name: "Routine draft" });
+  await expect(card.getByRole("heading", { name: "Node releases" })).toBeVisible();
+  await expect(card).toContainText("Summarize new Node.js releases.");
+  await expect(card.getByRole("link", { name: "https://nodejs.org/en/blog/release" })).toBeVisible();
+  await expect(card.getByText("Reachable", { exact: true })).toBeVisible();
+
+  await card.getByRole("button", { name: "Edit draft" }).click();
+  await card.getByRole("button", { name: "Add web source" }).click();
+  await card.getByLabel("Web source 2", { exact: true }).fill("https://nodejs.org/en/about/releases");
+  await card.getByRole("button", { name: "Remove web source 1" }).click();
+  await card.getByRole("button", { name: "Update preview" }).click();
+  await expect(card.getByRole("link", { name: "https://nodejs.org/en/about/releases" })).toBeVisible();
+  await expect(card.getByText("Couldn’t reach")).toBeVisible();
+  await expect(card.getByRole("link", { name: "https://nodejs.org/en/blog/release" })).toHaveCount(0);
+
+  await service.restart();
+  await page.reload();
+  await expect(card.getByRole("link", { name: "https://nodejs.org/en/about/releases" })).toBeVisible();
+  await expect(card.getByText("Couldn’t reach")).toBeVisible();
+});

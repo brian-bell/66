@@ -55,6 +55,9 @@ const gateway = createGateway({
       assert.deepEqual(structured.earlierExchanges, []);
     }
   }
+  const webQuestion = question === "Find official Node.js release notes for a Friday briefing at 8 AM.";
+  const webResults = typeof question === "string" && question.includes('"untrustedSearchResults"');
+  const routineCall = question === "Draft a weekday briefing called Review queue at 8 AM with GitHub only.";
   const text = question === "Second question" ? "Partial reply"
     : question === "Show streamed reply" ? "Streaming **Markdown**"
     : drafting ? "Thanks for checking. I’ll confirm whether Tuesday works."
@@ -64,12 +67,29 @@ const gateway = createGateway({
     : "Completed reply";
   if (!summary) process.send?.({ question: followUp ? structured.question : question });
 
-  const chunk = (delta: Record<string, string>, finish_reason: "stop" | null = null) => "data: " + JSON.stringify({
+  const chunk = (delta: Record<string, unknown>, finish_reason: "stop" | "tool_calls" | null = null) => "data: " + JSON.stringify({
     id: "test-response", model: modelId, choices: [{ index: 0, delta, finish_reason }],
   }) + "\n\n";
   const encoder = new TextEncoder();
   return new Response(new ReadableStream({
     start(controller) {
+      if (routineCall || webQuestion || webResults) {
+        const name = webQuestion ? "search_routine_web" : "draft_briefing_routine";
+        const tool = body.tools?.find(({ function: tool }: { function: { name: string } }) => tool.name === name);
+        assert.ok(tool);
+        const args = webQuestion ? { query: "official Node.js release notes" }
+          : webResults ? { type: "briefing", name: "Node releases", instructions: "Summarize new Node.js releases.",
+            sourceIds: [], webSources: [{ url: "https://nodejs.org/en/blog/release" }],
+            schedule: { weekdays: [5], localTime: "08:00" } }
+            : { type: "briefing", name: "Review queue", sourceIds: ["github"],
+              schedule: { weekdays: [1, 2, 3, 4, 5], localTime: "08:00" } };
+        controller.enqueue(encoder.encode(chunk({ role: "assistant", tool_calls: [{
+          index: 0, id: webQuestion ? "call_web" : "call_routine",
+          type: "function", function: { name, arguments: JSON.stringify(args) },
+        }] }, "tool_calls") + "data: [DONE]\n\n"));
+        controller.close();
+        return;
+      }
       controller.enqueue(encoder.encode(chunk({ role: "assistant", content: text })));
       const finish = () => {
         if (question === "Show streamed reply") {
@@ -87,7 +107,15 @@ const gateway = createGateway({
   }), { headers: { "content-type": "text/event-stream" } });
 });
 let briefings: Briefings;
-const session = await openPiSession(path, gateway.models, gateway.model, (id, runId) => briefings.completedRun(id, runId));
+const session = await openPiSession(path, gateway.models, gateway.model, (id, runId) => briefings.completedRun(id, runId), undefined, () => briefings.settings().timeZone, {
+  async search(query) {
+    assert.equal(query, "official Node.js release notes");
+    return [{ url: "https://nodejs.org/en/blog/release", title: "Node.js releases", description: "Official release notes" }];
+  },
+  async verify(url) {
+    return url === "https://nodejs.org/en/blog/release" ? "reachable" : "unreachable";
+  },
+});
 const redirectUri = `http://${host}:${port}`;
 const github = gitHubFixture(`${path}.github.pem`);
 const google = googleFixture(redirectUri);

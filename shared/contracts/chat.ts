@@ -22,6 +22,7 @@ export type ChatMessage = {
   text: string;
   incomplete: boolean;
   briefing?: BriefingReference;
+  routineDraft?: true;
 };
 
 export type Transcript = { messages: ChatMessage[]; earlier: boolean };

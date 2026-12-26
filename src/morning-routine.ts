@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import { briefingSourceIds, defaultBriefingSchedule, morningBriefingId, morningBriefingName,
-  type CreateRoutine, type MorningRoutine, type RoutineSources, type Schedule, type SchedulePreview } from "../shared/contracts/routine.ts";
+  type CreateRoutine, type MorningRoutine, type RoutineDraft, type RoutineSources, type Schedule, type SchedulePreview } from "../shared/contracts/routine.ts";
 import { hostTransaction, openRoutineDispatches, sameRoutineWake, type RoutineWake } from "./routine-dispatch.ts";
 import { upcomingOccurrences } from "./routine-recurrence.ts";
 
@@ -54,6 +54,23 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
     } satisfies SavedRoutine));
   });
 
+  function buildPreview({ schedule, sourceIds, timeZone }: Pick<RoutineDraft, "schedule" | "sourceIds" | "timeZone">,
+    identity: [string, number, string?]): SchedulePreview {
+    const current = sources();
+    const upcoming = upcomingOccurrences(schedule, timeZone, now(), previewCount);
+    const connected = (status: string) => status === "connected" || status === "reconnect";
+    const ready = {
+      calendar: connected(current.calendar.google),
+      gmail: connected(current.gmail.google),
+      github: current.github.credentials === "configured" && Boolean(current.github.login),
+    };
+    const canEnable = sourceIds.some((source) => ready[source]);
+    const version = createHash("sha256")
+      .update(JSON.stringify([...identity, schedule, timeZone, sourceIds.map((source) => current[source]), upcoming[0]]))
+      .digest("hex");
+    return { timeZone, upcoming, sources: current, canEnable, version };
+  }
+
   function forId(id: string) {
     if (!readRoutine(id)) return;
     const isMorning = id === morningBriefingId;
@@ -75,21 +92,8 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
     }
 
     function preview(schedule: Schedule): SchedulePreview {
-      const current = sources();
-      const routine = saved();
-      const timeZone = routine.timeZone;
-      const upcoming = upcomingOccurrences(schedule, timeZone, now(), previewCount);
-      const connected = (status: string) => status === "connected" || status === "reconnect";
-      const ready = {
-        calendar: connected(current.calendar.google),
-        gmail: connected(current.gmail.google),
-        github: current.github.credentials === "configured" && Boolean(current.github.login),
-      };
-      const canEnable = routine.sourceIds.some((source) => ready[source]);
-      const version = createHash("sha256")
-        .update(JSON.stringify([id, routine.revision, schedule, timeZone, routine.sourceIds.map((source) => current[source]), upcoming[0]]))
-        .digest("hex");
-      return { timeZone, upcoming, sources: current, canEnable, version };
+      const { revision, sourceIds, timeZone } = saved();
+      return buildPreview({ schedule, sourceIds, timeZone }, [id, revision]);
     }
 
     function confirmed(schedule: Schedule, version: string, enabling: boolean) {
@@ -178,6 +182,9 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
 
   return {
     forId,
+    previewDraft(draft: RoutineDraft, identity: string, revision: number) {
+      return buildPreview(draft, [identity, revision, JSON.stringify([draft.name, draft.instructions, draft.webSources])]);
+    },
     enabledIds: () => enabled.all().map(({ id }) => String(id)),
     list: () => ids.all().map(({ id }) => forId(String(id))!.get()),
     create({ requestId: id, name, schedule, sourceIds, timeZone }: CreateRoutine) {

@@ -1,3 +1,4 @@
+import type { RoutineWebSource } from "./routine-web.ts";
 import type { BriefingActivity } from "./activity.ts";
 import type { CalendarSettings, GitHubSettings, GmailSettings } from "./briefing.ts";
 
@@ -30,4 +31,11 @@ export type SchedulePreview = {
   sources: RoutineSources;
   canEnable: boolean;
   version: string;
+};
+
+export type RoutineDraft = Omit<CreateRoutine, "requestId"> & { type: "briefing"; instructions?: string; webSources?: RoutineWebSource[] };
+export type RoutineDraftPreview = {
+  draft: RoutineDraft;
+  preview: SchedulePreview;
+  revision: number;
 };

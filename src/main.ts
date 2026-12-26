@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { buildApp, host } from "./app.ts";
 import { openBriefings, type Briefings } from "./briefings.ts";
 import { createGateway } from "./gateway.ts";
+import { openRoutineWeb } from "./routine-web.ts";
 import { openPiSession } from "./pi-session.ts";
 
 function required(name: string, pattern: RegExp) {
@@ -48,7 +49,8 @@ await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
 const piPath = join(stateDirectory, "pi.sqlite");
 let briefings: Briefings;
 const session = await openPiSession(piPath, models, model,
-  (id, runId) => briefings.completedRun(id, runId), (wake) => briefings.checkSchedule(wake));
+  (id, runId) => briefings.completedRun(id, runId), (wake) => briefings.checkSchedule(wake),
+  () => briefings.settings().timeZone, openRoutineWeb(process.env.BRAVE_SEARCH_API_KEY?.trim() || undefined));
 const developmentOrigin = process.argv.includes("--web-dev") ? "http://127.0.0.1:5166" : undefined;
 briefings = openBriefings({
   path: `${piPath}.host.sqlite`,
