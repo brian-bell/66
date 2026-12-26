@@ -25,12 +25,12 @@ function closeDialog(id: string) {
 
 function Navigation({ className, onNavigate }: { className: string; onNavigate?: () => void }) {
   return (
-    <nav className={className} aria-label="Primary navigation">
+    <nav className={className} aria-label={className === "side-nav" ? "Primary navigation" : "Tab navigation"}>
       <Link to="/chat" onClick={onNavigate} activeProps={{ className: "active" }}>
-        <MessageCircle /><span>Chat</span>
+        <span className="nav-icon" aria-hidden="true"><MessageCircle /></span><span>Chat</span>
       </Link>
-      <button disabled title="Routines unavailable"><CalendarClock /><span>Routines</span></button>
-      <button disabled title="Activity unavailable"><Activity /><span>Activity</span></button>
+      <button disabled title="Routines unavailable"><span className="nav-icon" aria-hidden="true"><CalendarClock /></span><span>Routines</span></button>
+      <button disabled title="Activity unavailable"><span className="nav-icon" aria-hidden="true"><Activity /></span><span>Activity</span></button>
     </nav>
   );
 }
@@ -38,28 +38,76 @@ function Navigation({ className, onNavigate }: { className: string; onNavigate?:
 function ConversationLinks({ conversations, onNavigate }: { conversations: ConversationSummary[]; onNavigate?: () => void }) {
   return conversations.map(({ id, title, kind }) => (
     <Link key={id} to="/chat/$threadId" params={{ threadId: String(id) }} className="conversation-link"
-      activeProps={{ className: "selected" }} onClick={onNavigate}>
-      {kind === "briefing" ? <CalendarDays /> : <MessageCircle />}<span>{title}</span>
+      activeOptions={{ exact: true }} activeProps={{ className: "selected" }} onClick={onNavigate}>
+      {kind === "briefing" ? <CalendarDays /> : <MessageCircle />}<span title={title}>{title}</span>
     </Link>
   ));
 }
 
-function NewChatLink({ dialog }: { dialog: string }) {
+function NewChatLink({ onNavigate, prominent = false }: { onNavigate?: () => void; prominent?: boolean }) {
   return (
-    <Link to="/chat/new" className="conversation-link" onClick={() => closeDialog(dialog)}>
-      <SquarePen /> New chat
+    <Link to="/chat/new" className={prominent ? "conversation-link pane-new" : "conversation-link"} onClick={onNavigate}>
+      <SquarePen /><span>New chat</span>
     </Link>
+  );
+}
+
+function ConnectionsLink({ onNavigate }: { onNavigate?: () => void }) {
+  return (
+    <Link to="/settings/connections" className="conversation-link" activeProps={{ className: "selected" }} onClick={onNavigate}>
+      <Settings /><span>Connections</span>
+    </Link>
+  );
+}
+
+function NavigationPane({ onNavigate }: { onNavigate?: () => void }) {
+  const { data, isError, refetch } = useQuery(conversationsQuery);
+  const conversations = data?.conversations ?? [];
+  return (
+    <>
+      <div className="pane-actions">
+        <NewChatLink prominent onNavigate={onNavigate} />
+        <Navigation className="side-nav" onNavigate={onNavigate} />
+      </div>
+      <nav className="recent" aria-label="Recent chats">
+        <h2>Recent chats</h2>
+        <div className="recent-list">
+          <ConversationLinks conversations={conversations} onNavigate={onNavigate} />
+          {conversations.length === 0 && (
+            <div className="recent-message">
+              <p role="status">{isError ? "Couldn’t load chats." : data ? "No recent chats yet." : "Loading chats…"}</p>
+              {isError && <button type="button" onClick={() => void refetch()}>Try again</button>}
+            </div>
+          )}
+        </div>
+      </nav>
+      <div className="pane-footer">
+        <ConnectionsLink onNavigate={onNavigate} />
+        <div className="account"><span className="avatar" aria-hidden="true">O</span>Owner</div>
+      </div>
+    </>
   );
 }
 
 export function AppShell() {
   const shell = useRef<HTMLDivElement>(null);
+  const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const expandToggle = useRef<HTMLButtonElement>(null);
   const [collapsed, setCollapsed] = useState(false);
   const pathname = useRouterState({ select: ({ location }) => location.pathname });
   const { data } = useQuery(conversationsQuery);
   const conversations = data?.conversations ?? [];
   const selected = useMatch({ from: "/chat/$threadId", shouldThrow: false, select: (match) => match.loaderData });
   const inChat = /^\/chat(?:\/|$)/.test(pathname);
+
+  useLayoutEffect(() => {
+    const mobile = matchMedia("(max-width: 47.5rem)");
+    const closeDrawerOnDesktop = () => {
+      if (!mobile.matches) closeDialog("navigation");
+    };
+    mobile.addEventListener("change", closeDrawerOnDesktop);
+    return () => mobile.removeEventListener("change", closeDrawerOnDesktop);
+  }, []);
 
   useLayoutEffect(() => {
     const element = shell.current;
@@ -80,39 +128,36 @@ export function AppShell() {
   return (
     <div ref={shell} className={collapsed ? "app-shell sidebar-collapsed" : "app-shell"}>
       <a className="skip-link" href="#main">Skip to content</a>
-      <aside className="sidebar" aria-label="Sidebar">
+      <aside id="sidebar" className="sidebar" aria-label="Sidebar">
         <div className="brand">
-          <Link to="/chat" aria-label="66 home"><img src={blackAndGold.logo} alt="" /></Link>
-          <button type="button" className="icon-button" aria-label="Collapse sidebar"
+          <Link to="/chat" className="brand-mark" aria-label="66 home"><img src={blackAndGold.logo} alt="" /></Link>
+          <button ref={sidebarToggle} type="button" className="icon-button pane-toggle" aria-label="Collapse sidebar"
+            aria-controls="sidebar" aria-expanded="true" title="Collapse sidebar"
             onClick={() => {
               setCollapsed(true);
-              requestAnimationFrame(() => document.getElementById("expand-sidebar")?.focus());
+              requestAnimationFrame(() => expandToggle.current?.focus());
             }}>
             <PanelLeftClose />
           </button>
         </div>
-        <Navigation className="side-nav" />
-        <div className="recent">
-          <h2>Recent</h2>
-          <ConversationLinks conversations={conversations} />
-        </div>
-        <div className="account"><span className="avatar" aria-hidden="true">O</span>Owner</div>
+        <NavigationPane />
       </aside>
 
       <div className="workspace">
         <header className="topbar bg-background">
-          <button id="expand-sidebar" type="button" className="icon-button desktop-expand" aria-label="Expand sidebar"
+          <button ref={expandToggle} type="button" className="icon-button desktop-expand" aria-label="Expand sidebar"
+            aria-controls="sidebar" aria-expanded="false" title="Expand sidebar"
             onClick={() => {
               setCollapsed(false);
-              requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".brand button")?.focus());
+              requestAnimationFrame(() => sidebarToggle.current?.focus());
             }}>
             <PanelLeftOpen />
           </button>
           <button type="button" className="icon-button mobile-menu" aria-label="Open navigation"
-            aria-haspopup="dialog" onClick={() => showDialog("navigation")}>
+            aria-haspopup="dialog" aria-controls="navigation" onClick={() => showDialog("navigation")}>
             <img src={blackAndGold.logo} alt="" /><Menu />
           </button>
-          <h1><button type="button" className="title" aria-haspopup="dialog" onClick={() => showDialog("conversations")}>
+          <h1><button type="button" className="title" aria-haspopup="dialog" aria-controls="conversations" onClick={() => showDialog("conversations")}>
             {inChat ? "Chat" : "66"} <ChevronDown />
           </button></h1>
           {inChat && selected && <span className="thread-title" title={selected.title}>{selected.title}</span>}
@@ -132,35 +177,24 @@ export function AppShell() {
       </div>
 
       <Dialog id="navigation" title="Navigation" className="drawer">
-        <Navigation className="side-nav" onNavigate={() => closeDialog("navigation")} />
-        <div className="recent">
-          <h2>Recent</h2>
-          <NewChatLink dialog="navigation" />
-          <ConversationLinks conversations={conversations} onNavigate={() => closeDialog("navigation")} />
-        </div>
-        <Link to="/settings/connections" className="conversation-link" onClick={() => closeDialog("navigation")}>
-          <Settings /> Connections
-        </Link>
-        <div className="account"><span className="avatar" aria-hidden="true">O</span>Owner</div>
+        <NavigationPane onNavigate={() => closeDialog("navigation")} />
       </Dialog>
-      <Dialog id="conversations" title="Conversations">
+      <Dialog id="conversations" title="Conversations" className="conversation-menu">
         <div className="conversation-group">
-          <NewChatLink dialog="conversations" />
+          <NewChatLink onNavigate={() => closeDialog("conversations")} />
           <RunBriefing className="conversation-link" onStart={() => closeDialog("conversations")} />
         </div>
         {conversations.length > 0 && <div className="conversation-group">
-          <h3>Recent</h3>
+          <h3>Recent chats</h3>
           <ConversationLinks conversations={conversations} onNavigate={() => closeDialog("conversations")} />
         </div>}
         <div className="conversation-group">
-          <Link to="/settings/connections" className="conversation-link" onClick={() => closeDialog("conversations")}>
-            <Settings /> Connections
-          </Link>
+          <ConnectionsLink onNavigate={() => closeDialog("conversations")} />
           <button type="button" className="conversation-link" onClick={signOut}><LogOut /> Sign out</button>
         </div>
       </Dialog>
-      {selected && <Dialog id="chat-options" title="Conversation options">
-        <NewChatLink dialog="chat-options" />
+      {selected && <Dialog id="chat-options" title="Conversation options" className="conversation-menu">
+        <NewChatLink onNavigate={() => closeDialog("chat-options")} />
         <RunBriefing className="conversation-link" onStart={() => closeDialog("chat-options")} />
         <DownloadChat key={selected.id} threadId={selected.id} className="conversation-link" onDownload={() => closeDialog("chat-options")}>
           <Download /> Export chat

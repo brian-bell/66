@@ -85,16 +85,37 @@ test("renders the shell, streams Markdown, and exports the durable conversation"
 
   const phone = testInfo.project.name === "phone";
   if (phone) {
-    await page.getByRole("button", { name: "Open navigation" }).click();
+    const trigger = page.getByRole("button", { name: "Open navigation" });
+    await trigger.focus();
+    await page.keyboard.press("Enter");
     const drawer = page.getByRole("dialog", { name: "Navigation" });
+    await expect(drawer.getByRole("button", { name: "Close navigation" })).toBeFocused();
     await expect(drawer.getByRole("button", { name: "Routines" })).toBeDisabled();
-    await drawer.getByRole("link", { name: "Conversation" }).click();
+    await expect(drawer.getByRole("link", { name: "New chat" })).toHaveAttribute("href", "/chat/new");
+    await expect(drawer.getByRole("link", { name: "Connections" })).toHaveAttribute("href", "/settings/connections");
+    const thread = drawer.getByRole("link", { name: "Conversation" });
+    await expect(thread).toHaveAttribute("aria-current", "page");
+    await expect(drawer).toHaveScreenshot("navigation-drawer.png");
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await thread.click();
     await expect(drawer).toBeHidden();
   } else {
-    await page.getByRole("button", { name: "Collapse sidebar" }).click();
-    await expect(page.getByRole("complementary", { name: "Sidebar" })).toBeHidden();
-    await page.getByRole("button", { name: "Expand sidebar" }).click();
-    await expect(page.getByRole("complementary", { name: "Sidebar" })).toBeVisible();
+    const sidebar = page.getByRole("complementary", { name: "Sidebar" });
+    const collapse = sidebar.getByRole("button", { name: "Collapse sidebar" });
+    const expand = page.getByRole("button", { name: "Expand sidebar" });
+    await expect(sidebar.getByRole("link", { name: "Conversation" })).toHaveAttribute("aria-current", "page");
+    await sidebar.getByRole("link", { name: "Connections" }).click();
+    await expect(sidebar.getByRole("link", { name: "Connections" })).toHaveAttribute("aria-current", "page");
+    await sidebar.getByRole("link", { name: "Conversation" }).click();
+    await collapse.focus();
+    await page.keyboard.press("Enter");
+    await expect(sidebar).toBeHidden();
+    await expect(expand).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(collapse).toBeFocused();
   }
 
   const input = page.getByRole("textbox", { name: "Message", exact: true });
@@ -145,7 +166,7 @@ test("restores drafts, reconciles an uncertain delivery, and reconnects after re
   });
   await send.click();
   await expect(messages.getByText("Completed reply")).toBeVisible();
-  await expect(page.getByRole("status")).toContainText("Delivery is uncertain");
+  await expect(page.getByRole("status").filter({ hasText: "Delivery is uncertain" })).toBeVisible();
   await page.reload();
   await expect(input).toHaveValue("First question");
   await send.click();
@@ -163,14 +184,14 @@ test("restores drafts, reconciles an uncertain delivery, and reconnects after re
   let offline = true;
   await page.route("**/api/conversations/*/events", (route) => offline ? route.abort("internetdisconnected") : route.continue());
   await page.reload();
-  await expect(page.getByRole("status")).toContainText("Reconnecting");
+  await expect(page.getByRole("status").filter({ hasText: "Reconnecting" })).toBeVisible();
   await expect(input).toHaveValue("Unsent draft");
   offline = false;
   await expect(messages.getByText("Partial reply")).toBeVisible();
 
   await setTimeout(1_200);
   await service.restart();
-  await expect(page.getByRole("status")).toContainText("interrupted by a restart");
+  await expect(page.getByRole("status").filter({ hasText: "interrupted by a restart" })).toBeVisible();
   await expect(messages.getByText("Partial reply")).toHaveCount(1);
   await expect(messages.getByText("Incomplete reply")).toBeVisible();
   await expect(input).toHaveValue("Unsent draft");
