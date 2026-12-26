@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { ArrowUp, Trash2 } from "lucide-react";
+import { ArrowUp, Ellipsis, Trash2 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -152,8 +152,10 @@ export function Chat() {
                 }
               }}
             />
-            <button className="send bg-accent" type="submit" aria-label="Send message" disabled={blocked || !text}>
-              <ArrowUp />
+            <button className="send bg-accent" type="submit" aria-label="Send message"
+              aria-busy={submit.isPending || busy} disabled={blocked || !text}>
+              <ArrowUp className="send-arrow" aria-hidden="true" />
+              <Ellipsis className="send-progress" aria-hidden="true" />
             </button>
           </form>
         </div>

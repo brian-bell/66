@@ -16,4 +16,6 @@
   --message-outgoing-text: #ffedbd;
   --scrim: #000a;
   --shadow: #0004;
+  --surface-ring: 0 0 0 1px oklch(1 0 0 / 0.08);
+  --image-outline: oklch(1 0 0 / 0.1);
 }
