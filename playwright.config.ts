@@ -5,7 +5,6 @@ export default defineConfig({
   expect: { timeout: 12_000 },
   timeout: 45_000,
   use: {
-    httpCredentials: { username: "owner", password: "synthetic-owner-token" },
     reducedMotion: "reduce",
   },
   projects: [

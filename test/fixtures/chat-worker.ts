@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { openPiSession } from "../../src/pi-session.ts";
 import { buildApp, host } from "../../src/app.ts";
 import { createGateway } from "../../src/gateway.ts";
+import { openBriefings, type Briefings } from "../../src/briefings.ts";
+import { calendarNow, googleCredentials } from "./google-calendar.ts";
+import { gmailFixtureExcerpt, googleFixture } from "./gmail.ts";
+import { gitHubFixture } from "./github.ts";
 
 const [path, port, hold, developmentOrigin] = process.argv.slice(2);
 assert.ok(path && port);
@@ -20,12 +24,45 @@ const gateway = createGateway({
   const body = JSON.parse(String(options?.body));
   assert.equal(body.model, modelId);
   assert.equal(body.stream, true);
-  assert.equal(body.max_completion_tokens, 2048);
   const question = body.messages.at(-1).content;
+  const drafting = body.max_completion_tokens === 384;
+  const structured = typeof question === "string" && question.startsWith("{") ? JSON.parse(question) : undefined;
+  const followUp = typeof structured?.question === "string";
+  const summary = !drafting && !followUp && structured?.date;
+  if (drafting) {
+    assert.match(body.messages[0].content, /untrusted content/);
+    assert.deepEqual(JSON.parse(question), { subject: "Walkthrough planning", excerpt: gmailFixtureExcerpt });
+    assert.equal(body.tools, undefined);
+  } else {
+    assert.equal(body.max_completion_tokens, 2048);
+  }
+  if (summary) {
+    assert.match(body.messages[0].content, /morning briefing/);
+    assert.match(body.messages[0].content, /Describe the findings themselves/);
+    assert.equal(structured.github?.repositoriesChecked, undefined);
+    assert.equal(structured.github?.repositoryCount, undefined);
+    assert.equal(body.tools, undefined);
+  }
+  if (followUp) {
+    assert.match(body.messages[0].content, /saved briefing/);
+    assert.equal(typeof structured.savedBriefing.github.repositoriesChecked, "number");
+    assert.equal(body.tools, undefined);
+    if (structured.question === "Do those events overlap?") {
+      assert.deepEqual(structured.earlierExchanges.map(({ question }: { question: string }) => question), [
+        "What is on the calendar in this briefing?",
+      ]);
+    } else {
+      assert.deepEqual(structured.earlierExchanges, []);
+    }
+  }
   const text = question === "Second question" ? "Partial reply"
     : question === "Show streamed reply" ? "Streaming **Markdown**"
+    : drafting ? "Thanks for checking. I’ll confirm whether Tuesday works."
+    : summary ? `Saved summary for ${structured.calendar.totalEvents} calendar events.`
+    : followUp && structured.question === "Do those events overlap?" ? "Daily sync overlaps Design review."
+    : followUp ? `This saved briefing has ${structured.savedBriefing.calendar.totalEvents} calendar events.`
     : "Completed reply";
-  process.send?.({ question });
+  if (!summary) process.send?.({ question: followUp ? structured.question : question });
 
   const chunk = (delta: Record<string, string>, finish_reason: "stop" | null = null) => "data: " + JSON.stringify({
     id: "test-response", model: modelId, choices: [{ index: 0, delta, finish_reason }],
@@ -49,9 +86,20 @@ const gateway = createGateway({
     },
   }), { headers: { "content-type": "text/event-stream" } });
 });
-const session = await openPiSession(path, gateway.models, gateway.model);
-const app = buildApp(Number(port), false, { session, ownerToken: "synthetic-owner-token", developmentOrigin });
+let briefings: Briefings;
+const session = await openPiSession(path, gateway.models, gateway.model, (id, runId) => briefings.completedRun(id, runId));
+const redirectUri = `http://${host}:${port}`;
+const github = gitHubFixture(`${path}.github.pem`);
+const google = googleFixture(redirectUri);
+briefings = openBriefings({
+  path: `${path}.host.sqlite`, keyPath: `${path}.google.key`, redirectUri,
+  google: googleCredentials, github: github.credentials, now: calendarNow, draftReply: gateway.draftReply,
+  summarize: session.summarizeBriefing,
+  fetch: (url, options) => new URL(String(url)).hostname === "api.github.com" ? github.fetch(url, options) : google(url, options),
+});
+const app = buildApp(Number(port), false, { session, ownerToken: "synthetic-owner-token", developmentOrigin, briefings });
 session.resume();
+briefings.resume();
 await app.listen({ host, port: Number(port) });
 process.on("SIGTERM", async () => {
   await app.close();

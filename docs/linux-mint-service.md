@@ -35,8 +35,24 @@ Use the Node.js version specified in [.nvmrc](../.nvmrc) to build from the repos
 
 Fill in the owner token and gateway settings in `/etc/66/service.env`. Set `GATEWAY_MODEL` to a model that supports streaming with the OpenAI-compatible REST API and select its gateway explicitly. Disable caching and payload logging on that gateway, and check the model provider’s retention policy. Run `sudo systemctl restart 66.service` after editing the environment file. [Environment example](../.env.example) · [Cloudflare AI Gateway REST API](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)
 
-Use `systemctl status 66.service` to check the service and `journalctl -u 66.service -b` to find its loopback URL. Append `/healthz` for HTTP liveness. Open the chat URL from the Mint host and sign in as `owner` with the configured token. Send a synthetic prompt first and verify that the selected gateway and model handled the request.
+Use `systemctl status 66.service` to check the service and `journalctl -u 66.service -b` to find its loopback URL. Append `/healthz` for HTTP liveness. Open the chat URL from the Mint host and enter `OWNER_TOKEN` as your API key. Send a synthetic prompt first and verify that the selected gateway and model handled the request.
+
+For the manual Calendar briefing, use a Desktop app OAuth client in the Google Cloud project with Calendar API enabled. Add its client ID and secret to the service environment using the names in the [environment example](../.env.example). Restart 66, then use **Connections → Connect Google** from a browser on the Mint host so the loopback callback can reach 66. Set the briefing time zone and calendar IDs on the same screen. [Google desktop OAuth setup](https://developers.google.com/identity/protocols/oauth2/native-app)
+
+For Gmail, enable the Gmail API in the same project and use **Connections → Connect Gmail** to grant read-only access with the existing OAuth client. Set the Gmail search on the same screen. Briefings save matching headers and links. **Generate reply suggestion** sends an excerpt from the selected email to the configured gateway. [Enable Google Workspace APIs](https://developers.google.com/workspace/guides/enable-apis)
+
+For GitHub, register a private GitHub App under your personal account. Disable the webhook and grant **Pull requests: Read-only**. Choose the repositories the installation can access. Generate its private key and store it outside the repository in a file readable by the service account. Set `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY_PATH` in the service environment, restart 66, and enter your login under **Connections → GitHub**. Each briefing discovers the repositories the app can access under that account. Use the GitHub App installation settings to change repository access. [Install your GitHub App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)
+
+## Chat and morning briefing
+
+Use **New chat** in the header to start a conversation. Open the **Chat** menu to switch conversations or run the briefing. While reading earlier messages, use **Jump to latest** to return to the end of the transcript. Replies continue streaming while you read.
+
+Choose **Run briefing** to open the dedicated Morning briefing conversation. The saved result shows the briefing date, a greeting, a short AI summary when available, and the status of each source. Calendar, Gmail, and GitHub start collapsed. Open a row to see its details and source links. An empty result means the source was checked successfully. Partial and unavailable results show coverage gaps or connection problems.
+
+Ask a follow-up in the same chat. The composer shows which saved briefing the question will use. To ask about an older result, open **Earlier briefings** and choose **Ask about this briefing** on that run.
 
 ## Conversation data
+
+The browser saves a verified owner API key in local storage as `66:api-key`. It sends the key as a bearer credential for authenticated requests, including live streams and exports. Use **Sign out** in the **Chat** menu to remove it from this browser. The client also removes a rejected key.
 
 Chat transcripts and compaction summaries may include personal data. Treat the state directory, chat exports, and backups as private. Use **Export chat** to save the conversation as JSON. For a restorable snapshot, use SQLite’s backup API and store the snapshot encrypted off-host. Restore into a separate state directory and test it with simulated inference before upgrading Pi. Stop the service before replacing its database with a verified backup.

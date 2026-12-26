@@ -3,22 +3,43 @@ import { once } from "node:events";
 import { Readable } from "node:stream";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ConversationBusy, type ConversationView, type LiveState } from "@earendil-works/pi-durable";
-import Fastify, { LogController, type FastifyError, type FastifyInstance } from "fastify";
-import { maxMessageLength, type Progress, type Transcript, type Turn, type TurnAccepted } from "../shared/contracts/chat.ts";
-import { type PiSession } from "./pi-session.ts";
+import Fastify, { LogController, type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
+import {
+  maxMessageLength, parseConversationId, requestIdPattern, type CreateConversation, type Progress, type Transcript,
+  type Turn, type TurnAccepted,
+} from "../shared/contracts/chat.ts";
+import { type PiSession, type PiThread } from "./pi-session.ts";
+import { BriefingQuestion } from "./briefing-context.ts";
+import {
+  gmailMessageIdPattern, maxCalendarIdLength, maxCalendars, maxGitHubTeams, maxGmailQueryLength,
+  type CalendarPreferences, type GitHubPreferences,
+} from "../shared/contracts/briefing.ts";
+import { validCalendarPreferences, type Briefings } from "./briefings.ts";
+import { validGitHubPreferences } from "./github-briefing.ts";
+import { GoogleConnectionRequired } from "./google.ts";
 import { registerWeb } from "./web.ts";
 
 export const host = "127.0.0.1";
 
-type ChatOptions = { session: PiSession; ownerToken: string; developmentOrigin?: string };
+type ChatOptions = { session: PiSession; ownerToken: string; developmentOrigin?: string; briefings?: Briefings };
+type ThreadParams = { threadId: string };
+type ResolveThread = (request: FastifyRequest<{ Params: ThreadParams }>) =>
+  PiThread | undefined | Promise<PiThread | undefined>;
+
+function jsonRequest(request: FastifyRequest) {
+  return request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() === "application/json";
+}
 
 function digest(value: string) {
   return createHash("sha256").update(value).digest();
 }
 
 function transcript(view: ConversationView): Transcript {
-  const messages = view.entries.flatMap((entry) =>
-    (entry.model ?? []).flatMap((message) => {
+  const messages = view.entries.flatMap((entry): Transcript["messages"] => {
+    if (BriefingQuestion.is(entry)) {
+      return [{ id: entry.id, role: "user", text: entry.data.text, incomplete: false, briefing: entry.data.briefing }];
+    }
+    return (entry.model ?? []).flatMap((message) => {
       if (entry.kind !== "pi.user" && entry.kind !== "pi.assistant") return [];
       if (message.role !== "user" && message.role !== "assistant") return [];
       const text = typeof message.content === "string"
@@ -30,8 +51,8 @@ function transcript(view: ConversationView): Transcript {
         text,
         incomplete: message.role === "assistant" && message.stopReason !== "stop",
       }];
-    }),
-  );
+    });
+  });
   return { messages, earlier: view.before !== undefined };
 }
 
@@ -46,32 +67,160 @@ function progress(view: ConversationView): Progress {
   return { status, partial: status === "running" ? partial : "" };
 }
 
-function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin }: ChatOptions, origin: string) {
-  const expected = digest(`owner:${ownerToken}`);
+function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin, briefings }: ChatOptions, origin: string) {
+  const expected = digest(ownerToken);
   const activeStreams = new Set<() => void>();
   app.addHook("preClose", async () => {
     for (const close of activeStreams) close();
   });
-  app.addHook("onClose", () => session.close());
+  app.addHook("onClose", async () => {
+    try {
+      await briefings?.close();
+    } finally {
+      await session.close();
+    }
+  });
 
   app.addHook("onRequest", async (request, reply) => {
+    if (!request.routeOptions.url?.startsWith("/api/")) return;
     const header = request.headers.origin;
     if ((header !== undefined || request.method === "POST") && header !== origin
       && (developmentOrigin === undefined || header !== developmentOrigin)) {
       return reply.code(403).send({ error: "Unexpected request origin" });
     }
-    if ((request.method === "GET" || request.method === "HEAD") && request.url === "/healthz") return;
-
-    const match = /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(request.headers.authorization ?? "");
-    if (!match || !timingSafeEqual(expected, digest(Buffer.from(match[1]!, "base64").toString("utf8")))) {
-      return reply.header("WWW-Authenticate", 'Basic realm="66"').code(401).send({ error: "Sign in as owner" });
+    const match = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(request.headers.authorization ?? "");
+    if (!match?.[1] || !timingSafeEqual(expected, digest(match[1]))) {
+      return reply.header("WWW-Authenticate", 'Bearer realm="66"').code(401).send({ error: "An API key is required" });
     }
   });
 
   app.head("/api/chat", async (_, reply) => reply.code(204).send());
-  registerWeb(app);
+  registerWeb(app, briefings && briefings.google.callback);
 
-  app.post<{ Body: Turn }>("/api/chat", {
+  const findThread: ResolveThread = ({ params }) => {
+    const id = parseConversationId(params.threadId);
+    return id === undefined ? undefined : session.getThread(id);
+  };
+
+  app.get("/api/conversations", () => session.listThreads());
+  app.post<{ Body: CreateConversation }>("/api/conversations", {
+    bodyLimit: 1024,
+    schema: {
+      body: {
+        type: "object",
+        additionalProperties: false,
+        required: ["requestId"],
+        properties: { requestId: { type: "string", pattern: requestIdPattern } },
+      },
+    },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const id = await session.createThread(request.body.requestId);
+    return reply.code(201).header("Location", `/api/conversations/${id}`).send({ id });
+  });
+  app.get<{ Params: ThreadParams }>("/api/conversations/:threadId", async (request, reply) => {
+    const thread = await findThread(request);
+    return thread ? thread.describe() : reply.callNotFound();
+  });
+
+  registerThreadRoutes(app, "/api/chat", "/api/chat", () => session, activeStreams);
+  registerThreadRoutes(app, "/api/conversations/:threadId", "/api/conversations/:threadId/turns", findThread, activeStreams, briefings);
+  if (briefings) registerBriefings(app, briefings, session, findThread);
+}
+
+function registerBriefings(app: FastifyInstance, briefings: Briefings, session: PiSession, findThread: ResolveThread) {
+  app.get("/api/settings/calendar", () => briefings.settings());
+  app.post<{ Body: CalendarPreferences }>("/api/settings/calendar", {
+    bodyLimit: 8192,
+    schema: { body: {
+      type: "object", required: ["calendarIds", "timeZone"], additionalProperties: false,
+      properties: {
+        calendarIds: { type: "array", minItems: 1, maxItems: maxCalendars, uniqueItems: true,
+          items: { type: "string", maxLength: maxCalendarIdLength } },
+        timeZone: { type: "string", maxLength: 100 },
+      },
+    } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    if (!validCalendarPreferences(request.body)) return reply.code(400).send({ error: "Invalid calendar IDs or time zone" });
+    return briefings.saveSettings(request.body);
+  });
+  app.get("/api/settings/gmail", () => briefings.gmailSettings());
+  app.post<{ Body: { query: string } }>("/api/settings/gmail", {
+    bodyLimit: 4096,
+    schema: { body: {
+      type: "object", required: ["query"], additionalProperties: false,
+      properties: { query: { type: "string", minLength: 1, maxLength: maxGmailQueryLength, pattern: "\\S" } },
+    } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    return briefings.saveGmailSettings(request.body.query.trim());
+  });
+  app.get("/api/settings/github", () => briefings.githubSettings());
+  app.post<{ Body: GitHubPreferences }>("/api/settings/github", {
+    bodyLimit: 8192,
+    schema: { body: {
+      type: "object", required: ["login", "teams"], additionalProperties: false,
+      properties: {
+        login: { type: "string", maxLength: 39 },
+        teams: { type: "array", maxItems: maxGitHubTeams, items: { type: "string", maxLength: 140 } },
+      },
+    } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    if (!validGitHubPreferences(request.body)) return reply.code(400).send({ error: "Invalid GitHub login or teams" });
+    return briefings.saveGitHubSettings(request.body);
+  });
+  for (const [url, connection] of [
+    ["/api/connections/google", briefings.google.calendar],
+    ["/api/connections/gmail", briefings.google.gmail],
+  ] as const) {
+    app.post(url, async (request, reply) => {
+      if (connection.status() === "unconfigured") return reply.code(409).send({ error: "Google OAuth credentials are missing" });
+      return { url: connection.connect(request.headers.origin!) };
+    });
+  }
+  app.post<{ Body: CreateConversation }>("/api/briefings", {
+    bodyLimit: 1024,
+    schema: { body: {
+      type: "object", required: ["requestId"], additionalProperties: false,
+      properties: { requestId: { type: "string", pattern: requestIdPattern } },
+    } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const conversationId = await session.briefingThread();
+    return reply.code(202).send(briefings.start(request.body.requestId, conversationId));
+  });
+  app.get<{ Params: ThreadParams }>("/api/conversations/:threadId/briefings", async (request, reply) => {
+    const thread = await findThread(request);
+    return thread ? briefings.list(thread.conversationId) : reply.callNotFound();
+  });
+  app.post<{ Params: { requestId: string }; Body: { messageId: string } }>("/api/briefings/:requestId/gmail/reply", {
+    bodyLimit: 1024,
+    schema: {
+      params: { type: "object", properties: { requestId: { type: "string", pattern: requestIdPattern } } },
+      body: {
+        type: "object", required: ["messageId"], additionalProperties: false,
+        properties: { messageId: { type: "string", pattern: gmailMessageIdPattern } },
+      },
+    },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    try {
+      const suggestion = await briefings.suggestReply(request.params.requestId, request.body.messageId);
+      return suggestion ?? reply.callNotFound();
+    } catch (error) {
+      if (error instanceof GoogleConnectionRequired) {
+        return reply.code(409).send({ error: "Connect Gmail and run a fresh briefing" });
+      }
+      return reply.code(502).send({ error: "Could not generate a reply suggestion" });
+    }
+  });
+}
+
+function registerThreadRoutes(app: FastifyInstance, path: string, postPath: string,
+  resolveThread: ResolveThread, activeStreams: Set<() => void>, briefings?: Briefings) {
+  app.post<{ Body: Turn; Params: ThreadParams }>(postPath, {
     bodyLimit: 64 * 1024,
     schema: {
       body: {
@@ -80,17 +229,26 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
         required: ["text", "requestId"],
         properties: {
           text: { type: "string", minLength: 1, maxLength: maxMessageLength, pattern: "\\S" },
-          requestId: { type: "string", pattern: "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$" },
+          requestId: { type: "string", pattern: requestIdPattern },
+          briefingRequestId: { type: "string", pattern: requestIdPattern },
         },
       },
     },
   }, async (request, reply) => {
-    if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    if (!jsonRequest(request)) {
       return reply.code(415).send({ error: "Send an application/json body" });
     }
-    const { text, requestId } = request.body;
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    const { text, requestId, briefingRequestId } = request.body;
+    const isBriefing = briefings && (await thread.describe()).kind === "briefing";
+    const run = isBriefing ? briefings.completedRun(thread.conversationId, briefingRequestId) : undefined;
+    if (briefingRequestId && !run) return reply.callNotFound();
+    if (isBriefing && !run) return reply.code(422).send({ error: "Run a briefing before asking about its results" });
     try {
-      const submission = await session.submit(text.trim(), requestId);
+      const submission = await thread.submit(text.trim(), requestId, run && {
+        requestId: run.requestId, requestedAt: run.requestedAt, timeZone: run.timeZone,
+      });
       const { entry } = await submission.status(BACKGROUND_CONTEXT);
       return reply.code(202).send({ submissionId: submission.id, entryId: entry } satisfies TurnAccepted);
     } catch (error) {
@@ -101,13 +259,17 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
     }
   });
 
-  app.get("/api/chat/export", { exposeHeadRoute: false }, async (_, reply) =>
-    reply.type("application/json")
+  app.get<{ Params: ThreadParams }>(`${path}/export`, { exposeHeadRoute: false }, async (request, reply) => {
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    return reply.type("application/json")
       .header("Content-Disposition", 'attachment; filename="66-chat.json"')
-      .send(Readable.from(session.exportJson())),
-  );
+      .send(Readable.from(thread.exportJson()));
+  });
 
-  app.get("/api/chat/events", { exposeHeadRoute: false }, async (_, reply) => {
+  app.get<{ Params: ThreadParams }>(`${path}/events`, { exposeHeadRoute: false }, async (request, reply) => {
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
     const controller = new AbortController();
     const raw = reply.raw;
     const close = () => {
@@ -120,8 +282,11 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
       activeStreams.delete(close);
     });
 
-    const watch = await session.watch(controller.signal);
-    if (controller.signal.aborted) return;
+    const watch = await thread.watch(controller.signal);
+    if (controller.signal.aborted) {
+      await watch.stop();
+      return;
+    }
     reply.hijack();
     for (const [name, value] of Object.entries(reply.getHeaders())) {
       if (value !== undefined) raw.setHeader(name, value);

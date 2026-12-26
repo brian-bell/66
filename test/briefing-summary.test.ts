@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { openBriefings } from "../src/briefings.ts";
+import { openPiSession } from "../src/pi-session.ts";
+
+test("a persisted Pi summary is reconciled when 66 stops before saving its result", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "66-summary-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const piPath = join(directory, "pi.sqlite");
+  const config = {
+    path: piPath + ".host.sqlite", keyPath: join(directory, "google.key"), redirectUri: "http://127.0.0.1:3066",
+  };
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  faux.setResponses([fauxAssistantMessage("Calendar, Gmail, and GitHub were unavailable.")]);
+  const model = { provider: faux.provider.id, modelId: faux.getModel().id };
+  const reachedPi = Promise.withResolvers<void>();
+  const session = await openPiSession(piPath, models, model);
+  const first = openBriefings({
+    ...config,
+    summarize: async (run, signal) => {
+      const text = await session.summarizeBriefing(run, signal);
+      const stopped = new Promise<string>((resolve) => signal.addEventListener("abort", () => resolve(text), { once: true }));
+      reachedPi.resolve();
+      return stopped;
+    },
+  });
+  let threadId: number;
+  const requestId = randomUUID();
+  try {
+    session.resume();
+    threadId = await session.briefingThread();
+    first.start(requestId, threadId);
+    await Promise.race([
+      reachedPi.promise,
+      setTimeout(2000, undefined, { ref: false }).then(() => assert.fail("Pi did not produce the summary")),
+    ]);
+    const run = first.completedRun(threadId, requestId);
+    assert.equal(run?.calendar.status, "unavailable");
+    assert.equal(run?.summary?.status, "pending");
+    assert.equal((await session.listThreads()).conversations.length, 2);
+  } finally {
+    await first.close();
+    await session.close();
+  }
+
+  const restored = await openPiSession(piPath, models, model);
+  const second = openBriefings({ ...config, summarize: restored.summarizeBriefing });
+  try {
+    restored.resume();
+    second.resume();
+    for (let retry = 0; retry < 100 && second.completedRun(threadId, requestId)?.summary?.status === "pending"; retry++) {
+      await setTimeout(10);
+    }
+    assert.deepEqual(second.completedRun(threadId, requestId)?.summary, {
+      status: "ready", text: "Calendar, Gmail, and GitHub were unavailable.",
+    });
+    assert.equal(faux.state.callCount, 1);
+    assert.equal(second.list(threadId).length, 1);
+    assert.equal((await restored.listThreads()).conversations.length, 2);
+
+    const failedId = randomUUID();
+    faux.setResponses([fauxAssistantMessage("")]);
+    second.start(failedId, threadId);
+    for (let retry = 0; retry < 100 && second.completedRun(threadId, failedId)?.summary?.status !== "failed"; retry++) {
+      await setTimeout(10);
+    }
+    const failed = second.completedRun(threadId, failedId);
+    assert.equal(failed?.summary?.status, "failed");
+    assert.equal(failed?.calendar.status, "unavailable");
+    assert.equal(failed?.gmail?.status, "unavailable");
+    assert.equal(failed?.github?.status, "unavailable");
+  } finally {
+    await second.close();
+    await restored.close();
+  }
+});

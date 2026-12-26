@@ -1,0 +1,269 @@
+import { DatabaseSync } from "node:sqlite";
+import {
+  maxCalendarIdLength, maxCalendars, type BriefingRun, type CalendarPreferences, type CalendarResult, type GitHubPreferences,
+  type GmailResult,
+} from "../shared/contracts/briefing.ts";
+import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
+import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
+import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
+import { openGitHub, type GitHubCredentials } from "./github-briefing.ts";
+import { GoogleConnectionRequired, openGoogle } from "./google.ts";
+
+const githubTimeoutMs = 5 * 60_000;
+const runLifetimeMs = 2 * githubTimeoutMs;
+const runTimeoutMs = 35_000;
+
+export function validCalendarPreferences({ calendarIds, timeZone }: CalendarPreferences) {
+  if (!Array.isArray(calendarIds) || !calendarIds.length || calendarIds.length > maxCalendars ||
+    calendarIds.some((id) => typeof id !== "string" || !id || id.length > maxCalendarIdLength ||
+      /[\s\u0000-\u001f\u007f/\\]/u.test(id) || id === "." || id === "..") ||
+    new Set(calendarIds).size !== calendarIds.length || typeof timeZone !== "string" ||
+    !/^[A-Za-z][A-Za-z0-9_+/-]*$/.test(timeZone)) return false;
+  try {
+    briefingDate(new Date().toISOString(), timeZone);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+type OpenOptions = {
+  path: string;
+  keyPath: string;
+  redirectUri: string;
+  google?: { clientId: string; clientSecret: string };
+  github?: GitHubCredentials;
+  fetch?: typeof globalThis.fetch;
+  now?: () => Date;
+  onError?: () => void;
+  draftReply?: DraftReply;
+  summarize?: SummarizeBriefing;
+};
+
+type RunPreferences = CalendarPreferences & { gmailQuery?: string; github?: GitHubPreferences };
+const emptyGitHub = { login: "", teams: [] } satisfies GitHubPreferences;
+
+export function openBriefings(options: OpenOptions) {
+  const database = new DatabaseSync(options.path);
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS calendar_preferences (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS briefing_runs (
+      request_id TEXT PRIMARY KEY,
+      conversation_id INTEGER NOT NULL,
+      requested_at TEXT NOT NULL,
+      preferences TEXT NOT NULL,
+      value TEXT NOT NULL,
+      gmail_grant_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS briefing_runs_by_conversation
+    ON briefing_runs (conversation_id, requested_at DESC, request_id DESC)
+  `);
+  if (!database.prepare("PRAGMA table_info(briefing_runs)").all().some(({ name }) => name === "gmail_grant_id")) {
+    database.exec("ALTER TABLE briefing_runs ADD COLUMN gmail_grant_id TEXT");
+  }
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS gmail_preferences (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      query TEXT NOT NULL
+    )
+  `);
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS github_preferences (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      value TEXT NOT NULL
+    )
+  `);
+  const google = openGoogle(database, options.keyPath, options.redirectUri, options.google, options.fetch);
+  const github = openGitHub(options.github, options.fetch);
+  const readSettings = database.prepare("SELECT value FROM calendar_preferences WHERE singleton = 1");
+  const saveSettings = database.prepare(`
+    INSERT INTO calendar_preferences (singleton, value) VALUES (1, ?)
+    ON CONFLICT (singleton) DO UPDATE SET value = excluded.value
+  `);
+  const readGmailQuery = database.prepare("SELECT query FROM gmail_preferences WHERE singleton = 1");
+  const saveGmailQuery = database.prepare(`
+    INSERT INTO gmail_preferences (singleton, query) VALUES (1, ?)
+    ON CONFLICT (singleton) DO UPDATE SET query = excluded.query
+  `);
+  const readGitHub = database.prepare("SELECT value FROM github_preferences WHERE singleton = 1");
+  const saveGitHub = database.prepare(`
+    INSERT INTO github_preferences (singleton, value) VALUES (1, ?)
+    ON CONFLICT (singleton) DO UPDATE SET value = excluded.value
+  `);
+  const readRun = database.prepare("SELECT value, gmail_grant_id FROM briefing_runs WHERE request_id = ?");
+  const latestComplete = database.prepare(`
+    SELECT value FROM briefing_runs WHERE conversation_id = ? AND json_extract(value, '$.status') = 'completed'
+    ORDER BY requested_at DESC, rowid DESC LIMIT 1
+  `);
+  const insertRun = database.prepare(`
+    INSERT INTO briefing_runs (request_id, conversation_id, requested_at, preferences, value) VALUES (?, ?, ?, ?, ?)
+  `);
+  const updateRun = database.prepare("UPDATE briefing_runs SET value = ? WHERE request_id = ?");
+  const updateGmail = database.prepare("UPDATE briefing_runs SET value = ?, gmail_grant_id = ? WHERE request_id = ?");
+  const list = database.prepare(`
+    SELECT value FROM briefing_runs WHERE conversation_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 20
+  `);
+  const unfinished = database.prepare(`
+    SELECT value, preferences FROM briefing_runs
+    WHERE json_extract(value, '$.status') = 'running' OR json_extract(value, '$.summary.status') = 'pending'
+  `);
+  const now = options.now ?? (() => new Date());
+  const active = new Map<string, Promise<void>>();
+  const stop = new AbortController();
+
+  function settings(): CalendarPreferences {
+    const saved = readSettings.get();
+    return saved ? JSON.parse(String(saved.value)) as CalendarPreferences
+      : { calendarIds: ["primary"], timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  }
+
+  function gmailQuery() {
+    return String(readGmailQuery.get()?.query ?? defaultGmailQuery);
+  }
+
+  function githubPreferences(): GitHubPreferences {
+    const saved = readGitHub.get();
+    if (!saved) return emptyGitHub;
+    const { login, teams } = JSON.parse(String(saved.value)) as GitHubPreferences;
+    return { login, teams };
+  }
+
+  async function saveSummary(run: CompletedBriefing) {
+    if (!options.summarize || run.summary?.status !== "pending" || stop.signal.aborted) return;
+    let summary: NonNullable<CompletedBriefing["summary"]>;
+    try {
+      const text = await options.summarize(run, stop.signal);
+      summary = { status: "ready", text };
+    } catch {
+      summary = { status: "failed" };
+    }
+    if (!stop.signal.aborted) updateRun.run(JSON.stringify({ ...run, summary }), run.requestId);
+  }
+
+  function launch(run: BriefingRun, preferences: RunPreferences) {
+    if (active.has(run.requestId) || stop.signal.aborted) return;
+    if (run.status !== "completed" && now().getTime() - Date.parse(run.requestedAt) > runLifetimeMs) {
+      updateRun.run(JSON.stringify({ ...run, status: "interrupted" }), run.requestId);
+      return;
+    }
+
+    const pending = (async () => {
+      if (run.status === "completed") return saveSummary(run);
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(runTimeoutMs)]);
+      let current: BriefingRun = { ...run, status: "running" };
+      const query = preferences.gmailQuery ?? defaultGmailQuery;
+      const grant = google.gmail.grantId();
+      const calendar = current.calendar ?? collectAgenda(google.calendar, preferences, run.date, run.requestedAt, signal)
+        .catch((): CalendarResult => ({
+          status: "unavailable", reason: "unavailable", events: [], conflictIds: [],
+          coverage: preferences.calendarIds.map((calendarId) => ({ calendarId, status: "unavailable" })),
+        }))
+        .then((result) => {
+          current = { ...current, calendar: result };
+          if (!stop.signal.aborted) updateRun.run(JSON.stringify(current), run.requestId);
+          return result;
+        });
+      const gmail = current.gmail ?? collectGmail(google.gmail, query, signal).then((result): GmailResult => {
+        const sameConnection = grant === google.gmail.grantId();
+        const saved = sameConnection || result.status === "unavailable" ? result
+          : { status: "unavailable", query, reason: "connect", candidates: [] } satisfies GmailResult;
+        current = { ...current, gmail: saved };
+        if (!stop.signal.aborted) updateGmail.run(JSON.stringify(current), sameConnection ? grant ?? null : null, run.requestId);
+        return saved;
+      });
+      const githubSignal = AbortSignal.any([stop.signal, AbortSignal.timeout(githubTimeoutMs)]);
+      const githubReviews = current.github ?? github.collect(preferences.github ?? emptyGitHub, githubSignal).then((result) => {
+        current = { ...current, github: result };
+        if (!stop.signal.aborted) updateRun.run(JSON.stringify(current), run.requestId);
+        return result;
+      });
+      const [agenda, mail, reviews] = await Promise.all([calendar, gmail, githubReviews]);
+      if (!stop.signal.aborted) {
+        const completed: CompletedBriefing = {
+          ...run, status: "completed", calendar: agenda, gmail: mail, github: reviews,
+          summary: options.summarize ? { status: "pending" } : undefined,
+        };
+        updateRun.run(JSON.stringify(completed), run.requestId);
+        await saveSummary(completed);
+      }
+    })().catch(() => options.onError?.()).finally(() => active.delete(run.requestId));
+    active.set(run.requestId, pending);
+  }
+
+  return {
+    google,
+    settings() {
+      return { ...settings(), google: google.calendar.status() };
+    },
+    saveSettings(preferences: CalendarPreferences) {
+      saveSettings.run(JSON.stringify(preferences));
+      return { ...preferences, google: google.calendar.status() };
+    },
+    gmailSettings() {
+      return { query: gmailQuery(), google: google.gmail.status() };
+    },
+    saveGmailSettings(query: string) {
+      saveGmailQuery.run(query);
+      return { query, google: google.gmail.status() };
+    },
+    githubSettings() {
+      return { ...githubPreferences(), credentials: github.status };
+    },
+    saveGitHubSettings(preferences: GitHubPreferences) {
+      saveGitHub.run(JSON.stringify(preferences));
+      return { ...preferences, credentials: github.status };
+    },
+    start(requestId: string, conversationId: number): BriefingRun {
+      const previous = readRun.get(requestId);
+      if (previous) return JSON.parse(String(previous.value)) as BriefingRun;
+      const preferences = { ...settings(), gmailQuery: gmailQuery(), github: githubPreferences() };
+      const requestedAt = now().toISOString();
+      const run = {
+        requestId, conversationId, requestedAt, timeZone: preferences.timeZone,
+        date: briefingDate(requestedAt, preferences.timeZone), status: "running",
+      } satisfies BriefingRun;
+      insertRun.run(requestId, conversationId, requestedAt, JSON.stringify(preferences), JSON.stringify(run));
+      launch(run, preferences);
+      return run;
+    },
+    list(conversationId: number): BriefingRun[] {
+      return list.all(conversationId).map(({ value }) => JSON.parse(String(value)) as BriefingRun);
+    },
+    completedRun(conversationId: number, requestId?: string): CompletedBriefing | undefined {
+      const row = requestId ? readRun.get(requestId) : latestComplete.get(conversationId);
+      const run = row && JSON.parse(String(row.value)) as BriefingRun;
+      if (run?.status === "completed" && run.conversationId === conversationId) return run;
+      return undefined;
+    },
+    async suggestReply(requestId: string, messageId: string) {
+      const row = readRun.get(requestId);
+      if (!row) return;
+      const run = JSON.parse(String(row.value)) as BriefingRun;
+      const candidate = run.gmail?.candidates.find(({ id }) => id === messageId);
+      if (!candidate) return;
+      const grant = google.gmail.grantId();
+      if (!grant || row.gmail_grant_id !== grant) throw new GoogleConnectionRequired("connect");
+      if (!options.draftReply) throw new Error("Reply suggestions are unavailable");
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)]);
+      const excerpt = await gmailReplyExcerpt(google.gmail, candidate.id, signal);
+      if (google.gmail.grantId() !== grant) throw new GoogleConnectionRequired("connect");
+      return { text: await options.draftReply({ subject: candidate.subject, excerpt }, signal) };
+    },
+    resume() {
+      for (const row of unfinished.all()) {
+        launch(JSON.parse(String(row.value)) as BriefingRun, JSON.parse(String(row.preferences)) as RunPreferences);
+      }
+    },
+    async close() {
+      stop.abort();
+      github.close();
+      await Promise.all([google.close(), ...active.values()]);
+      database.close();
+    },
+  };
+}
+
+export type Briefings = ReturnType<typeof openBriefings>;

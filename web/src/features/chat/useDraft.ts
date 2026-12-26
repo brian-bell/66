@@ -1,12 +1,12 @@
 import { useRef, useState } from "react";
-import type { Turn } from "../../../../shared/contracts/chat.ts";
+import type { ConversationSummary, Turn } from "../../../../shared/contracts/chat.ts";
 
 type Draft = { text: string; pending?: Turn };
-const key = "66:chat:current:draft";
+const legacyKey = "66:chat:current:draft";
 
-function restoreDraft(): Draft {
+function restoreDraft(key: string, isRoot: boolean): Draft {
   try {
-    const raw = sessionStorage.getItem(key);
+    const raw = sessionStorage.getItem(key) ?? (isRoot ? sessionStorage.getItem(legacyKey) : null);
     if (raw) {
       const saved = JSON.parse(raw) as Draft | null;
       if (typeof saved?.text === "string") return saved;
@@ -17,8 +17,9 @@ function restoreDraft(): Draft {
   return { text: "" };
 }
 
-export function useDraft() {
-  const [draft, setState] = useState(restoreDraft);
+export function useDraft(thread?: ConversationSummary) {
+  const key = `66:chat:${thread?.id ?? "new"}:draft`;
+  const [draft, setState] = useState(() => restoreDraft(key, thread?.isRoot ?? false));
   const current = useRef(draft);
 
   function setDraft(update: Draft | ((previous: Draft) => Draft)) {
@@ -28,8 +29,9 @@ export function useDraft() {
     try {
       if (next.text) sessionStorage.setItem(key, JSON.stringify(next));
       else sessionStorage.removeItem(key);
+      if (thread?.isRoot) sessionStorage.removeItem(legacyKey);
     } catch {
-      // The draft remains usable when browser storage is unavailable.
+      return;
     }
   }
 

@@ -1,19 +1,32 @@
-import { useMutation } from "@tanstack/react-query";
-import { ArrowUp, Ellipsis, Trash2 } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { ArrowDown, ArrowUp, CalendarDays, Ellipsis, Trash2 } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { maxMessageLength, type ChatMessage } from "../../../../shared/contracts/chat.ts";
-import { ChatRequestError, exportUrl, submitTurn } from "../../api/chat.ts";
+import { maxMessageLength, type ChatMessage, type ConversationSummary, type Turn } from "../../../../shared/contracts/chat.ts";
+import type { BriefingReference } from "../../../../shared/contracts/briefing.ts";
+import { briefingRuns } from "../../api/briefing.ts";
+import { ChatRequestError, conversationsQuery, rememberThread, submitTurn } from "../../api/chat.ts";
 import { Banner } from "../../components/ui/Banner.tsx";
 import { blackAndGold } from "../../themes/black-and-gold/theme.ts";
+import { Briefing, briefingLabel } from "../briefing/Briefing.tsx";
+import { DownloadChat } from "./DownloadChat.tsx";
 import { useChatStream } from "./useChatStream.ts";
 import { useDraft } from "./useDraft.ts";
+
+function Speaker({ role }: { role: ChatMessage["role"] }) {
+  return <span className="speaker">
+    {role === "assistant" && <img src={blackAndGold.logo} alt="" />}
+    {role === "user" ? "You" : "66"}
+  </span>;
+}
 
 function Message({ message }: { message: ChatMessage }) {
   return (
     <li className={`message ${message.role}`}>
-      <span className="speaker">{message.role === "user" ? "You" : "66"}</span>
+      <Speaker role={message.role} />
+      {message.briefing && <small className="briefing-reference muted">Briefing · {briefingLabel(message.briefing)}</small>}
       {message.role === "user" ? <div className="plain-text">{message.text}</div> : (
         <div className="markdown">
           <Markdown
@@ -38,11 +51,33 @@ const progressLabels = {
   failed: "66 couldn’t finish the reply. Send a message to try again.",
 };
 
-export function Chat() {
-  const { transcript, connection, progress } = useChatStream();
-  const { draft, setDraft } = useDraft();
+const threadRoute = getRouteApi("/chat/$threadId");
+
+export function CurrentChat() {
+  const thread = threadRoute.useLoaderData();
+  return <Chat key={thread.id} thread={thread} />;
+}
+
+export function NewChat() {
+  return <Chat />;
+}
+
+function Chat({ thread }: { thread?: ConversationSummary }) {
+  const threadId = thread?.id;
+  const isBriefing = thread?.kind === "briefing";
+  const runs = useQuery({ ...briefingRuns(threadId ?? 0), enabled: isBriefing });
+  const [selectedBriefing, setSelectedBriefing] = useState<BriefingReference>();
+  const { transcript, connection, progress } = useChatStream(threadId);
+  const { draft, setDraft } = useDraft(thread);
   const [notice, setNotice] = useState("");
-  const submit = useMutation({ mutationFn: submitTurn, networkMode: "always" });
+  const [awayFromLatest, setAwayFromLatest] = useState(false);
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const submit = useMutation({
+    mutationFn: (turn: Turn) => submitTurn(turn, threadId),
+    networkMode: "always",
+    onSuccess: () => { void client.invalidateQueries({ queryKey: conversationsQuery.queryKey }); },
+  });
   const scroll = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const pinned = useRef(true);
@@ -50,39 +85,67 @@ export function Chat() {
   const entryId = submit.data?.entryId;
   const acknowledged = entryId !== undefined && !transcript?.messages.some((message) => message.id >= entryId);
   const busy = acknowledged || progress.status === "running";
-  const blocked = connection !== "connected" || submit.isPending || busy;
   const text = draft.text.trim();
-  const status = connection === "connecting" ? "Connecting to chat…"
-    : connection === "reconnecting" ? "Connection lost. Reconnecting…"
+  const latest = runs.data?.find((run) => run.status === "completed");
+  const pendingBriefingId = draft.pending?.text === text ? draft.pending?.briefingRequestId : undefined;
+  const activeBriefingId = isBriefing ? selectedBriefing?.requestId ?? pendingBriefingId ?? latest?.requestId : undefined;
+  const activeBriefing = selectedBriefing ?? runs.data?.find(({ requestId }) => requestId === activeBriefingId);
+  const blocked = (threadId !== undefined && connection !== "connected") ||
+    submit.isPending || busy || (isBriefing && !activeBriefingId);
+  const status = threadId !== undefined && connection === "connecting" ? "Connecting to chat…"
+    : threadId !== undefined && connection === "reconnecting" ? "Connection lost. Reconnecting…"
     : submit.isPending ? "Sending…"
     : notice || (acknowledged ? "Message accepted…" : progressLabels[progress.status]);
+  const empty = !isBriefing && !progress.partial && (threadId === undefined || transcript?.messages.length === 0);
+  const hasMessages = Boolean(transcript?.messages.length || progress.partial);
+  const showJump = awayFromLatest && hasMessages;
+
+  useEffect(() => {
+    if (threadId !== undefined) rememberThread(threadId);
+  }, [threadId]);
 
   useLayoutEffect(() => {
     const pane = scroll.current;
-    if (pinned.current && pane) pane.scrollTop = pane.scrollHeight;
-  }, [transcript, progress.partial]);
+    if (hasMessages && pinned.current && pane) pane.scrollTop = pane.scrollHeight;
+  }, [hasMessages, transcript, progress.partial]);
 
   useLayoutEffect(() => {
     const pane = scroll.current;
-    if (!pane) return;
+    if (!hasMessages || !pane) return;
     const observer = new ResizeObserver(() => {
       if (pinned.current) pane.scrollTop = pane.scrollHeight;
+      else if (pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120) {
+        pinned.current = true;
+        setAwayFromLatest(false);
+      }
     });
     observer.observe(pane);
     return () => observer.disconnect();
-  }, []);
+  }, [hasMessages]);
 
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (blocked || !text) return;
-    const turn = draft.pending?.text === text ? draft.pending : { text, requestId: crypto.randomUUID() };
+    const turn = draft.pending?.text === text && draft.pending.briefingRequestId === activeBriefingId
+      ? draft.pending : { text, requestId: crypto.randomUUID(), briefingRequestId: activeBriefingId };
     setDraft({ ...draft, pending: turn });
     setNotice("");
     submit.mutate(turn, {
-      onSuccess: () => setDraft((current) => current.text.trim() === turn.text ? { text: "" } : { text: current.text }),
+      onSuccess: ({ conversationId }) => {
+        pinned.current = true;
+        setAwayFromLatest(false);
+        const pane = scroll.current;
+        if (pane) pane.scrollTop = pane.scrollHeight;
+        setDraft((current) => current.text.trim() === turn.text ? { text: "" } : { text: current.text });
+        if (threadId === undefined) {
+          void navigate({ to: "/chat/$threadId", params: { threadId: String(conversationId) }, replace: true });
+        }
+      },
       onError: (error) => {
         if (error instanceof ChatRequestError && error.status === 409) {
           setNotice("The previous turn is still running. Your draft is available.");
+        } else if (isBriefing && error instanceof ChatRequestError && (error.status === 404 || error.status === 422)) {
+          setNotice("Select a saved briefing or run a new one to ask about its results.");
         } else if (error instanceof ChatRequestError && error.status < 500) {
           setNotice("Couldn’t send the message. Try again.");
         } else {
@@ -92,34 +155,63 @@ export function Chat() {
     });
   }
 
+  function selectBriefing(run?: BriefingReference) {
+    setSelectedBriefing(run);
+    setDraft((current) => ({ text: current.text }));
+    setNotice("");
+    composer.current?.focus();
+  }
+
   return (
     <>
-      <main id="main" ref={scroll} tabIndex={-1} className="chat-scroll" onScroll={(event) => {
+      <main id="main" ref={scroll} tabIndex={-1} className="chat-scroll chat-pane" onScroll={(event) => {
         const pane = event.currentTarget;
         pinned.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
+        setAwayFromLatest(!pinned.current);
       }}>
-        <div className="chat-content">
-          <Banner artwork={blackAndGold.banner} />
-          {transcript?.messages.length === 0 && (
+        <div className={empty ? "chat-content chat-welcome" : "chat-content"}>
+          {isBriefing && <Briefing runs={runs.data} isError={runs.isError}
+            retry={() => void runs.refetch()} onSelect={selectBriefing} />}
+          {empty && (
             <section className="empty">
-              <h2>Start a conversation</h2>
-              <p>Your conversation is saved on the host.</p>
+              <Banner artwork={blackAndGold.banner} />
+              <div className="welcome-copy">
+                <h2>Start a conversation</h2>
+                <p>Your conversation is saved on the host.</p>
+              </div>
             </section>
           )}
-          {transcript?.earlier && <p className="earlier"><a href={exportUrl} download>Export chat</a> to read earlier messages.</p>}
+          {transcript?.earlier && threadId !== undefined &&
+            <p className="earlier"><DownloadChat threadId={threadId}>Export chat</DownloadChat> to read earlier messages.</p>}
           <ol aria-label="Conversation" className="messages">
             {transcript?.messages.map((message) => <Message key={message.id} message={message} />)}
             {progress.partial && (
               <li className="message assistant">
-                <span className="speaker">66</span>
+                <Speaker role="assistant" />
                 <div className="plain-text">{progress.partial}</div>
               </li>
             )}
           </ol>
         </div>
       </main>
-      <footer className="composer-area bg-background">
+      <footer className="composer-area">
         <div className="composer-inner">
+          {showJump && <button type="button" className="jump-latest" onClick={() => {
+            const pane = scroll.current;
+            pinned.current = true;
+            if (pane) {
+              pane.scrollTop = pane.scrollHeight;
+              pane.focus({ preventScroll: true });
+            }
+            setAwayFromLatest(false);
+          }}><ArrowDown /> Jump to latest</button>}
+          {isBriefing && <div className="briefing-target muted">
+            <CalendarDays aria-hidden="true" />
+            <span>{activeBriefing ? `Briefing · ${briefingLabel(activeBriefing)}`
+              : activeBriefingId ? "Asking about a saved briefing" : "Run a briefing to ask about its results."}</span>
+            {latest && activeBriefingId !== latest.requestId &&
+              <button type="button" disabled={submit.isPending} onClick={() => selectBriefing()}>Use latest briefing</button>}
+          </div>}
           <div className="composer-meta">
             <p role="status">{status}</p>
             {draft.text && <button type="button" className="clear-draft muted" disabled={submit.isPending}
@@ -139,7 +231,7 @@ export function Chat() {
               rows={1}
               maxLength={maxMessageLength}
               value={draft.text}
-              placeholder="Message 66…"
+              placeholder={isBriefing ? "Ask about this briefing…" : "Message 66…"}
               onChange={(event) => {
                 setDraft({ ...draft, text: event.target.value });
                 setNotice("");

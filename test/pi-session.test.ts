@@ -59,3 +59,38 @@ test("a SQLite backup preserves conversation history and submission IDs", { time
     await restored.close();
   }
 });
+
+test("the briefing thread is allocated once across concurrent requests and restarts", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "66-briefing-thread-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "pi.sqlite");
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  const model = { provider: faux.provider.id, modelId: faux.getModel().id };
+
+  const session = await openPiSession(path, models, model);
+  let id: number;
+  try {
+    assert.equal((await session.listThreads()).conversations.length, 1);
+    const [first, second] = await Promise.all([session.briefingThread(), session.briefingThread()]);
+    assert.equal(first, second);
+    assert.notEqual(first, session.conversationId);
+    id = first;
+  } finally {
+    await session.close();
+  }
+
+  await rm(path + ".host.sqlite");
+  const restored = await openPiSession(path, models, model);
+  try {
+    assert.equal(await restored.briefingThread(), id);
+    assert.equal(await restored.briefingThread(), id);
+    assert.deepEqual((await restored.listThreads()).conversations, [
+      { id, title: "Morning briefing", isRoot: false, kind: "briefing" },
+      { id: restored.conversationId, title: "Conversation", isRoot: true },
+    ]);
+  } finally {
+    await restored.close();
+  }
+});

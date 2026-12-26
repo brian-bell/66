@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { buildApp, host } from "./app.ts";
+import { openBriefings, type Briefings } from "./briefings.ts";
 import { createGateway } from "./gateway.ts";
 import { openPiSession } from "./pi-session.ts";
 
@@ -19,11 +20,15 @@ if (!/^\d+$/.test(rawPort) || port < 1 || port > 65535) {
 }
 
 const ownerToken = required("OWNER_TOKEN", /^[A-Za-z0-9_-]{32,}$/);
+const google = process.env.GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_SECRET ? {
+  clientId: required("GOOGLE_CLIENT_ID", /^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/),
+  clientSecret: required("GOOGLE_CLIENT_SECRET", /^[A-Za-z0-9_-]+$/),
+} : undefined;
 const contextWindow = Number(process.env.GATEWAY_CONTEXT_WINDOW ?? "16384");
 if (!Number.isSafeInteger(contextWindow) || contextWindow < 16_384) {
   throw new Error("GATEWAY_CONTEXT_WINDOW must be an integer of at least 16384");
 }
-const { models, model } = createGateway({
+const { models, model, draftReply } = createGateway({
   accountId: required("CLOUDFLARE_ACCOUNT_ID", /^[a-f\d]{32}$/i),
   gatewayId: required("CLOUDFLARE_GATEWAY_ID", /^[a-z\d_-]+$/i),
   token: required("CLOUDFLARE_API_TOKEN", /^[\x21-\x7e]+$/),
@@ -34,9 +39,24 @@ const { models, model } = createGateway({
 process.umask(0o077);
 const stateDirectory = resolve(process.env.STATE_DIRECTORY ?? "data");
 await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
-const session = await openPiSession(join(stateDirectory, "pi.sqlite"), models, model);
+const piPath = join(stateDirectory, "pi.sqlite");
+let briefings: Briefings;
+const session = await openPiSession(piPath, models, model, (id, runId) => briefings.completedRun(id, runId));
 const developmentOrigin = process.argv.includes("--web-dev") ? "http://127.0.0.1:5166" : undefined;
-const app = buildApp(port, true, { session, ownerToken, developmentOrigin });
+briefings = openBriefings({
+  path: `${piPath}.host.sqlite`,
+  keyPath: join(stateDirectory, "google-calendar.key"),
+  redirectUri: `http://${host}:${port}`,
+  google,
+  github: process.env.GITHUB_APP_ID || process.env.GITHUB_APP_PRIVATE_KEY_PATH ? {
+    appId: process.env.GITHUB_APP_ID ?? "",
+    privateKeyPath: process.env.GITHUB_APP_PRIVATE_KEY_PATH ?? "",
+  } : undefined,
+  draftReply,
+  summarize: session.summarizeBriefing,
+  onError: () => app.log.error("Could not persist briefing result"),
+});
+const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings });
 
 async function shutdown() {
   try {
@@ -59,6 +79,7 @@ void session.closed.then((end) => {
 
 try {
   session.resume();
+  briefings.resume();
   await app.listen({ host, port });
 } catch {
   app.log.error("Service startup failed");

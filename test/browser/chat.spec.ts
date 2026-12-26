@@ -15,8 +15,10 @@ type ChatService = {
   restart: () => Promise<void>;
 };
 
-const test = base.extend<{ service: ChatService }>({
-  service: async ({}, use) => {
+const testKey = "synthetic-owner-token";
+const test = base.extend<{ service: ChatService; saveTestKey: boolean }>({
+  saveTestKey: [true, { option: true }],
+  service: async ({ context, saveTestKey }, use) => {
     const directory = await mkdtemp(join(tmpdir(), "66-browser-"));
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
@@ -46,6 +48,11 @@ const test = base.extend<{ service: ChatService }>({
 
     try {
       await start(true);
+      if (saveTestKey) {
+        await context.addInitScript(({ origin, key }) => {
+          if (location.origin === origin) localStorage.setItem("66:api-key", key);
+        }, { origin: url, key: testKey });
+      }
       await use({
         url,
         questions,
@@ -70,7 +77,7 @@ test("renders the shell, streams Markdown, and exports the durable conversation"
   page.on("pageerror", (error) => errors.push(error.message));
 
   await page.goto(service.url);
-  await expect(page).toHaveURL(service.url + "/chat");
+  await expect(page).toHaveURL(/\/chat\/\d+$/);
   await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
   await expect(page.getByRole("img", { name: /Pittsburgh skyline/ })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
@@ -106,7 +113,7 @@ test("renders the shell, streams Markdown, and exports the durable conversation"
 
   await page.getByRole("button", { name: "Conversation options" }).click();
   const downloadPromise = page.waitForEvent("download");
-  await page.getByRole("link", { name: "Export chat" }).click();
+  await page.getByRole("button", { name: "Export chat" }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe("66-chat.json");
   const body = await download.createReadStream();
@@ -126,7 +133,7 @@ test("restores drafts, reconciles an uncertain delivery, and reconnects after re
   await expect(input).toHaveValue("First question");
 
   const attempts: Turn[] = [];
-  await page.route("**/api/chat", async (route) => {
+  await page.route("**/api/conversations/*/turns", async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     attempts.push(route.request().postDataJSON() as Turn);
     if (attempts.length === 1) {
@@ -154,7 +161,7 @@ test("restores drafts, reconciles an uncertain delivery, and reconnects after re
   await input.fill("Unsent draft");
   await expect(send).toBeDisabled();
   let offline = true;
-  await page.route("**/api/chat/events", (route) => offline ? route.abort("internetdisconnected") : route.continue());
+  await page.route("**/api/conversations/*/events", (route) => offline ? route.abort("internetdisconnected") : route.continue());
   await page.reload();
   await expect(page.getByRole("status")).toContainText("Reconnecting");
   await expect(input).toHaveValue("Unsent draft");
@@ -175,19 +182,307 @@ test("restores drafts, reconciles an uncertain delivery, and reconnects after re
   await expect(messages.getByText("Completed reply")).toHaveCount(2);
 });
 
-test("protects the shell and serves direct routes without falling back for API and assets", async ({ page, service }) => {
-  expect((await fetch(service.url + "/chat")).status).toBe(401);
+test("keeps the reader’s place during a reply and returns to the latest message", async ({ page, service }) => {
+  await page.goto(service.url);
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const send = page.getByRole("button", { name: "Send message" });
+  await input.fill(Array.from({ length: 100 }, (_, index) => `Line ${index + 1}`).join("\n"));
+  await send.click();
+  await expect(page.getByText("Completed reply", { exact: true })).toBeInViewport();
+  await input.fill("Show streamed reply");
+  await send.click();
+  await expect(page.getByText("Streaming **Markdown**", { exact: true })).toBeInViewport();
+
+  const pane = page.getByRole("main");
+  await pane.evaluate((element) => { element.scrollTop = 0; });
+  const jump = page.getByRole("button", { name: "Jump to latest" });
+  await expect(jump).toBeVisible();
+  service.releaseReply();
+  await expect(page.locator(".markdown strong")).toHaveText("Markdown");
+  await expect.poll(() => pane.evaluate((element) => element.scrollTop)).toBe(0);
+  await jump.focus();
+  await page.keyboard.press("Enter");
+  await expect(jump).toBeHidden();
+  await expect(pane).toBeFocused();
+  await expect(page.locator(".markdown strong")).toBeInViewport();
+});
+
+test("serves the sign-in shell and protects private APIs on direct routes", async ({ page, service }) => {
+  expect((await fetch(service.url + "/chat")).status).toBe(200);
+  expect((await fetch(service.url + "/api/conversations")).status).toBe(401);
   const response = await page.goto(service.url + "/chat");
   expect(response?.status()).toBe(200);
   expect(response?.headers()["content-security-policy"]).toContain("img-src 'self'; font-src 'self'");
   await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
 
-  const headers = { authorization: "Basic " + Buffer.from("owner:synthetic-owner-token").toString("base64") };
-  for (const path of ["/api/unknown", "/assets/missing.js", "/chat/new"]) {
+  const headers = { authorization: "Bearer " + testKey };
+  for (const path of ["/api/unknown", "/assets/missing.js", "/chat/unknown/path"]) {
     const missing = await fetch(service.url + path, { headers });
     expect(missing.status).toBe(404);
     expect(missing.headers.get("content-type")).toContain("application/json");
   }
   const health = await fetch(service.url + "/healthz");
   expect(await health.json()).toEqual({ status: "ok" });
+
+  const newChat = await page.goto(service.url + "/chat/new");
+  expect(newChat?.status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
+  await page.goto(service.url + "/chat/9007199254740991");
+  await expect(page.getByRole("heading", { name: "Page unavailable" })).toBeVisible();
+});
+
+test("switches addressable conversations with independent drafts, streams, and exports", async ({ page, service }, testInfo) => {
+  await page.goto(service.url);
+  await expect(page).toHaveURL(/\/chat\/\d+$/);
+  const rootUrl = page.url();
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const messages = page.getByRole("list", { name: "Conversation" });
+  const send = page.getByRole("button", { name: "Send message" });
+  const history = page.getByRole("dialog", { name: "Conversations" });
+
+  async function openHistory() {
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+  }
+
+  await input.fill("Show streamed reply");
+  await send.click();
+  await expect(messages.getByText("Streaming **Markdown**", { exact: true })).toBeVisible();
+  await input.fill("Root draft");
+  if (testInfo.project.name === "phone") {
+    await page.getByRole("banner").getByRole("link", { name: "New chat" }).click();
+  } else {
+    await openHistory();
+    await history.getByRole("link", { name: "New chat" }).click();
+  }
+  await expect(page).toHaveURL(service.url + "/chat/new");
+  await expect(input).toBeEmpty();
+  await input.fill("Second conversation");
+  await send.click();
+  await expect(page).toHaveURL(/\/chat\/\d+$/);
+  const secondUrl = page.url();
+  expect(secondUrl).not.toBe(rootUrl);
+  await expect(messages.getByText("Completed reply")).toBeVisible();
+  await expect(messages.getByText("Show streamed reply")).toHaveCount(0);
+  await input.fill("Second draft");
+
+  service.releaseReply();
+  await openHistory();
+  await history.getByRole("link", { name: "Conversation", exact: true }).click();
+  await expect(page).toHaveURL(rootUrl);
+  await expect(input).toHaveValue("Root draft");
+  await expect(messages.locator(".markdown strong")).toHaveText("Markdown");
+  await expect(messages.getByText("Second conversation")).toHaveCount(0);
+
+  await openHistory();
+  await history.getByRole("link", { name: "Second conversation" }).click();
+  await expect(page).toHaveURL(secondUrl);
+  await expect(input).toHaveValue("Second draft");
+  await page.getByRole("button", { name: "Conversation options" }).click();
+  const secondId = secondUrl.split("/").at(-1);
+  const exportRequest = page.waitForRequest(`**/api/conversations/${secondId}/export`);
+  const exported = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export chat" }).click();
+  expect((await exportRequest).headers().authorization).toBe("Bearer " + testKey);
+  expect((await exported).suggestedFilename()).toBe("66-chat.json");
+
+  await service.restart();
+  await page.goto(secondUrl);
+  await expect(messages.getByText("Second conversation")).toBeVisible();
+  await expect(input).toHaveValue("Second draft");
+  await page.goto(service.url);
+  await expect(page).toHaveURL(secondUrl);
+});
+
+test.describe("API key sign-in", () => {
+  test.use({ saveTestKey: false });
+
+  test("persists a valid key, rejects invalid keys, and removes the key on sign-out", async ({ page, service }) => {
+    await page.goto(service.url + "/chat/new");
+    const field = page.getByLabel("API key");
+    const signIn = page.getByRole("button", { name: "Sign in" });
+    await field.fill("incorrect-key");
+    await signIn.click();
+    await expect(page.getByRole("alert")).toHaveText("The API key was rejected.");
+    expect(await page.evaluate(() => localStorage.getItem("66:api-key"))).toBeNull();
+
+    await field.fill(testKey);
+    await signIn.click();
+    await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
+    await expect(page).toHaveURL(service.url + "/chat/new");
+    expect(await page.evaluate(() => localStorage.getItem("66:api-key"))).toBe(testKey);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(field).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem("66:api-key"))).toBeNull();
+    await page.reload();
+    await expect(field).toBeVisible();
+
+    await page.evaluate(() => localStorage.setItem("66:api-key", "expired-key"));
+    await page.reload();
+    await expect(field).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem("66:api-key"))).toBeNull();
+  });
+});
+
+test("connects Google and keeps the Calendar briefing through reload and restart", async ({ page, service }) => {
+  await page.goto(service.url);
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await page.getByRole("dialog", { name: "Conversations" }).getByRole("link", { name: "Connections" }).click();
+  await expect(page.getByRole("heading", { name: "Google Calendar" })).toBeVisible();
+  const ids = page.getByLabel("Calendar IDs");
+  const zone = page.getByLabel("Briefing time zone");
+  await ids.fill("slow\nmissing");
+  await zone.fill("America/New_York");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByRole("status")).toHaveText("Settings saved.");
+
+  await page.route("https://accounts.google.com/o/oauth2/v2/auth?**", async (route) => {
+    const consent = new URL(route.request().url()).searchParams;
+    expect(consent.get("scope")).toBe("https://www.googleapis.com/auth/calendar.events.readonly");
+    expect(consent.get("code_challenge_method")).toBe("S256");
+    expect(consent.get("redirect_uri")).toBe(service.url);
+    const callback = new URL(consent.get("redirect_uri")!);
+    callback.search = new URLSearchParams({ state: consent.get("state")!, code: "fixture-code" }).toString();
+    await route.fulfill({ status: 302, headers: { Location: callback.href } });
+  });
+  await page.getByRole("button", { name: "Connect Google" }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(ids).toHaveValue("slow\nmissing");
+  await page.getByRole("button", { name: "66", exact: true }).click();
+  const history = page.getByRole("dialog", { name: "Conversations" });
+  const issued = page.waitForRequest("**/api/briefings");
+  await history.getByRole("button", { name: "Run briefing" }).click();
+  const body = (await issued).postDataJSON();
+  await expect(page.getByRole("heading", { name: "Morning briefing" })).toBeVisible();
+  const threadUrl = page.url();
+  await expect(page.getByText("Checking Calendar…")).toBeVisible();
+  await page.reload();
+  await service.restart();
+  await expect(page).toHaveURL(threadUrl);
+  await expect(page.getByText("Some calendars couldn’t be checked")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Good morning." })).toBeVisible();
+  await expect(page.getByText("Team offsite")).toBeHidden();
+  await page.locator(".briefing-source > summary").filter({ hasText: /^Calendar/ }).click();
+  await expect(page.getByText("Team offsite")).toBeVisible();
+  await expect(page.getByText("All day")).toBeVisible();
+  await expect(page.getByText("Next ·", { exact: false })).toContainText("Daily sync");
+  await expect(page.getByText("Overlaps another event")).toHaveCount(2);
+  await expect(page.getByRole("link", { name: "Daily sync" })).toHaveAttribute(
+    "href", "https://calendar.google.com/calendar/event?eid=fixture",
+  );
+  await expect(page.getByRole("link", { name: "Design review" })).toHaveCount(0);
+  await expect(page.getByText("missing · Unavailable")).toBeVisible();
+
+  const retry = await page.request.post(service.url + "/api/briefings", {
+    data: body,
+    headers: { Authorization: "Bearer " + testKey, Origin: service.url },
+  });
+  expect(retry.status()).toBe(202);
+  const retried = await retry.json();
+  expect(retried.status).toBe("completed");
+  expect(retried.requestId).toBe(body.requestId);
+  expect(threadUrl).toBe(`${service.url}/chat/${retried.conversationId}`);
+
+  await page.goto(service.url + "/settings/connections");
+  await ids.fill("empty");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByRole("status")).toHaveText("Settings saved.");
+  await page.goto(threadUrl);
+  await page.getByRole("button", { name: "Run briefing" }).click();
+  await expect(page.getByText("No events", { exact: true })).toBeVisible();
+  await expect(page.getByText("Earlier briefings", { exact: true })).toBeVisible();
+  await expect(page.getByText("Saved summary for 0 calendar events.")).toBeVisible();
+  expect(service.questions).toEqual([]);
+
+  const messages = page.getByRole("list", { name: "Conversation" });
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const send = page.getByRole("button", { name: "Send message" });
+  await input.fill("What is on the latest calendar?");
+  await send.click();
+  await expect(messages.getByText("This saved briefing has 0 calendar events.")).toBeVisible();
+
+  await page.getByText("Earlier briefings", { exact: true }).click();
+  const earlier = page.locator(".briefing-history > details");
+  await earlier.locator("summary").first().click();
+  await expect(earlier.getByText("Saved summary for 3 calendar events.")).toBeVisible();
+  await earlier.getByRole("button", { name: "Ask about this briefing" }).click();
+  await input.fill("What is on the calendar in this briefing?");
+  await send.click();
+  await expect(messages.getByText("This saved briefing has 3 calendar events.")).toBeVisible();
+  await input.fill("Do those events overlap?");
+  await send.click();
+  await expect(messages.getByText("Daily sync overlaps Design review.")).toBeVisible();
+  await expect(messages.getByText("What is on the calendar in this briefing?", { exact: true })).toBeVisible();
+  await expect(messages.getByText("savedBriefing", { exact: false })).toHaveCount(0);
+  await expect(messages.getByText("Briefing ·", { exact: false })).toHaveCount(3);
+  await page.reload();
+  await expect(messages.getByText("Daily sync overlaps Design review.")).toBeVisible();
+});
+
+test("briefs Calendar, Gmail, and GitHub and generates an editable reply only on request", async ({ page, service }) => {
+  await page.goto(service.url + "/settings/connections");
+  const calendar = page.getByRole("region", { name: "Google Calendar" });
+  const gmail = page.getByRole("region", { name: "Gmail" });
+  await page.getByLabel("Briefing time zone").fill("America/New_York");
+  await calendar.getByRole("button", { name: "Save settings" }).click();
+  await expect(calendar.getByRole("status")).toHaveText("Settings saved.");
+
+  await page.route("https://accounts.google.com/o/oauth2/v2/auth?**", async (route) => {
+    const consent = new URL(route.request().url()).searchParams;
+    const isGmail = consent.get("scope") === "https://www.googleapis.com/auth/gmail.readonly";
+    if (!isGmail) expect(consent.get("scope")).toBe("https://www.googleapis.com/auth/calendar.events.readonly");
+    const target = new URL(consent.get("redirect_uri")!);
+    target.search = new URLSearchParams({
+      state: consent.get("state")!, code: isGmail ? "fixture-gmail-code" : "fixture-code",
+    }).toString();
+    await route.fulfill({ status: 302, headers: { Location: target.href } });
+  });
+  await calendar.getByRole("button", { name: "Connect Google" }).click();
+  await expect(calendar.getByText("Connected", { exact: true })).toBeVisible();
+  await gmail.getByRole("button", { name: "Connect Gmail" }).click();
+  await expect(gmail.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(calendar.getByText("Connected", { exact: true })).toBeVisible();
+
+  await gmail.getByLabel("Gmail search query").fill("in:inbox is:unread");
+  await gmail.getByRole("button", { name: "Save Gmail search" }).click();
+  await expect(gmail.getByRole("status")).toHaveText("Gmail search saved.");
+  const github = page.getByRole("region", { name: "GitHub" });
+  await github.getByLabel("GitHub username").fill("owner");
+  await github.getByLabel("Review teams (optional)").fill("owner/front-end");
+  await github.getByRole("button", { name: "Save GitHub settings" }).click();
+  await expect(github.getByRole("status")).toHaveText("GitHub settings saved.");
+  await page.getByRole("button", { name: "66", exact: true }).click();
+  await page.getByRole("dialog", { name: "Conversations" }).getByRole("button", { name: "Run briefing" }).click();
+  await expect(page.getByRole("heading", { name: "Morning briefing" })).toBeVisible();
+  const sources = page.locator("article.briefing-result .briefing-source");
+  await expect(sources).toHaveCount(3);
+  await expect(page.locator("article.briefing-result .briefing-source[open]")).toHaveCount(0);
+  await expect(page.getByText("Saved summary for 3 calendar events.")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page).toHaveScreenshot("chat-briefing.png");
+  for (const source of ["Calendar", "Gmail", "GitHub"]) {
+    await sources.locator("> summary").filter({ hasText: new RegExp(`^${source}`) }).click();
+  }
+  await expect(page.getByRole("link", { name: "Daily sync" })).toBeVisible();
+  const candidate = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: "Walkthrough planning" }) });
+  await expect(candidate.getByRole("link")).toHaveAttribute("href", "https://mail.google.com/mail/u/reviewer%40example.test/#all/thread001");
+  await expect(page.getByText("2 candidates", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Review the navigation update" })).toHaveAttribute("href", "https://github.com/owner/app/pull/7");
+  await expect(page.getByText("Requested from you", { exact: true })).toBeVisible();
+  await expect(page.getByText("Team request · owner/front-end", { exact: true })).toBeVisible();
+  await expect(page.getByText("owner/missing · Unavailable · Repository access unavailable")).toBeVisible();
+  await expect(page.getByText("1 of 2 discovered repositories fully checked")).toBeVisible();
+  await expect(page.getByText("Requested from another person", { exact: true })).toHaveCount(0);
+  expect(service.questions).toEqual([]);
+
+  await candidate.getByText("Reply suggestion", { exact: true }).click();
+  await candidate.getByRole("button", { name: "Generate reply suggestion" }).click();
+  const suggestion = candidate.getByLabel("Suggested reply");
+  await expect(suggestion).toHaveValue("Thanks for checking. I’ll confirm whether Tuesday works.");
+  await suggestion.fill("Thanks. Tuesday works for me.");
+  await expect(suggestion).toHaveValue("Thanks. Tuesday works for me.");
+  expect(service.questions).toHaveLength(1);
 });

@@ -9,8 +9,8 @@ import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { freePort } from "./fixtures/free-port.ts";
 
-async function events(url: string, headers: HeadersInit) {
-  const response = await fetch(url + "/api/chat/events", { headers, signal: AbortSignal.timeout(10_000) });
+async function events(url: string, headers: HeadersInit, path = "/api/chat") {
+  const response = await fetch(url + path + "/events", { headers, signal: AbortSignal.timeout(10_000) });
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
   assert.equal(response.headers.get("cache-control"), "no-store");
@@ -47,7 +47,7 @@ test("chat streams through the gateway adapter and recovers after a process kill
   const path = join(directory, "pi.sqlite");
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
-  const auth = { authorization: "Basic " + Buffer.from("owner:synthetic-owner-token").toString("base64") };
+  const auth = { authorization: "Bearer synthetic-owner-token" };
   const children = new Set<ReturnType<typeof spawn>>();
   const questions: string[] = [];
 
@@ -76,8 +76,8 @@ test("chat streams through the gateway adapter and recovers after a process kill
     return child;
   }
 
-  function submit(text: string, requestId = randomUUID(), origin: string | undefined = url, headers = auth) {
-    return fetch(url + "/api/chat", {
+  function submit(text: string, requestId = randomUUID(), origin: string | undefined = url, headers = auth, path = "/api/chat") {
+    return fetch(url + path, {
       method: "POST",
       headers: { ...headers, ...(origin ? { origin } : {}), "content-type": "application/json" },
       body: JSON.stringify({ text, requestId }),
@@ -85,7 +85,13 @@ test("chat streams through the gateway adapter and recovers after a process kill
   }
 
   const worker = await start(true);
-  assert.equal((await fetch(url + "/")).status, 401);
+  const unauthorized = await fetch(url + "/api/chat", { method: "HEAD" });
+  assert.equal(unauthorized.status, 401);
+  assert.equal(unauthorized.headers.get("www-authenticate"), 'Bearer realm="66"');
+  assert.equal((await fetch(url + "/api/chat", {
+    method: "HEAD",
+    headers: { authorization: "Basic " + Buffer.from("owner:synthetic-owner-token").toString("base64") },
+  })).status, 401);
   assert.equal((await fetch(url + "/api/chat/events")).status, 401);
   assert.equal((await fetch(url + "/api/chat/export")).status, 401);
   assert.equal((await submit("Invalid origin", randomUUID(), "http://example.test")).status, 403);
@@ -112,6 +118,37 @@ test("chat streams through the gateway adapter and recovers after a process kill
   await reconnect.until<Progress>("progress", (data) => data.partial === "Partial reply");
   await reconnect.cancel();
 
+  const createId = randomUUID();
+  function createThread(origin = url) {
+    return fetch(url + "/api/conversations", {
+      method: "POST",
+      headers: { ...auth, origin, "content-type": "application/json" },
+      body: JSON.stringify({ requestId: createId }),
+    });
+  }
+  assert.equal((await createThread("http://example.test")).status, 403);
+  assert.equal((await fetch(url + "/api/conversations")).status, 401);
+  const [created, duplicate] = await Promise.all([createThread(), createThread()]);
+  assert.equal(created.status, 201);
+  assert.equal(duplicate.status, 201);
+  const thread: { id: number } = await created.json();
+  assert.deepEqual(await duplicate.json(), thread);
+  const threadPath = `/api/conversations/${thread.id}`;
+  assert.equal(created.headers.get("location"), threadPath);
+  for (const suffix of ["", "/events", "/export"]) {
+    assert.equal((await fetch(url + threadPath + suffix)).status, 401);
+    assert.equal((await fetch(url + "/api/conversations/0" + suffix, { headers: auth })).status, 404);
+    assert.equal((await fetch(url + "/api/conversations/9007199254740991" + suffix, { headers: auth })).status, 404);
+  }
+  const separate = await events(url, auth, threadPath);
+  await separate.until<Transcript>("transcript", (data) => data.messages.length === 0);
+  const scoped = await submit("Separate conversation", firstId, url, auth, threadPath + "/turns");
+  assert.equal(scoped.status, 202);
+  assert.notDeepEqual(await scoped.json(), firstSubmission);
+  const separateTranscript = await separate.until<Transcript>("transcript", (data) => data.messages.length === 2);
+  assert.deepEqual(separateTranscript.messages.map((message) => message.text), ["Separate conversation", "Completed reply"]);
+  await separate.cancel();
+
   // Let Pi's deferred progress commit reach SQLite before killing the writer.
   await setTimeout(1_200);
   const before = await (await fetch(url + "/api/chat/export", { headers: auth })).json();
@@ -132,7 +169,17 @@ test("chat streams through the gateway adapter and recovers after a process kill
   const after = await (await fetch(url + "/api/chat/export", { headers: auth })).json();
   assert.equal(after.conversationId, before.conversationId);
   assert.equal(after.entries.filter((entry: { kind: string }) => entry.kind === "pi.user").length, 2);
-  assert.deepEqual(questions, ["First question", "Second question"]);
+  assert.deepEqual(questions, ["First question", "Second question", "Separate conversation"]);
+  assert.deepEqual(await (await createThread()).json(), thread);
+  const list = await (await fetch(url + "/api/conversations", { headers: auth })).json();
+  assert.equal(list.rootId, before.conversationId);
+  assert.deepEqual(list.conversations, [
+    { id: thread.id, title: "Separate conversation", isRoot: false },
+    { id: before.conversationId, title: "Conversation", isRoot: true },
+  ]);
+  const restoredThread = await (await fetch(url + threadPath + "/export", { headers: auth })).json();
+  assert.equal(restoredThread.conversationId, thread.id);
+  assert.equal(restoredThread.entries.filter((entry: { kind: string }) => entry.kind === "pi.user").length, 1);
 
   assert.equal((await submit("Continue after restart")).status, 202);
   await recovered.until<Transcript>("transcript", (data) =>

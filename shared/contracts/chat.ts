@@ -1,6 +1,19 @@
-export const maxMessageLength = 8_000;
+import type { BriefingReference } from "./briefing.ts";
 
-export type Turn = { text: string; requestId: string };
+export const maxMessageLength = 8_000;
+export const requestIdPattern = "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$";
+
+export type ConversationSummary = { id: number; title: string; isRoot: boolean; kind?: "briefing" };
+export type ConversationList = { rootId: number; conversations: ConversationSummary[] };
+export type CreateConversation = { requestId: string };
+
+export function parseConversationId(value: string) {
+  if (!/^[1-9]\d*$/.test(value)) return undefined;
+  const id = Number(value);
+  return Number.isSafeInteger(id) ? id : undefined;
+}
+
+export type Turn = { text: string; requestId: string; briefingRequestId?: string };
 export type TurnAccepted = { submissionId: number; entryId?: number };
 
 export type ChatMessage = {
@@ -8,6 +21,7 @@ export type ChatMessage = {
   role: "user" | "assistant";
   text: string;
   incomplete: boolean;
+  briefing?: BriefingReference;
 };
 
 export type Transcript = { messages: ChatMessage[]; earlier: boolean };

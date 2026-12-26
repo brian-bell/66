@@ -1,8 +1,8 @@
 # 66
 
-A single-owner personal assistant for Linux Mint. Chat streams through Cloudflare AI Gateway and persists locally.
+A single-owner personal assistant for Linux Mint with durable chat and a morning briefing from Calendar, Gmail, and GitHub. Chat streams through Cloudflare AI Gateway and persists locally.
 
-Copy [.env.example](.env.example) to `.env` and fill in the owner and gateway settings. Open the Vite URL printed by `npm run dev` and sign in as `owner` with `OWNER_TOKEN`.
+Copy [.env.example](.env.example) to `.env` and fill in the owner and gateway settings. Open the Vite URL printed by `npm run dev` and enter `OWNER_TOKEN` as your API key. 66 saves the key in this browser until you sign out.
 
 ```sh
 nvm use

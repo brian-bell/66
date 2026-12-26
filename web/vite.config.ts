@@ -10,34 +10,7 @@ export default defineConfig(({ mode }) => {
   const api = `http://127.0.0.1:${PORT}`;
 
   return {
-    plugins: [
-      react(),
-      tailwindcss(),
-      {
-        name: "66-owner-sign-in",
-        configureServer(server) {
-          server.middlewares.use(async (request, response, next) => {
-            const path = request.url?.split("?")[0];
-            if (request.method !== "GET" || (path !== "/" && path !== "/chat" && path !== "/chat/")) return next();
-            try {
-              const auth = await fetch(`${api}/api/chat`, {
-                method: "HEAD",
-                headers: request.headers.authorization ? { authorization: request.headers.authorization } : {},
-                signal: AbortSignal.timeout(3000),
-              });
-              if (auth.ok) return next();
-              const challenge = auth.headers.get("www-authenticate");
-              if (challenge) response.setHeader("WWW-Authenticate", challenge);
-              response.statusCode = auth.status;
-              response.end("Sign in as owner to open 66.");
-            } catch {
-              response.statusCode = 503;
-              response.end("The 66 API is unavailable.");
-            }
-          });
-        },
-      },
-    ],
+    plugins: [react(), tailwindcss()],
     server: {
       host: "127.0.0.1",
       port: 5166,
