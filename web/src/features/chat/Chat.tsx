@@ -92,10 +92,14 @@ function Chat({ thread }: { thread?: ConversationSummary }) {
   const activeBriefing = selectedBriefing ?? runs.data?.find(({ requestId }) => requestId === activeBriefingId);
   const blocked = (threadId !== undefined && connection !== "connected") ||
     submit.isPending || busy || (isBriefing && !activeBriefingId);
-  const status = threadId !== undefined && connection === "connecting" ? "Connecting to chat…"
-    : threadId !== undefined && connection === "reconnecting" ? "Connection lost. Reconnecting…"
+  const connecting = threadId !== undefined && connection === "connecting";
+  const reconnecting = threadId !== undefined && connection === "reconnecting";
+  const status = connecting ? "Connecting to chat…"
+    : reconnecting ? "Connection lost. Reconnecting…"
     : submit.isPending ? "Sending…"
     : notice || (acknowledged ? "Message accepted…" : progressLabels[progress.status]);
+  const statusTone = reconnecting || notice || progress.status === "interrupted" || progress.status === "failed"
+    ? "attention" : connecting || submit.isPending || busy ? "working" : undefined;
   const empty = !isBriefing && !progress.partial && (threadId === undefined || transcript?.messages.length === 0);
   const hasMessages = Boolean(transcript?.messages.length || progress.partial);
   const showJump = awayFromLatest && hasMessages;
@@ -205,50 +209,53 @@ function Chat({ thread }: { thread?: ConversationSummary }) {
             }
             setAwayFromLatest(false);
           }}><ArrowDown /> Jump to latest</button>}
-          {isBriefing && <div className="briefing-target muted">
-            <CalendarDays aria-hidden="true" />
-            <span>{activeBriefing ? `Briefing · ${briefingLabel(activeBriefing)}`
-              : activeBriefingId ? "Asking about a saved briefing" : "Run a briefing to ask about its results."}</span>
-            {latest && activeBriefingId !== latest.requestId &&
-              <button type="button" disabled={submit.isPending} onClick={() => selectBriefing()}>Use latest briefing</button>}
-          </div>}
-          <div className="composer-meta">
-            <p role="status">{status}</p>
-            {draft.text && <button type="button" className="clear-draft muted" disabled={submit.isPending}
-              onClick={() => {
-                setDraft({ text: "" });
-                setNotice("");
-                composer.current?.focus();
-              }}>
-              <Trash2 /> Discard draft
-            </button>}
-          </div>
-          <form className="composer bg-surface" onSubmit={send}>
-            <label htmlFor="message" className="sr-only">Message</label>
-            <textarea
-              id="message"
-              ref={composer}
-              rows={1}
-              maxLength={maxMessageLength}
-              value={draft.text}
-              placeholder={isBriefing ? "Ask about this briefing…" : "Message 66…"}
-              onChange={(event) => {
-                setDraft({ ...draft, text: event.target.value });
-                setNotice("");
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing
-                  && event.nativeEvent.keyCode !== 229 && matchMedia("(pointer: fine)").matches) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }}
-            />
-            <button className="send bg-accent" type="submit" aria-label="Send message"
-              aria-busy={submit.isPending || busy} disabled={blocked || !text}>
-              <ArrowUp className="send-arrow" aria-hidden="true" />
-              <Ellipsis className="send-progress" aria-hidden="true" />
-            </button>
+          <form className="composer" onSubmit={send}>
+            {isBriefing && <div className="briefing-target muted">
+              <CalendarDays aria-hidden="true" />
+              <span id="briefing-target">{activeBriefing ? `Briefing · ${briefingLabel(activeBriefing)}`
+                : activeBriefingId ? "Asking about a saved briefing" : "Run a briefing to ask about its results."}</span>
+              {latest && activeBriefingId !== latest.requestId &&
+                <button type="button" disabled={submit.isPending} onClick={() => selectBriefing()}>Use latest briefing</button>}
+            </div>}
+            <div className="composer-meta">
+              <p role="status" data-tone={statusTone}>{status}</p>
+              {draft.text && <button type="button" className="clear-draft muted" disabled={submit.isPending}
+                onClick={() => {
+                  setDraft({ text: "" });
+                  setNotice("");
+                  composer.current?.focus();
+                }}>
+                <Trash2 /> Discard draft
+              </button>}
+            </div>
+            <div className="composer-entry">
+              <label htmlFor="message" className="sr-only">Message</label>
+              <textarea
+                id="message"
+                ref={composer}
+                rows={1}
+                maxLength={maxMessageLength}
+                aria-describedby={isBriefing ? "briefing-target" : undefined}
+                value={draft.text}
+                placeholder={isBriefing ? "Ask about this briefing…" : "Message 66…"}
+                onChange={(event) => {
+                  setDraft({ ...draft, text: event.target.value });
+                  setNotice("");
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing
+                    && event.nativeEvent.keyCode !== 229 && matchMedia("(pointer: fine)").matches) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
+              />
+              <button className="send" type="submit" aria-label="Send message"
+                aria-busy={submit.isPending || busy} disabled={blocked || !text}>
+                <ArrowUp className="send-arrow" aria-hidden="true" />
+                <Ellipsis className="send-progress" aria-hidden="true" />
+              </button>
+            </div>
           </form>
         </div>
       </footer>

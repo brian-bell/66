@@ -120,9 +120,25 @@ test("renders the shell, streams Markdown, and exports the durable conversation"
 
   const input = page.getByRole("textbox", { name: "Message", exact: true });
   const send = page.getByRole("button", { name: "Send message" });
+  const chatMenu = page.getByRole("button", { name: "Chat", exact: true });
+  await expect(chatMenu).toHaveAccessibleDescription("Conversation");
+  if (phone) await expect(chatMenu.getByText("Conversation", { exact: true })).toBeVisible();
+  await expect(send).toBeDisabled();
+  const inputHeight = () => input.evaluate((element) => element.getBoundingClientRect().height);
+  const oneLineHeight = await inputHeight();
+  await input.fill("First draft line\nSecond draft line\nThird draft line");
+  await expect.poll(inputHeight).toBeGreaterThan(oneLineHeight);
+  await expect(send).toBeEnabled();
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await expect(input).toBeFocused();
+  await expect(input).toBeEmpty();
+  await expect.poll(inputHeight).toBe(oneLineHeight);
+  await expect(send).toBeDisabled();
+
   await input.fill("Show streamed reply");
   await send.click();
   await expect(page.getByText("Streaming **Markdown**", { exact: true })).toBeVisible();
+  await expect(send).toHaveAttribute("aria-busy", "true");
   await expect(send).toBeDisabled();
   service.releaseReply();
   await expect(page.locator(".markdown strong")).toHaveText("Markdown");

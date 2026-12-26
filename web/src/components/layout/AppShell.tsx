@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useMatch, useRouterState } from "@tanstack/react-router";
 import {
-  Activity, CalendarClock, CalendarDays, ChevronDown, Download, Ellipsis, LogOut, Menu, MessageCircle, PanelLeftClose, PanelLeftOpen,
+  Activity, CalendarClock, CalendarDays, ChevronDown, ChevronRight, Download, Ellipsis, LogOut, Menu, MessageCircle, PanelLeftClose, PanelLeftOpen,
   Settings, SquarePen,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -99,6 +99,9 @@ export function AppShell() {
   const conversations = data?.conversations ?? [];
   const selected = useMatch({ from: "/chat/$threadId", shouldThrow: false, select: (match) => match.loaderData });
   const inChat = /^\/chat(?:\/|$)/.test(pathname);
+  const title = inChat ? "Chat" : "66";
+  const context = inChat ? selected?.title ?? (pathname === "/chat/new" ? "New chat" : undefined)
+    : pathname === "/settings/connections" ? "Connections" : undefined;
 
   useLayoutEffect(() => {
     const mobile = matchMedia("(max-width: 47.5rem)");
@@ -144,7 +147,7 @@ export function AppShell() {
       </aside>
 
       <div className="workspace">
-        <header className="topbar bg-background">
+        <header className="topbar">
           <button ref={expandToggle} type="button" className="icon-button desktop-expand" aria-label="Expand sidebar"
             aria-controls="sidebar" aria-expanded="false" title="Expand sidebar"
             onClick={() => {
@@ -157,16 +160,25 @@ export function AppShell() {
             aria-haspopup="dialog" aria-controls="navigation" onClick={() => showDialog("navigation")}>
             <img src={blackAndGold.logo} alt="" /><Menu />
           </button>
-          <h1><button type="button" className="title" aria-haspopup="dialog" aria-controls="conversations" onClick={() => showDialog("conversations")}>
-            {inChat ? "Chat" : "66"} <ChevronDown />
-          </button></h1>
-          {inChat && selected && <span className="thread-title" title={selected.title}>{selected.title}</span>}
+          <div className="topbar-heading">
+            <h1>
+              <button type="button" className="title" aria-label={title} aria-describedby={context ? "header-context" : undefined}
+                aria-haspopup="dialog" aria-controls="conversations" onClick={() => showDialog("conversations")}>
+                <span className="title-label">{title}<ChevronDown /></span>
+                {context && <span className="title-context" aria-hidden="true">{context}</span>}
+              </button>
+            </h1>
+            {context && <div className="topbar-context">
+              <ChevronRight aria-hidden="true" />
+              <span id="header-context" title={context}>{context}</span>
+            </div>}
+          </div>
           {inChat && <div className="top-actions">
             <Link to="/chat/new" className="new-chat-action" aria-label="New chat">
               <SquarePen /><span>New chat</span>
             </Link>
-            {selected && <button type="button" className="icon-button" aria-label="Conversation options"
-              aria-haspopup="dialog" onClick={() => showDialog("chat-options")}>
+            {selected && <button type="button" className="icon-button top-options" aria-label="Conversation options"
+              aria-haspopup="dialog" aria-controls="chat-options" onClick={() => showDialog("chat-options")}>
               <Ellipsis />
             </button>}
           </div>}
