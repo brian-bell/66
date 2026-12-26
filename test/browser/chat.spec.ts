@@ -399,12 +399,12 @@ test("connects Google and keeps the Calendar briefing through reload and restart
   const threadUrl = page.url();
   await expect(page.getByText("Checking Calendar…")).toBeVisible();
   await page.getByRole("link", { name: "Activity", exact: true }).click();
-  const running = page.getByRole("list", { name: "Briefing runs" }).getByRole("listitem");
+  const running = page.getByRole("region", { name: "Briefing runs" }).getByRole("listitem");
   await expect(running).toHaveText(/Running/);
   await page.reload();
   await expect(running).toHaveText(/Running/);
   await service.restart();
-  await expect(running).toHaveText(/Partial · Calendar incomplete/);
+  await expect(running.getByRole("status")).toContainText(/Partial\s*Calendar incomplete/);
   await running.getByRole("link", { name: /Open result for briefing from/ }).click();
   await expect(page).toHaveURL(`${threadUrl}?briefing=${body.requestId}`);
   await expect(page.getByText("Some calendars couldn’t be checked")).toBeVisible();
@@ -455,11 +455,11 @@ test("connects Google and keeps the Calendar briefing through reload and restart
   await expect(earlier.getByText("Saved summary for 3 calendar events.")).toBeVisible();
   expect((await page.request.get(service.url + "/api/activity")).status()).toBe(401);
   await page.getByRole("link", { name: "Activity", exact: true }).click();
-  const activity = page.getByRole("list", { name: "Briefing runs" }).getByRole("listitem");
+  const activity = page.getByRole("region", { name: "Briefing runs" }).getByRole("listitem");
   await expect(activity).toHaveCount(2);
   await expect(activity.nth(0)).toContainText("Manual");
-  await expect(activity.nth(0)).toContainText("Partial · Gmail unavailable");
-  await expect(activity.nth(1)).toContainText("Partial · Calendar incomplete");
+  await expect(activity.nth(0)).toContainText(/Partial\s*Gmail unavailable/);
+  await expect(activity.nth(1)).toContainText(/Partial\s*Calendar incomplete/);
   await activity.nth(1).getByRole("link", { name: /Open result for briefing from/ }).click();
   await expect(page).toHaveURL(`${threadUrl}?briefing=${body.requestId}`);
   await page.reload();
@@ -592,11 +592,11 @@ test("previews, saves, enables and pauses the morning briefing schedule", async 
 
   await page.getByRole("link", { name: "Activity", exact: true }).click();
   service.setBriefingTime("2026-03-10T14:00:00Z");
-  const activity = page.getByRole("list", { name: "Briefing runs" }).getByRole("listitem");
+  const activity = page.getByRole("region", { name: "Briefing runs" }).getByRole("listitem");
   await expect(activity).toHaveCount(3);
   await expect(activity.nth(0)).toContainText("Scheduled");
   await expect(activity.nth(0)).toContainText("Started");
-  await expect(activity.nth(1)).toContainText("Skipped · Outside catch-up window");
+  await expect(activity.nth(1)).toContainText(/Skipped\s*Outside catch-up window/);
   await expect(activity.nth(1).getByRole("link")).toHaveCount(0);
   await expect(activity.nth(2)).toContainText("Manual");
   await activity.nth(0).getByRole("link", { name: /Open result/ }).click();
