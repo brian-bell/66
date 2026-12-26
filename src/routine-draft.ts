@@ -1,72 +1,20 @@
 import { defineDocFamily, defineExtension, defineTool, ToolResultEntry, type EntryRecord } from "@earendil-works/pi-durable";
-import { Temporal } from "@js-temporal/polyfill";
-import {
-  briefingSourceIds, routineNameLimit, scheduleTimePattern, type RoutineDraft,
-} from "../shared/contracts/routine.ts";
-
-import { maxRoutineInstructions, maxRoutineSourceUrl, maxRoutineWebSources, routineSourceUrl } from "../shared/contracts/routine-web.ts";
+import type { RoutineDraft } from "../shared/contracts/routine.ts";
+import { normalizeRoutineConfiguration, routineConfigurationProperties } from "./routine-config.ts";
 import type { RoutineWeb } from "./routine-web.ts";
 
-export const routineScheduleSchema = {
-  type: "object", additionalProperties: false, required: ["weekdays", "localTime"],
-  properties: {
-    weekdays: { type: "array", minItems: 1, maxItems: 7, uniqueItems: true,
-      items: { type: "integer", minimum: 1, maximum: 7 } },
-    localTime: { type: "string", pattern: scheduleTimePattern },
-  },
-};
-
-const draftProperties = {
-  type: { const: "briefing", type: "string" },
-  name: { type: "string", minLength: 1, maxLength: routineNameLimit },
-  timeZone: { type: "string", maxLength: 100 },
-  schedule: routineScheduleSchema,
-  instructions: { type: "string", maxLength: maxRoutineInstructions },
-  webSources: { type: "array", maxItems: maxRoutineWebSources, items: {
-    type: "object", additionalProperties: false, required: ["url"], properties: { url: { type: "string", maxLength: maxRoutineSourceUrl } },
-  } },
-  sourceIds: { type: "array", uniqueItems: true, items: { type: "string", enum: briefingSourceIds } },
-};
 const draftRequired = ["type", "name", "schedule", "sourceIds"];
 
 export const routineDraftSchema = {
   type: "object", additionalProperties: false,
-  properties: draftProperties,
+  properties: { type: { const: "briefing", type: "string" }, ...routineConfigurationProperties },
   required: [...draftRequired, "timeZone"],
 };
 
-function validTimeZone(zone: string) {
-  if (!/^[A-Za-z][A-Za-z0-9_+/-]{0,99}$/.test(zone)) return false;
-  try {
-    Temporal.Instant.fromEpochMilliseconds(0).toZonedDateTimeISO(zone);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function normalizeRoutineDraft(input: unknown, defaultTimeZone?: string): RoutineDraft | undefined {
-  if (!input || typeof input !== "object") return;
-  const { type, name, timeZone, schedule, sourceIds, instructions, webSources = [] } = input as Partial<RoutineDraft>;
-  const zone = typeof timeZone === "string" ? timeZone.trim() : timeZone === undefined ? defaultTimeZone : undefined;
-  if (type !== "briefing" || typeof name !== "string" || !name.trim() || name.length > routineNameLimit ||
-    !zone || !validTimeZone(zone) || !schedule || typeof schedule.localTime !== "string" ||
-    !new RegExp(scheduleTimePattern).test(schedule.localTime) || !Array.isArray(schedule.weekdays) ||
-    !schedule.weekdays.length || schedule.weekdays.some((day) => !Number.isInteger(day) || day < 1 || day > 7) ||
-    new Set(schedule.weekdays).size !== schedule.weekdays.length || !Array.isArray(sourceIds) || sourceIds.some((source) => !briefingSourceIds.includes(source)) || new Set(sourceIds).size !== sourceIds.length ||
-    (instructions !== undefined && (typeof instructions !== "string" || instructions.length > maxRoutineInstructions)) ||
-    !Array.isArray(webSources) || webSources.length > maxRoutineWebSources || (!sourceIds.length && !webSources.length)) return;
-  const urls = webSources.map((source) => routineSourceUrl(source?.url));
-  if (urls.some((url) => !url) || new Set(urls).size !== urls.length) return;
-  return {
-    type,
-    name: name.trim(),
-    timeZone: zone,
-    schedule: { localTime: schedule.localTime, weekdays: [...schedule.weekdays].sort((a, b) => a - b) },
-    sourceIds: briefingSourceIds.filter((source) => sourceIds.includes(source)),
-    ...(instructions?.trim() && { instructions: instructions.trim() }),
-    ...(urls.length > 0 && { webSources: urls.map((url) => ({ url: url! })) }),
-  };
+  if ((input as Partial<RoutineDraft> | null)?.type !== "briefing") return;
+  const configuration = normalizeRoutineConfiguration(input, defaultTimeZone);
+  if (configuration) return { ...configuration, type: "briefing" };
 }
 
 const toolName = "draft_briefing_routine";

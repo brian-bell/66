@@ -3,11 +3,12 @@ import type { DatabaseSync } from "node:sqlite";
 import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import type { RoutineWebSource } from "../shared/contracts/routine-web.ts";
 import { briefingSourceIds, defaultBriefingSchedule, morningBriefingId, morningBriefingName,
-  type CreateRoutine, type MorningRoutine, type RoutineDraft, type RoutineSources, type Schedule, type SchedulePreview } from "../shared/contracts/routine.ts";
+  type CreateRoutine, type BriefingRoutine, type RoutineDraft, type RoutineSources, type Schedule, type SchedulePreview,
+  type VerifiedRoutineConfiguration } from "../shared/contracts/routine.ts";
 import { hostTransaction, openRoutineDispatches, sameRoutineWake, type RoutineWake } from "./routine-dispatch.ts";
 import { upcomingOccurrences } from "./routine-recurrence.ts";
 
-type SavedRoutine = Omit<MorningRoutine, "recentRuns">;
+type SavedRoutine = Omit<BriefingRoutine, "recentRuns">;
 const previewCount = 3;
 const earliestDateMs = -8.64e15;
 
@@ -40,7 +41,7 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
     return value ? JSON.parse(String(value)) as SavedRoutine : undefined;
   }
 
-  hostTransaction(database, () => {
+  function migrateMorningBriefing() {
     if (readRoutine(morningBriefingId)) return;
     const hasLegacy = database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'morning_routine'").get();
     const value = hasLegacy && database.prepare("SELECT value FROM morning_routine WHERE singleton = 1").get()?.value;
@@ -53,9 +54,11 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
       conversationId: conversation == null ? legacy?.conversationId ?? null : Number(conversation),
       id: morningBriefingId, name: morningBriefingName, sourceIds: [...briefingSourceIds],
     } satisfies SavedRoutine));
-  });
+  }
 
-  function buildPreview({ schedule, sourceIds, timeZone, webSources }: Pick<RoutineDraft, "schedule" | "sourceIds" | "timeZone" | "webSources">,
+  hostTransaction(database, migrateMorningBriefing);
+
+  function buildPreview({ schedule, sourceIds, timeZone, webSources }: Pick<VerifiedRoutineConfiguration, "schedule" | "sourceIds" | "timeZone" | "webSources">,
     identity: [string, number, string?]): SchedulePreview {
     const current = sources();
     const upcoming = upcomingOccurrences(schedule, timeZone, now(), previewCount);
@@ -89,7 +92,7 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
       };
     }
 
-    function get(): MorningRoutine {
+    function get(): BriefingRoutine {
       const routine = saved();
       return { ...routine, recentRuns: recentRuns(id, routine.conversationId) };
     }
@@ -204,33 +207,31 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
     return preview;
   }
 
+  function createRoutine(id: string, configuration: VerifiedRoutineConfiguration, nextOccurrence: () => string | null) {
+    hostTransaction(database, () => {
+      if (readRoutine(id)) return;
+      const nextAt = nextOccurrence();
+      write.run(id, JSON.stringify({
+        ...configuration, id, status: nextAt ? "enabled" : "paused", revision: 1, conversationId: null, nextAt,
+      } satisfies SavedRoutine));
+    });
+    return forId(id)!.get();
+  }
+
   return {
     forId,
     previewDraft,
     createFromDraft(id: string, draft: RoutineDraft, revision: number, version: string, enable: boolean) {
-      hostTransaction(database, () => {
-        if (readRoutine(id)) return;
+      const { type, ...configuration } = draft;
+      return createRoutine(id, configuration, () => {
         const preview = confirmDraft(draft, id, revision, version, enable);
-        const { name, schedule, timeZone, sourceIds, webSources, instructions } = draft;
-        write.run(id, JSON.stringify({
-          id, name, schedule, timeZone, sourceIds, webSources, instructions,
-          status: enable ? "enabled" : "paused", revision: 1, conversationId: null,
-          nextAt: enable ? preview.upcoming[0]! : null,
-        } satisfies SavedRoutine));
+        return enable ? preview.upcoming[0]! : null;
       });
-      return forId(id)!.get();
     },
     enabledIds: () => enabled.all().map(({ id }) => String(id)),
     list: () => ids.all().map(({ id }) => forId(String(id))!.get()),
-    create({ requestId: id, name, schedule, sourceIds, timeZone }: CreateRoutine) {
-      hostTransaction(database, () => {
-        const previous = readRoutine(id);
-        if (previous) return;
-        write.run(id, JSON.stringify({
-          id, name, schedule, sourceIds, timeZone, status: "paused", revision: 1, conversationId: null, nextAt: null,
-        } satisfies SavedRoutine));
-      });
-      return forId(id)!.get();
+    create({ requestId: id, ...configuration }: CreateRoutine) {
+      return createRoutine(id, configuration, () => null);
     },
   };
 }

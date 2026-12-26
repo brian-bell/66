@@ -1,17 +1,13 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { requestIdPattern } from "../shared/contracts/chat.ts";
-import { briefingSourceIds, routineNameLimit, type CreateRoutine, type Schedule } from "../shared/contracts/routine.ts";
-import { validCalendarPreferences, type Briefings } from "./briefings.ts";
+import type { CreateRoutine, Schedule } from "../shared/contracts/routine.ts";
+import type { Briefings } from "./briefings.ts";
 import { RoutineConflict } from "./morning-routine.ts";
-import { routineScheduleSchema as scheduleSchema } from "./routine-draft.ts";
+import { normalizeRoutineConfiguration, orderedRoutineSchedule, routineConfigurationProperties, routineScheduleSchema as scheduleSchema } from "./routine-config.ts";
 
 const collection = "/api/routines";
 const path = `${collection}/:routineId`;
 type Params = { routineId: string };
-
-function ordered(schedule: Schedule): Schedule {
-  return { localTime: schedule.localTime, weekdays: [...schedule.weekdays].sort((a, b) => a - b) };
-}
 
 function conflict(error: unknown, reply: FastifyReply) {
   if (!(error instanceof RoutineConflict)) throw error;
@@ -27,24 +23,23 @@ export function registerRoutineRoutes(app: FastifyInstance, briefings: Briefings
       type: "object", additionalProperties: false, required: ["requestId", "name", "schedule", "timeZone", "sourceIds"],
       properties: {
         requestId: { type: "string", pattern: requestIdPattern },
-        name: { type: "string", minLength: 1, maxLength: routineNameLimit },
+        name: routineConfigurationProperties.name,
         schedule: scheduleSchema,
-        timeZone: { type: "string", maxLength: 100 },
-        sourceIds: { type: "array", minItems: 1, uniqueItems: true, items: { enum: briefingSourceIds } },
+        timeZone: routineConfigurationProperties.timeZone,
+        sourceIds: { ...routineConfigurationProperties.sourceIds, minItems: 1 },
       },
     } },
   }, ({ body }, reply) => {
-    const name = body.name.trim();
-    const timeZone = body.timeZone.trim();
-    if (!name || !validCalendarPreferences({ calendarIds: ["primary"], timeZone })) {
+    const configuration = normalizeRoutineConfiguration(body);
+    if (!configuration) {
       return reply.code(400).send({ error: "Enter a routine name and a valid IANA time zone." });
     }
-    return reply.code(201).send(routines.create({ ...body, name, timeZone, schedule: ordered(body.schedule) }));
+    return reply.code(201).send(routines.create({ ...configuration, requestId: body.requestId }));
   });
   app.get<{ Params: Params }>(path, ({ params }, reply) => routines.forId(params.routineId)?.get() ?? reply.callNotFound());
   app.post<{ Params: Params; Body: Schedule }>(`${path}/preview`, {
     bodyLimit: 1024, schema: { body: scheduleSchema },
-  }, async ({ params, body }, reply) => await briefings.previewSchedule(params.routineId, ordered(body)) ?? reply.callNotFound());
+  }, async ({ params, body }, reply) => await briefings.previewSchedule(params.routineId, orderedRoutineSchedule(body)) ?? reply.callNotFound());
 
   app.post<{ Params: Params; Body: { schedule: Schedule; version: string; enable: boolean } }>(path, {
     bodyLimit: 1024,
@@ -58,7 +53,7 @@ export function registerRoutineRoutes(app: FastifyInstance, briefings: Briefings
     const routine = routines.forId(params.routineId);
     if (!routine) return reply.callNotFound();
     try {
-      const saved = routine.save(ordered(body.schedule), body.version, body.enable);
+      const saved = routine.save(orderedRoutineSchedule(body.schedule), body.version, body.enable);
       return briefings.finishRoutineSave(saved);
     } catch (error) {
       return conflict(error, reply);

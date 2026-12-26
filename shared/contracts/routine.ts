@@ -11,16 +11,19 @@ export const scheduleTimePattern = "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$";
 
 export type Schedule = { weekdays: number[]; localTime: string };
 export const defaultBriefingSchedule: Schedule = { weekdays: [1, 2, 3, 4, 5], localTime: "08:00" };
-export type CreateRoutine = { requestId: string; name: string; timeZone: string; schedule: Schedule; sourceIds: BriefingSourceId[] };
-export type RoutineSources = { calendar: CalendarSettings; gmail: GmailSettings; github: GitHubSettings };
-export type MorningRoutine = {
-  id: string;
+export type RoutineConfiguration = {
   name: string;
   instructions?: string;
-  webSources?: RoutineWebSource[];
+  webSources?: Pick<RoutineWebSource, "url">[];
   sourceIds: BriefingSourceId[];
   schedule: Schedule;
   timeZone: string;
+};
+export type CreateRoutine = Pick<RoutineConfiguration, "name" | "timeZone" | "schedule" | "sourceIds"> & { requestId: string };
+export type VerifiedRoutineConfiguration = Omit<RoutineConfiguration, "webSources"> & { webSources?: RoutineWebSource[] };
+export type RoutineSources = { calendar: CalendarSettings; gmail: GmailSettings; github: GitHubSettings };
+export type BriefingRoutine = VerifiedRoutineConfiguration & {
+  id: string;
   status: "off" | "enabled" | "paused";
   revision: number;
   conversationId: number | null;
@@ -35,10 +38,10 @@ export type SchedulePreview = {
   version: string;
 };
 
-export type RoutineDraft = Omit<CreateRoutine, "requestId"> & { type: "briefing"; instructions?: string; webSources?: RoutineWebSource[] };
+export type RoutineDraft = VerifiedRoutineConfiguration & { type: "briefing" };
 export type RoutineDraftPreview = {
   draft: RoutineDraft;
   preview: SchedulePreview;
   revision: number;
-  savedRoutine?: Pick<MorningRoutine, "id" | "status">;
+  savedRoutine?: Pick<BriefingRoutine, "id" | "status">;
 };

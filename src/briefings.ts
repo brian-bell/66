@@ -9,7 +9,7 @@ import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
 import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
 import { hostTransaction, openRoutineDispatches, sameRoutineWake, type BriefingDispatch, type RoutineWake } from "./routine-dispatch.ts";
 import { openRoutines } from "./morning-routine.ts";
-import { morningBriefingId, type BriefingSourceId, type MorningRoutine, type Schedule } from "../shared/contracts/routine.ts";
+import { morningBriefingId, type BriefingSourceId, type BriefingRoutine, type Schedule } from "../shared/contracts/routine.ts";
 import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
 import { openGitHub, type GitHubCredentials } from "./github-briefing.ts";
 import { readRoutineWebSource, verifyRoutineWebSource, type RoutineWeb } from "./routine-web.ts";
@@ -46,7 +46,7 @@ type OpenOptions = {
   onError?: () => void;
   onScheduleError?: () => void;
   armRoutineWake?: (wake: RoutineWake | null) => Promise<void>;
-  resolveRoutineThread?: (routine: Pick<MorningRoutine, "id" | "name">) => Promise<number>;
+  resolveRoutineThread?: (routine: Pick<BriefingRoutine, "id" | "name">) => Promise<number>;
   catchUpMs?: number;
   draftReply?: DraftReply;
   readWebSource?: typeof readRoutineWebSource;
@@ -265,7 +265,7 @@ export function openBriefings(options: OpenOptions) {
     active.set(run.requestId, pending);
   }
 
-  function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch, custom?: Pick<MorningRoutine, "name" | "sourceIds" | "timeZone" | "instructions" | "webSources">): BriefingRun {
+  function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch, custom?: Pick<BriefingRoutine, "name" | "sourceIds" | "timeZone" | "instructions" | "webSources">): BriefingRun {
     const previous = readRun.get(requestId);
     if (previous) return JSON.parse(String(previous.value)) as BriefingRun;
     const calendar = settings();
@@ -357,7 +357,7 @@ export function openBriefings(options: OpenOptions) {
     google,
     routine,
     routines,
-    async finishRoutineSave(saved: MorningRoutine) {
+    async finishRoutineSave(saved: BriefingRoutine) {
       checkSchedule();
       const assignment = threadAssignments.get(saved.id);
       if (!assignment) return saved;

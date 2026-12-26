@@ -3,7 +3,7 @@ import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { useRef, useState } from "react";
 import { briefingSourceIds, defaultBriefingSchedule, morningBriefingId, routineNameLimit, scheduleTimePattern,
-  type BriefingSourceId, type MorningRoutine, type Schedule, type SchedulePreview } from "../../../../shared/contracts/routine.ts";
+  type BriefingSourceId, type BriefingRoutine, type Schedule, type SchedulePreview } from "../../../../shared/contracts/routine.ts";
 import { createRoutine, morningRoutine, pauseSchedule, routineQuery, routinesQuery, saveSchedule, schedulePreview } from "../../api/routine.ts";
 import { BriefingRunList, briefingStatusLabels } from "../activity/Activity.tsx";
 import { RunBriefing } from "../briefing/RunBriefing.tsx";
@@ -18,7 +18,7 @@ const googleStatuses = {
   unconfigured: "OAuth setup required",
 };
 
-function NextRun({ routine }: { routine: MorningRoutine }) {
+function NextRun({ routine }: { routine: BriefingRoutine }) {
   return <span>{routine.nextAt
     ? <>Next occurrence <time dateTime={routine.nextAt}>{occurrenceLabel(routine.nextAt, routine.timeZone)}</time></>
     : "No scheduled run"} · {routine.timeZone}</span>;
@@ -132,7 +132,7 @@ function CreateRoutineForm({ timeZone, onCancel }: { timeZone?: string; onCancel
   );
 }
 
-function Preview({ preview, routine }: { preview: SchedulePreview; routine: MorningRoutine }) {
+function Preview({ preview, routine }: { preview: SchedulePreview; routine: BriefingRoutine }) {
   const { calendar, gmail, github } = preview.sources;
   const githubStatus = github.credentials === "invalid" ? "Check app credentials"
     : github.credentials === "missing" ? "GitHub App setup required"
@@ -178,7 +178,7 @@ function Preview({ preview, routine }: { preview: SchedulePreview; routine: Morn
   );
 }
 
-function ScheduleForm({ routine }: { routine: MorningRoutine }) {
+function ScheduleForm({ routine }: { routine: BriefingRoutine }) {
   const client = useQueryClient();
   const [draft, setDraft] = useState<Schedule>();
   const [notice, setNotice] = useState("");
