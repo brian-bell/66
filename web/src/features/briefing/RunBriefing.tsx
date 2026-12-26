@@ -3,19 +3,19 @@ import { useNavigate } from "@tanstack/react-router";
 import { CalendarDays } from "lucide-react";
 import { useRef } from "react";
 import { briefingRuns, startBriefing } from "../../api/briefing.ts";
-import { morningRoutine } from "../../api/routine.ts";
+import { morningBriefingId } from "../../../../shared/contracts/routine.ts";
+import { routineQuery, routinesQuery } from "../../api/routine.ts";
 import { conversationsQuery } from "../../api/chat.ts";
 
-const pendingKey = "66:briefing:pending";
-
-export function RunBriefing({ onStart, className = "briefing-button", label = "Run briefing" }: {
-  onStart?: () => void; className?: string; label?: string;
+export function RunBriefing({ onStart, className = "briefing-button", label = "Run briefing", routineId = morningBriefingId }: {
+  onStart?: () => void; className?: string; label?: string; routineId?: string;
 }) {
+  const pendingKey = routineId === morningBriefingId ? "66:briefing:pending" : `66:briefing:pending:${routineId}`;
   const requestId = useRef<string>(undefined);
   const navigate = useNavigate();
   const client = useQueryClient();
   const start = useMutation({
-    mutationFn: startBriefing,
+    mutationFn: (id: string) => startBriefing(id, routineId),
     networkMode: "always",
     onSuccess: (run) => {
       const query = briefingRuns(run.conversationId);
@@ -25,7 +25,8 @@ export function RunBriefing({ onStart, className = "briefing-button", label = "R
       });
       void client.invalidateQueries({ queryKey: query.queryKey });
       void client.invalidateQueries({ queryKey: conversationsQuery.queryKey });
-      void client.invalidateQueries({ queryKey: morningRoutine.queryKey });
+      void client.invalidateQueries({ queryKey: routineQuery(routineId).queryKey });
+      void client.invalidateQueries({ queryKey: routinesQuery.queryKey });
     },
   });
 

@@ -4,7 +4,7 @@ import { Activity as ActivityIcon, AlertCircle, ArrowRight, CalendarDays, Check,
   Clock3, Minus, TriangleAlert } from "lucide-react";
 import { useMemo } from "react";
 import type { BriefingActivity } from "../../../../shared/contracts/activity.ts";
-import { morningBriefingId } from "../../../../shared/contracts/routine.ts";
+import { morningBriefingId, morningBriefingName } from "../../../../shared/contracts/routine.ts";
 import { briefingActivity } from "../../api/briefing.ts";
 import "./activity.css";
 
@@ -95,7 +95,7 @@ export function Activity() {
       <section className="chat-content activity-page" aria-labelledby="activity-heading">
         <header className="activity-header">
           <h2 id="activity-heading">Activity</h2>
-          <p>Morning briefing history</p>
+          <p>Briefing history</p>
         </header>
         {isError && (
           <div className="activity-surface activity-error" role="alert">
@@ -146,7 +146,7 @@ function BriefingRunRow({ run, dateInHeading }: { run: BriefingActivity; dateInH
     <li className="activity-row">
       <span className="activity-run-icon"><CalendarDays aria-hidden="true" /></span>
       <div className="activity-identity">
-        <p className="activity-name">Morning briefing</p>
+        <p className="activity-name">{run.routineName ?? morningBriefingName}</p>
         <p className="activity-time">
           <time dateTime={timestamp.toISOString()}>{primaryTime.format(timestamp)}</time>
           <span aria-hidden="true">·</span>{run.scheduledAt ? "Scheduled" : "Manual"}
@@ -163,7 +163,7 @@ function BriefingRunRow({ run, dateInHeading }: { run: BriefingActivity; dateInH
       </div>
       {started && (
         <Link className="activity-result-link" to="/chat/$threadId" params={{ threadId: String(run.conversationId) }}
-          search={{ briefing: run.requestId }} aria-label={`${linkLabel} for briefing from ${formats.dateTime.format(timestamp)}`}>
+          search={{ briefing: run.requestId }} aria-label={`${linkLabel} for briefing from ${formats.dateTime.format(timestamp)}${run.routineName ? `, ${run.routineName}` : ""}`}>
           <span>{linkLabel}</span><ArrowRight aria-hidden="true" />
         </Link>
       )}

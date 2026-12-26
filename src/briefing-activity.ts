@@ -3,7 +3,7 @@ import type { BriefingRun } from "../shared/contracts/briefing.ts";
 
 export function briefingActivity(run: BriefingRun, scheduledAt?: string): BriefingActivity {
   const { requestId, conversationId, requestedAt, timeZone } = run;
-  const entry = { requestId, conversationId, requestedAt, timeZone, scheduledAt };
+  const entry = { requestId, conversationId, requestedAt, timeZone, scheduledAt, routineName: run.routineName };
   if (run.status !== "completed") {
     return { ...entry, status: run.status, reason: run.status === "interrupted" ? "Collection stopped" : undefined };
   }
@@ -13,7 +13,7 @@ export function briefingActivity(run: BriefingRun, scheduledAt?: string): Briefi
     { name: "Calendar", result: run.calendar },
     { name: "Gmail", result: run.gmail },
     { name: "GitHub", result: run.github },
-  ].filter(({ result }) => result && result.reason !== "unconfigured" && result.reason !== "setup");
+  ].filter(({ result }) => result && result.reason !== "unconfigured" && result.reason !== "setup" && result.reason !== "excluded");
   const gaps = sources.flatMap(({ name, result }) =>
     result?.status === "unavailable" ? [`${name} unavailable`]
       : result?.status === "partial" ? [`${name} incomplete`] : []);

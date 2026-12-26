@@ -3,7 +3,6 @@ import {
   createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, Navigate, notFound, redirect,
 } from "@tanstack/react-router";
 import { parseConversationId, requestIdPattern } from "../../../shared/contracts/chat.ts";
-import { morningBriefingId } from "../../../shared/contracts/routine.ts";
 import { ChatRequestError, conversationsQuery, getConversation, lastOpenedThread } from "../api/chat.ts";
 import { AppShell } from "../components/layout/AppShell.tsx";
 
@@ -100,8 +99,7 @@ const routines = createRoute({
 const routine = createRoute({
   getParentRoute: () => root,
   path: "/routines/$routineId",
-  beforeLoad: ({ params }) => { if (params.routineId !== morningBriefingId) throw notFound(); },
-  component: lazyRouteComponent(() => import("../features/routines/Routines.tsx"), "MorningBriefingRoutine"),
+  component: lazyRouteComponent(() => import("../features/routines/Routines.tsx"), "RoutineDetail"),
 });
 
 const routeTree = root.addChildren([index, chat, newChat, thread, settings, connections, activity, routines, routine]);

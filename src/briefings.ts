@@ -8,7 +8,8 @@ import { briefingActivity } from "./briefing-activity.ts";
 import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
 import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
 import { hostTransaction, openRoutineDispatches, type BriefingDispatch, type RoutineWake } from "./routine-dispatch.ts";
-import { openMorningRoutine } from "./morning-routine.ts";
+import { openRoutines } from "./morning-routine.ts";
+import { morningBriefingId, type BriefingSourceId, type MorningRoutine } from "../shared/contracts/routine.ts";
 import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
 import { openGitHub, type GitHubCredentials } from "./github-briefing.ts";
 import { GoogleConnectionRequired, openGoogle } from "./google.ts";
@@ -49,7 +50,7 @@ type OpenOptions = {
   summarize?: SummarizeBriefing;
 };
 
-type RunPreferences = CalendarPreferences & { gmailQuery?: string; github?: GitHubPreferences };
+type RunPreferences = CalendarPreferences & { gmailQuery?: string; github?: GitHubPreferences; sourceIds?: BriefingSourceId[] };
 const emptyGitHub = { login: "", teams: [] } satisfies GitHubPreferences;
 
 export function openBriefings(options: OpenOptions) {
@@ -120,11 +121,13 @@ export function openBriefings(options: OpenOptions) {
     SELECT r.value, d.scheduled_at, r.request_id, r.conversation_id, d.time_zone, d.status, d.reason,
            COALESCE(d.scheduled_at, r.requested_at) AS sort_at, r.rowid AS sort_id
     FROM briefing_runs r LEFT JOIN routine_dispatches d ON d.request_id = r.request_id
+    WHERE $routine IS NULL OR r.conversation_id = $conversation OR d.routine_id = $routine
     UNION ALL
     SELECT NULL, d.scheduled_at, d.request_id, d.conversation_id, d.time_zone, d.status, d.reason, d.scheduled_at, d.rowid
     FROM routine_dispatches d
     WHERE NOT EXISTS (SELECT 1 FROM briefing_runs r WHERE r.request_id = d.request_id)
-    ORDER BY sort_at DESC, sort_id DESC LIMIT ?
+      AND ($routine IS NULL OR d.routine_id = $routine)
+    ORDER BY sort_at DESC, sort_id DESC LIMIT $limit
   `);
   const unfinished = database.prepare(`
     SELECT value, preferences FROM briefing_runs
@@ -165,8 +168,8 @@ export function openBriefings(options: OpenOptions) {
     return { ...githubPreferences(), credentials: github.status };
   }
 
-  function activity(limit = -1): BriefingActivity[] {
-    return history.all(limit).map(({ value, scheduled_at, request_id, conversation_id, time_zone, status, reason }) =>
+  function activity(limit = -1, routineId: string | null = null, conversationId: number | null = null): BriefingActivity[] {
+    return history.all({ $limit: limit, $routine: routineId, $conversation: conversationId }).map(({ value, scheduled_at, request_id, conversation_id, time_zone, status, reason }) =>
       value ? briefingActivity(JSON.parse(String(value)) as BriefingRun, scheduled_at ? String(scheduled_at) : undefined)
         : {
           requestId: String(request_id), conversationId: Number(conversation_id), scheduledAt: String(scheduled_at),
@@ -175,9 +178,10 @@ export function openBriefings(options: OpenOptions) {
         });
   }
 
-  const routine = openMorningRoutine(database, () => ({
+  const routines = openRoutines(database, () => ({
     calendar: calendarSettings(), gmail: gmailSettings(), github: githubSettings(),
-  }), now, () => activity(5), dispatches);
+  }), now, (id, conversationId) => activity(5, id, conversationId), dispatches);
+  const routine = routines.forId(morningBriefingId)!;
 
   async function saveSummary(run: CompletedBriefing) {
     if (!options.summarize || run.summary?.status !== "pending" || stop.signal.aborted) return;
@@ -204,7 +208,9 @@ export function openBriefings(options: OpenOptions) {
       let current: BriefingRun = { ...run, status: "running" };
       const query = preferences.gmailQuery ?? defaultGmailQuery;
       const grant = google.gmail.grantId();
-      const calendar = current.calendar ?? collectAgenda(google.calendar, preferences, run.date, run.requestedAt, signal)
+      const includes = (source: BriefingSourceId) => preferences.sourceIds?.includes(source) ?? true;
+      const excluded = { status: "unavailable", reason: "excluded", events: [], conflictIds: [], coverage: [] } satisfies CalendarResult;
+      const calendar = current.calendar ?? (includes("calendar") ? collectAgenda(google.calendar, preferences, run.date, run.requestedAt, signal)
         .catch((): CalendarResult => ({
           status: "unavailable", reason: "unavailable", events: [], conflictIds: [],
           coverage: preferences.calendarIds.map((calendarId) => ({ calendarId, status: "unavailable" })),
@@ -213,21 +219,21 @@ export function openBriefings(options: OpenOptions) {
           current = { ...current, calendar: result };
           if (!stop.signal.aborted) updateRun.run(JSON.stringify(current), run.requestId);
           return result;
-        });
-      const gmail = current.gmail ?? collectGmail(google.gmail, query, signal).then((result): GmailResult => {
+        }) : excluded);
+      const gmail = current.gmail ?? (includes("gmail") ? collectGmail(google.gmail, query, signal).then((result): GmailResult => {
         const sameConnection = grant === google.gmail.grantId();
         const saved = sameConnection || result.status === "unavailable" ? result
           : { status: "unavailable", query, reason: "connect", candidates: [] } satisfies GmailResult;
         current = { ...current, gmail: saved };
         if (!stop.signal.aborted) updateGmail.run(JSON.stringify(current), sameConnection ? grant ?? null : null, run.requestId);
         return saved;
-      });
+      }) : undefined);
       const githubSignal = AbortSignal.any([stop.signal, AbortSignal.timeout(githubTimeoutMs)]);
-      const githubReviews = current.github ?? github.collect(preferences.github ?? emptyGitHub, githubSignal).then((result) => {
+      const githubReviews = current.github ?? (includes("github") ? github.collect(preferences.github ?? emptyGitHub, githubSignal).then((result) => {
         current = { ...current, github: result };
         if (!stop.signal.aborted) updateRun.run(JSON.stringify(current), run.requestId);
         return result;
-      });
+      }) : undefined);
       const [agenda, mail, reviews] = await Promise.all([calendar, gmail, githubReviews]);
       if (!stop.signal.aborted) {
         const completed: CompletedBriefing = {
@@ -241,15 +247,16 @@ export function openBriefings(options: OpenOptions) {
     active.set(run.requestId, pending);
   }
 
-  function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch): BriefingRun {
+  function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch, custom?: MorningRoutine): BriefingRun {
     const previous = readRun.get(requestId);
     if (previous) return JSON.parse(String(previous.value)) as BriefingRun;
     const calendar = settings();
-    const timeZone = dispatch?.timeZone ?? calendar.timeZone;
-    const preferences = { ...calendar, timeZone, gmailQuery: gmailQuery(), github: githubPreferences() };
+    const timeZone = dispatch?.timeZone ?? custom?.timeZone ?? calendar.timeZone;
+    const preferences = { ...calendar, timeZone, gmailQuery: gmailQuery(), github: githubPreferences(), sourceIds: custom?.sourceIds };
     const requestedAt = now().toISOString();
     const run = {
       requestId, conversationId, requestedAt, timeZone,
+      ...(custom && { routineName: custom.name, sourceIds: custom.sourceIds }),
       date: briefingDate(dispatch?.scheduledAt ?? requestedAt, timeZone), status: "running",
     } satisfies BriefingRun;
     insertRun.run(requestId, conversationId, requestedAt, JSON.stringify(preferences), JSON.stringify(run));
@@ -284,6 +291,7 @@ export function openBriefings(options: OpenOptions) {
   return {
     google,
     routine,
+    routines,
     settings: calendarSettings,
     saveSettings(preferences: CalendarPreferences) {
       hostTransaction(database, () => {

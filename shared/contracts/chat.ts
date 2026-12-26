@@ -3,7 +3,7 @@ import type { BriefingReference } from "./briefing.ts";
 export const maxMessageLength = 8_000;
 export const requestIdPattern = "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$";
 
-export type ConversationSummary = { id: number; title: string; isRoot: boolean; kind?: "briefing" };
+export type ConversationSummary = { id: number; title: string; isRoot: boolean; kind?: "briefing"; routineId?: string };
 export type ConversationList = { rootId: number; conversations: ConversationSummary[] };
 export type CreateConversation = { requestId: string };
 

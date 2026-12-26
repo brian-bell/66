@@ -821,3 +821,6 @@ a.routine-card:hover { background: var(--surface-raised); }
 .routine-preview section { min-width: 0; border-top: 1px solid var(--border); padding-top: .75rem; }
 .routine-preview :is(ol, dl) { margin-block: .375rem .5rem; }
 .routine-preview dd { margin-bottom: .375rem; overflow-wrap: anywhere; color: var(--text-muted); }
+
+.routine-create-fields { display: grid; width: min(100%, 32rem); gap: .5rem; }
+.routine-create .routine-days input { width: auto; padding: 0; }

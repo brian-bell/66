@@ -70,17 +70,19 @@ function BriefingResult({ run }: { run: BriefingRun }) {
           <Sparkles aria-hidden="true" />
           <p aria-label="AI briefing summary">{run.summary.text}</p>
         </div>}
-      {run.calendar ? <CalendarAgenda result={run.calendar} timeZone={run.timeZone} />
-        : run.status === "running" && <p role="status">Checking Calendar…</p>}
+      {run.calendar?.reason === "excluded" ? null : run.calendar ? <CalendarAgenda result={run.calendar} timeZone={run.timeZone} />
+        : run.status === "running" && (run.sourceIds?.includes("calendar") ?? true) && <p role="status">Checking Calendar…</p>}
       {run.gmail ? <GmailInbox key={run.requestId} requestId={run.requestId} result={run.gmail} timeZone={run.timeZone} />
-        : run.status === "running" && <p role="status">Checking Gmail…</p>}
+        : run.status === "running" && (run.sourceIds?.includes("gmail") ?? true) && <p role="status">Checking Gmail…</p>}
       {run.github ? <GitHubReviews result={run.github} />
-        : run.status === "running" && <p role="status">Checking GitHub…</p>}
+        : run.status === "running" && (run.sourceIds?.includes("github") ?? true) && <p role="status">Checking GitHub…</p>}
     </>
   );
 }
 
-export function Briefing({ runs, isError, retry, onSelect, linkedRun, linkedError, linkedLoading, retryLinked }: {
+export function Briefing({ title, routineId, runs, isError, retry, onSelect, linkedRun, linkedError, linkedLoading, retryLinked }: {
+  title: string;
+  routineId?: string;
   runs?: BriefingRun[];
   isError: boolean;
   retry: () => void;
@@ -94,10 +96,10 @@ export function Briefing({ runs, isError, retry, onSelect, linkedRun, linkedErro
   const otherRuns = runs?.filter(({ requestId }) => requestId !== featured?.requestId) ?? [];
 
   return (
-    <section className="briefing" aria-label="Morning briefing">
+    <section className="briefing" aria-label={title}>
       <div className="briefing-heading">
-        <h2>Morning briefing</h2>
-        <RunBriefing />
+        <h2>{title}</h2>
+        <RunBriefing routineId={routineId} />
       </div>
       {isError && <p role="alert">Couldn’t load briefings. <button type="button" onClick={retry}>Try again</button></p>}
       {linkedLoading && <p role="status">Loading saved briefing…</p>}

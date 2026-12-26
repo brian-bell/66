@@ -1,3 +1,5 @@
+import type { BriefingSourceId } from "./routine.ts";
+
 export const maxCalendars = 8;
 export const maxCalendarIdLength = 512;
 export const maxGmailQueryLength = 500;
@@ -27,7 +29,7 @@ export type CalendarCoverage = {
 
 export type CalendarResult = {
   status: "available" | "partial" | "unavailable";
-  reason?: "unconfigured" | "connect" | "unavailable";
+  reason?: "unconfigured" | "connect" | "unavailable" | "excluded";
   coverage: CalendarCoverage[];
   events: CalendarEvent[];
   nextEventId?: string;
@@ -68,6 +70,8 @@ export type BriefingSummary = { status: "pending" | "failed" } | { status: "read
 
 export type BriefingRun = {
   requestId: string;
+  routineName?: string;
+  sourceIds?: BriefingSourceId[];
   conversationId: number;
   requestedAt: string;
   date: string;

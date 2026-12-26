@@ -2,11 +2,20 @@ import type { BriefingActivity } from "./activity.ts";
 import type { CalendarSettings, GitHubSettings, GmailSettings } from "./briefing.ts";
 
 export const morningBriefingId = "morning-briefing";
+export const morningBriefingName = "Morning briefing";
+export const routineNameLimit = 80;
+export const briefingSourceIds = ["calendar", "gmail", "github"] as const;
+export type BriefingSourceId = typeof briefingSourceIds[number];
 export const scheduleTimePattern = "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$";
 
 export type Schedule = { weekdays: number[]; localTime: string };
+export const defaultBriefingSchedule: Schedule = { weekdays: [1, 2, 3, 4, 5], localTime: "08:00" };
+export type CreateRoutine = { requestId: string; name: string; timeZone: string; schedule: Schedule; sourceIds: BriefingSourceId[] };
 export type RoutineSources = { calendar: CalendarSettings; gmail: GmailSettings; github: GitHubSettings };
 export type MorningRoutine = {
+  id: string;
+  name: string;
+  sourceIds: BriefingSourceId[];
   schedule: Schedule;
   timeZone: string;
   status: "off" | "enabled" | "paused";

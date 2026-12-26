@@ -17,6 +17,7 @@ import {
 import { validCalendarPreferences, type Briefings } from "./briefings.ts";
 import { validGitHubPreferences } from "./github-briefing.ts";
 import { GoogleConnectionRequired } from "./google.ts";
+import { morningBriefingId } from "../shared/contracts/routine.ts";
 import { registerRoutineRoutes } from "./routine-routes.ts";
 import { registerWeb } from "./web.ts";
 
@@ -183,16 +184,25 @@ function registerBriefings(app: FastifyInstance, briefings: Briefings, session: 
       return { url: connection.connect(request.headers.origin!) };
     });
   }
-  app.post<{ Body: CreateConversation }>("/api/briefings", {
+  app.post<{ Body: CreateConversation & { routineId?: string } }>("/api/briefings", {
     bodyLimit: 1024,
     schema: { body: {
       type: "object", required: ["requestId"], additionalProperties: false,
-      properties: { requestId: { type: "string", pattern: requestIdPattern } },
+      properties: { requestId: { type: "string", pattern: requestIdPattern }, routineId: { type: "string", maxLength: 36 } },
     } },
   }, async (request, reply) => {
     if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
-    const conversationId = await session.briefingThread();
-    return reply.code(202).send(briefings.start(request.body.requestId, conversationId));
+    const { requestId, routineId = morningBriefingId } = request.body;
+    const handle = briefings.routines.forId(routineId);
+    if (!handle) return reply.callNotFound();
+    const routine = handle.get();
+    const custom = routineId !== morningBriefingId ? routine : undefined;
+    const conversationId = routine.conversationId ??
+      (custom ? await session.routineThread(custom) : await session.briefingThread());
+    handle.attachConversation(conversationId);
+    const run = briefings.start(requestId, conversationId, undefined, custom);
+    if (run.conversationId !== conversationId) return reply.code(409).send({ error: "Request ID belongs to another routine." });
+    return reply.code(202).send(run);
   });
   app.get<{ Params: ThreadParams }>("/api/conversations/:threadId/briefings", async (request, reply) => {
     const thread = await findThread(request);

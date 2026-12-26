@@ -147,7 +147,7 @@ test("the Pi wake starts a real host run without a browser or a periodic scan", 
     const dueAt = new Date(Date.now() + 400).toISOString();
     {
       using database = new DatabaseSync(path);
-      database.prepare("UPDATE morning_routine SET value = json_set(value, '$.nextAt', ?)").run(dueAt);
+      database.prepare("UPDATE routines SET value = json_set(value, '$.nextAt', ?) WHERE id = 'morning-briefing'").run(dueAt);
     }
     session.resume();
     service.resume();

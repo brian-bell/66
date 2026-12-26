@@ -7,7 +7,7 @@ type StartedBriefingActivity = BriefingReference & {
   reason?: string;
 };
 
-export type BriefingActivity = StartedBriefingActivity | {
+export type BriefingActivity = (StartedBriefingActivity | {
   requestId: string;
   conversationId: number;
   timeZone: string;
@@ -15,4 +15,4 @@ export type BriefingActivity = StartedBriefingActivity | {
   requestedAt?: never;
   status: "queued" | "skipped";
   reason?: string;
-};
+}) & { routineName?: string };

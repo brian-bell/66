@@ -58,7 +58,7 @@ async function post<T>(url: string, body: object, timeoutMs = 15_000) {
   }));
 }
 
-export const startBriefing = (requestId: string) => post<BriefingRun>("/api/briefings", { requestId });
+export const startBriefing = (requestId: string, routineId?: string) => post<BriefingRun>("/api/briefings", { requestId, routineId });
 export const saveCalendarSettings = (preferences: CalendarPreferences) => post<CalendarSettings>(settingsUrl, preferences);
 export const connectGoogle = () => post<{ url: string }>("/api/connections/google", {});
 export const connectGmail = () => post<{ url: string }>("/api/connections/gmail", {});

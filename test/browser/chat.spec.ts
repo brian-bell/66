@@ -602,3 +602,36 @@ test("previews, saves, enables and pauses the morning briefing schedule", async 
   await activity.nth(0).getByRole("link", { name: /Open result/ }).click();
   await expect(page.locator("article.briefing-result")).toContainText("Saved summary for 0 calendar events.");
 });
+
+test("creates multiple saved routines and opens each routine's own run in Activity", async ({ page, service }) => {
+  await page.goto(service.url + "/routines");
+  for (const name of ["Calendar review", "Weekend agenda"]) {
+    await page.getByRole("button", { name: "New routine" }).click();
+    await page.getByLabel("Name", { exact: true }).fill(name);
+    await page.getByLabel("Time zone", { exact: true }).fill("Europe/London");
+    await page.getByRole("checkbox", { name: "Gmail" }).uncheck();
+    await page.getByRole("checkbox", { name: "GitHub" }).uncheck();
+    await page.getByRole("button", { name: "Save routine" }).click();
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Current schedule" })).toContainText("Europe/London");
+    await page.getByRole("button", { name: "Run once" }).click();
+    await expect(page).toHaveURL(/\/chat\/\d+$/);
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect(page.getByText("Saved summary for 0 calendar events.")).toBeVisible();
+    await expect(page.locator(".briefing-source")).toHaveCount(1);
+    await page.getByRole("link", { name: "Routines", exact: true }).click();
+  }
+  const cards = page.getByRole("main").getByRole("link");
+  await expect(cards).toHaveCount(3);
+  await expect(cards.first()).toContainText("Morning briefing");
+  await page.getByRole("link", { name: "Activity", exact: true }).click();
+  const rows = page.getByRole("region", { name: "Briefing runs" }).getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  const calendarRun = rows.filter({ hasText: "Calendar review" }).getByRole("link");
+  const weekendRun = rows.filter({ hasText: "Weekend agenda" }).getByRole("link");
+  const calendarLink = await calendarRun.getAttribute("href");
+  const weekendLink = await weekendRun.getAttribute("href");
+  expect(calendarLink?.split("?")[0]).not.toEqual(weekendLink?.split("?")[0]);
+  await calendarRun.click();
+  await expect(page.getByRole("heading", { name: "Calendar review", exact: true })).toBeVisible();
+});

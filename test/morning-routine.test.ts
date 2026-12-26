@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { RoutineSources } from "../shared/contracts/routine.ts";
+import { morningBriefingId, type RoutineSources } from "../shared/contracts/routine.ts";
 import { openRoutineDispatches } from "../src/routine-dispatch.ts";
-import { openMorningRoutine, RoutineConflict } from "../src/morning-routine.ts";
+import { openRoutines, RoutineConflict } from "../src/morning-routine.ts";
 
 test("schedule changes require a current preview and resuming starts from the current time", async () => {
   using database = new DatabaseSync(":memory:");
@@ -14,7 +14,7 @@ test("schedule changes require a current preview and resuming starts from the cu
     gmail: { google: "unconfigured", query: "is:unread" },
     github: { credentials: "missing", login: "", teams: [] },
   };
-  const routine = openMorningRoutine(database, () => sources, () => time, () => [], openRoutineDispatches(database));
+  const routine = openRoutines(database, () => sources, () => time, () => [], openRoutineDispatches(database)).forId(morningBriefingId)!;
   const { schedule } = routine.get();
   let resolutions = 0;
   const conversation = async () => { resolutions++; return 42; };

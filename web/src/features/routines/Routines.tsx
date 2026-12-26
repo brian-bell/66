@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
-import { useState } from "react";
-import { morningBriefingId, scheduleTimePattern, type MorningRoutine, type Schedule, type SchedulePreview } from "../../../../shared/contracts/routine.ts";
-import { morningRoutine, pauseSchedule, saveSchedule, schedulePreview } from "../../api/routine.ts";
+import { useRef, useState } from "react";
+import { briefingSourceIds, defaultBriefingSchedule, morningBriefingId, routineNameLimit, scheduleTimePattern,
+  type BriefingSourceId, type MorningRoutine, type Schedule, type SchedulePreview } from "../../../../shared/contracts/routine.ts";
+import { createRoutine, morningRoutine, pauseSchedule, routineQuery, routinesQuery, saveSchedule, schedulePreview } from "../../api/routine.ts";
 import { BriefingRunList, briefingStatusLabels } from "../activity/Activity.tsx";
 import { RunBriefing } from "../briefing/RunBriefing.tsx";
 import { occurrenceLabel } from "./occurrenceLabel.ts";
@@ -23,40 +24,115 @@ function NextRun({ routine }: { routine: MorningRoutine }) {
     : "No scheduled run"} · {routine.timeZone}</span>;
 }
 
-function RoutinePage({ detail }: { detail: boolean }) {
-  const { data, isError, refetch } = useQuery(morningRoutine);
-  const last = data?.recentRuns[0];
+export function Routines() {
+  const { data, isError, refetch } = useQuery(routinesQuery);
+  const { data: morning } = useQuery(morningRoutine);
+  const [creating, setCreating] = useState(false);
 
   return (
     <main id="main" className="chat-scroll" tabIndex={-1}>
       <div className="chat-content connections routines">
-        {detail && <Link to="/routines" className="routine-back">Routines</Link>}
-        <h2>{detail ? "Morning briefing" : "Routines"}</h2>
+        <div className="briefing-heading">
+          <h2>Routines</h2>
+          {!creating && <button className="briefing-button" type="button" onClick={() => setCreating(true)}>New routine</button>}
+        </div>
         {isError && <p role="alert">Couldn’t load routines. <button type="button" onClick={() => void refetch()}>Try again</button></p>}
         {!data && !isError && <p role="status">Loading routines…</p>}
-        {data && (detail ? <ScheduleForm routine={data} /> :
-          <Link to="/routines/$routineId" params={{ routineId: morningBriefingId }} className="briefing-result routine-card">
-            <div>
-              <h3>Morning briefing</h3>
-              <p>{states[data.status]} · <NextRun routine={data} /></p>
-              {last && <p className="muted">Last run · {briefingStatusLabels[last.status]}</p>}
-            </div>
-            <ChevronRight aria-hidden="true" />
-          </Link>)}
+        {creating && <CreateRoutineForm timeZone={morning?.timeZone} onCancel={() => setCreating(false)} />}
+        {data?.map((routine) => {
+          const last = routine.recentRuns[0];
+          return (
+            <Link key={routine.id} to="/routines/$routineId" params={{ routineId: routine.id }} className="briefing-result routine-card">
+              <div>
+                <h3>{routine.name}</h3>
+                <p>{states[routine.status]} · <NextRun routine={routine} /></p>
+                {last && <p className="muted">Last run · {briefingStatusLabels[last.status]}</p>}
+              </div>
+              <ChevronRight aria-hidden="true" />
+            </Link>
+          );
+        })}
       </div>
     </main>
   );
 }
 
-export function Routines() {
-  return <RoutinePage detail={false} />;
+const routineRoute = getRouteApi("/routines/$routineId");
+const sourceNames: Record<BriefingSourceId, string> = { calendar: "Calendar", gmail: "Gmail", github: "GitHub" };
+
+export function RoutineDetail() {
+  const { routineId } = routineRoute.useParams();
+  const { data, isError, refetch } = useQuery(routineQuery(routineId));
+  return (
+    <main id="main" className="chat-scroll" tabIndex={-1}>
+      <div className="chat-content connections routines">
+        <Link to="/routines" className="routine-back">Routines</Link>
+        <h2>{data?.name ?? "Routine"}</h2>
+        {isError && <p role="alert">Couldn’t load the routine. <button type="button" onClick={() => void refetch()}>Try again</button></p>}
+        {!data && !isError && <p role="status">Loading routine…</p>}
+        {data && <ScheduleForm key={data.id} routine={data} />}
+      </div>
+    </main>
+  );
 }
 
-export function MorningBriefingRoutine() {
-  return <RoutinePage detail />;
+function CreateRoutineForm({ timeZone, onCancel }: { timeZone?: string; onCancel: () => void }) {
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const pending = useRef<{ id: string; fingerprint: string }>(undefined);
+  const [sourceIds, setSourceIds] = useState<BriefingSourceId[]>([...briefingSourceIds]);
+  const save = useMutation({
+    mutationFn: createRoutine,
+    onSuccess: (routine) => {
+      client.setQueryData(routineQuery(routine.id).queryKey, routine);
+      void client.invalidateQueries({ queryKey: routinesQuery.queryKey });
+      void navigate({ to: "/routines/$routineId", params: { routineId: routine.id } });
+    },
+  });
+  return (
+    <form className="briefing-result routine-card connection-form routine-create" onSubmit={(event) => {
+      event.preventDefault();
+      if (save.isPending || !sourceIds.length) return;
+      const values = new FormData(event.currentTarget);
+      const fields = {
+        name: String(values.get("name")).trim(),
+        timeZone: String(values.get("timeZone")).trim(),
+        schedule: defaultBriefingSchedule,
+        sourceIds,
+      };
+      const fingerprint = JSON.stringify(fields);
+      if (pending.current?.fingerprint !== fingerprint) pending.current = { id: crypto.randomUUID(), fingerprint };
+      save.mutate({ ...fields, requestId: pending.current.id });
+    }}>
+      <h3>New briefing routine</h3>
+      <fieldset className="routine-create-fields" disabled={save.isPending}>
+        <label htmlFor="new-routine-name">Name</label>
+        <input id="new-routine-name" name="name" autoFocus required maxLength={routineNameLimit} />
+        <label htmlFor="new-routine-zone">Time zone</label>
+        <input id="new-routine-zone" name="timeZone" required maxLength={100}
+          defaultValue={timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} />
+      </fieldset>
+      <fieldset disabled={save.isPending}>
+        <legend>Sources</legend>
+        <div className="routine-days">
+          {briefingSourceIds.map((id) => <label key={id}>
+            <input type="checkbox" checked={sourceIds.includes(id)} onChange={(event) => setSourceIds(
+              event.target.checked ? [...sourceIds, id] : sourceIds.filter((source) => source !== id))} />
+            {sourceNames[id]}
+          </label>)}
+        </div>
+      </fieldset>
+      <p className="muted">New routines have a weekday 8 AM schedule. You can edit it after saving.</p>
+      <div className="routine-actions">
+        <button type="submit" className="briefing-button" disabled={save.isPending || sourceIds.length === 0}>Save routine</button>
+        <button type="button" className="routine-secondary" disabled={save.isPending} onClick={onCancel}>Cancel</button>
+      </div>
+      {save.isError && <p role="alert">{save.error.message}</p>}
+    </form>
+  );
 }
 
-function Preview({ preview }: { preview: SchedulePreview }) {
+function Preview({ preview, routine }: { preview: SchedulePreview; routine: MorningRoutine }) {
   const { calendar, gmail, github } = preview.sources;
   const githubStatus = github.credentials === "invalid" ? "Check app credentials"
     : github.credentials === "missing" ? "GitHub App setup required"
@@ -73,20 +149,26 @@ function Preview({ preview }: { preview: SchedulePreview }) {
       <section aria-labelledby="routine-sources">
         <h3 id="routine-sources">Sources and delivery</h3>
         <dl>
-          <dt>Calendar · {googleStatuses[calendar.google]}</dt>
-          <dd>{calendar.calendarIds.join(", ")}</dd>
-          <dt>Gmail · {googleStatuses[gmail.google]}</dt>
-          <dd><code>{gmail.query}</code></dd>
-          <dt>GitHub · {githubStatus}</dt>
-          <dd>{github.login && <>Review requests for {github.login}{github.teams.length > 0 && ` and ${github.teams.join(", ")}`}. </>}
-            Repositories accessible to the GitHub App for your account.</dd>
+          {routine.sourceIds.includes("calendar") && <>
+            <dt>Calendar · {googleStatuses[calendar.google]}</dt>
+            <dd>{calendar.calendarIds.join(", ")}</dd>
+          </>}
+          {routine.sourceIds.includes("gmail") && <>
+            <dt>Gmail · {googleStatuses[gmail.google]}</dt>
+            <dd><code>{gmail.query}</code></dd>
+          </>}
+          {routine.sourceIds.includes("github") && <>
+            <dt>GitHub · {githubStatus}</dt>
+            <dd>{github.login && <>Review requests for {github.login}{github.teams.length > 0 && ` and ${github.teams.join(", ")}`}. </>}
+              Repositories accessible to the GitHub App for your account.</dd>
+          </>}
           <dt>Permissions</dt>
-          <dd>Read-only access to calendar events, Gmail messages and GitHub pull requests.</dd>
+          <dd>Read-only access to the selected sources.</dd>
           <dt>Delivery</dt>
-          <dd>Morning briefing conversation in Chat</dd>
+          <dd>{routine.name} conversation in Chat</dd>
         </dl>
-        <Link to="/settings/connections">Edit connections and time zone</Link>
-        {!preview.canEnable && <p>Connect a briefing source before enabling the schedule.</p>}
+        <Link to="/settings/connections">{routine.id === morningBriefingId ? "Edit connections and time zone" : "Edit connections"}</Link>
+        {routine.id === morningBriefingId && !preview.canEnable && <p>Connect a briefing source before enabling the schedule.</p>}
       </section>
     </div>
   );
@@ -100,19 +182,20 @@ function ScheduleForm({ routine }: { routine: MorningRoutine }) {
   const valid = schedule.weekdays.length > 0 && new RegExp(scheduleTimePattern).test(schedule.localTime);
   const changed = JSON.stringify(schedule.weekdays) !== JSON.stringify(routine.schedule.weekdays)
     || schedule.localTime !== routine.schedule.localTime;
-  const preview = useQuery({ ...schedulePreview(schedule, routine.revision), enabled: valid });
+  const preview = useQuery({ ...schedulePreview(routine.id, schedule, routine.revision), enabled: valid });
   const save = useMutation({
     mutationFn: (action: "save" | "enable" | "pause") => {
-      if (action === "pause") return pauseSchedule(routine.revision);
-      return saveSchedule(schedule, preview.data!.version, action === "enable");
+      if (action === "pause") return pauseSchedule(routine.id, routine.revision);
+      return saveSchedule(routine.id, schedule, preview.data!.version, action === "enable");
     },
     onSuccess: (next, action) => {
-      client.setQueryData(morningRoutine.queryKey, next);
+      client.setQueryData(routineQuery(routine.id).queryKey, next);
+      void client.invalidateQueries({ queryKey: routinesQuery.queryKey });
       if (action !== "pause") setDraft(undefined);
       setNotice(action === "pause" ? "Schedule paused." : action === "enable" ? "Schedule enabled." : "Schedule saved.");
     },
     onError: () => {
-      void client.invalidateQueries({ queryKey: morningRoutine.queryKey });
+      void client.invalidateQueries({ queryKey: routineQuery(routine.id).queryKey });
       void client.invalidateQueries({ queryKey: ["schedule-preview"] });
     },
   });
@@ -136,8 +219,9 @@ function ScheduleForm({ routine }: { routine: MorningRoutine }) {
           <h3>{states[routine.status]}</h3>
           <p className="muted"><NextRun routine={routine} /></p>
           {routine.status === "enabled" && <p className="muted">66 checks for missed runs when the host wakes up.</p>}
+          {routine.id !== morningBriefingId && <p className="muted">Use Run once to start this routine manually.</p>}
         </div>
-        <RunBriefing label="Run once" />
+        <RunBriefing routineId={routine.id} label="Run once" />
       </section>
       <form className="briefing-result routine-card routine-form" onSubmit={(event) => {
         event.preventDefault();
@@ -158,12 +242,12 @@ function ScheduleForm({ routine }: { routine: MorningRoutine }) {
         {!valid && <p role="status">Choose at least one day and enter a local time.</p>}
         {valid && preview.isPending && <p role="status">Calculating upcoming dates…</p>}
         {preview.isError && <p role="alert">Couldn’t load the preview. <button type="button" onClick={() => void preview.refetch()}>Try again</button></p>}
-        {valid && preview.data && <Preview preview={preview.data} />}
+        {valid && preview.data && <Preview preview={preview.data} routine={routine} />}
         <div className="routine-actions">
           <button className="briefing-button" type="submit" disabled={!canSave || (!changed && routine.revision > 0)}>
             {routine.revision === 0 ? "Save schedule" : "Save changes"}
           </button>
-          {routine.status === "enabled"
+          {routine.id === morningBriefingId && (routine.status === "enabled"
             ? <button type="button" className="routine-secondary" disabled={save.isPending} onClick={() => {
               setNotice("");
               save.mutate("pause");
@@ -172,7 +256,7 @@ function ScheduleForm({ routine }: { routine: MorningRoutine }) {
               onClick={() => {
                 setNotice("");
                 save.mutate("enable");
-              }}>{routine.status === "paused" ? "Resume schedule" : "Enable schedule"}</button>}
+              }}>{routine.status === "paused" ? "Resume schedule" : "Enable schedule"}</button>)}
         </div>
         {notice && <p role="status">{notice}</p>}
         {save.isError && <p role="alert">{save.error.message}</p>}

@@ -17,7 +17,7 @@ import { requestTimeoutMs } from "./gateway.ts";
 
 const context = BACKGROUND_CONTEXT;
 const maxTurns = 1;
-const ConversationTitle = defineEntry<{ title: string; kind?: "briefing" }>("66.conversation-title");
+const ConversationTitle = defineEntry<{ title: string; kind?: "briefing"; routineId?: string }>("66.conversation-title");
 const InternalBriefing = defineDoc<{ hidden: boolean }>({
   kind: "66.internal-briefing",
   scope: "conversation",
@@ -45,7 +45,8 @@ async function describe(conversation: Conversation): Promise<ConversationSummary
   do {
     const page = await conversation.entries({ order: "ascending" }, 20, cursor, context);
     const named = page.items.find(ConversationTitle.is);
-    if (named) return { id, title: named.data.title, isRoot: false, kind: named.data.kind ?? "briefing" };
+    if (named) return { id, title: named.data.title, isRoot: false, kind: named.data.kind ?? "briefing",
+      ...(named.data.routineId && { routineId: named.data.routineId }) };
     const user = page.items.find(UserEntry.is)?.model?.find((message) => message.role === "user");
     if (user) {
       const content = typeof user.content === "string" ? user.content
@@ -138,14 +139,14 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       const root = await harness.root(context, { agent: { model, maxTurns } });
       await configureModel(root, model);
 
-      async function allocateThread(key: string, purpose?: "briefing" | "summary") {
+      async function allocateThread(key: string, purpose?: "briefing" | "summary", routine?: { id: string; name: string }) {
         return harness.commit(async (tx) => {
           const receipt = await tx.doc(ConversationRequest, key, null);
           if (receipt.conversationId !== null) return receipt.conversationId;
           const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
           await configure(tx, conversation.id, { model, maxTurns });
           if (purpose === "briefing") await tx.appendEntry(ConversationTitle, conversation.id, {
-            data: { title: "Morning briefing", kind: "briefing" },
+            data: routine ? { title: routine.name, kind: "briefing", routineId: routine.id } : { title: "Morning briefing", kind: "briefing" },
           });
           if (purpose === "summary") {
             await configure(tx, conversation.id, {
@@ -212,6 +213,9 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           return allocateThread(`chat:${requestId}`);
         },
         summarizeBriefing,
+        routineThread(routine: { id: string; name: string }) {
+          return allocateThread(`briefing:${routine.id}`, "briefing", routine);
+        },
         async briefingThread() {
           const id = await allocateThread("briefing", "briefing");
           using database = new DatabaseSync(`${path}.host.sqlite`);

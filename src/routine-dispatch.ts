@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { morningBriefingId } from "../shared/contracts/routine.ts";
 
 export type RoutineWake = { revision: number; dueAt: string };
 export type BriefingDispatch = {
@@ -22,8 +21,8 @@ export function hostTransaction<T>(database: DatabaseSync, change: () => T): T {
   }
 }
 
-function dispatchId(scheduledAt: string) {
-  const bytes = createHash("sha256").update(`${morningBriefingId}:${scheduledAt}`).digest();
+function dispatchId(routineId: string, scheduledAt: string) {
+  const bytes = createHash("sha256").update(`${routineId}:${scheduledAt}`).digest();
   bytes[6] = (bytes[6]! & 0x0f) | 0x80;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = bytes.subarray(0, 16).toString("hex");
@@ -71,22 +70,22 @@ export function openRoutineDispatches(database: DatabaseSync) {
   `);
 
   return {
-    enqueue(dueAt: string, conversationId: number, timeZone: string) {
+    enqueue(routineId: string, dueAt: string, conversationId: number, timeZone: string) {
       const scheduledAt = new Date(dueAt).toISOString();
-      insert.run(morningBriefingId, scheduledAt, dispatchId(scheduledAt), conversationId, timeZone);
+      insert.run(routineId, scheduledAt, dispatchId(routineId, scheduledAt), conversationId, timeZone);
     },
     acknowledge(requestId: string) {
       acknowledge.run(requestId);
     },
-    discardPending(reason: string) {
-      acknowledgeStarted.run(morningBriefingId);
-      skipPending.run(reason, morningBriefingId);
+    discardPending(routineId: string, reason: string) {
+      acknowledgeStarted.run(routineId);
+      skipPending.run(reason, routineId);
     },
-    newest(now: string, cutoff: string): BriefingDispatch | undefined {
-      acknowledgeStarted.run(morningBriefingId);
-      skipOlder.run("Outside catch-up window", morningBriefingId, cutoff);
-      const newest = pending.get(morningBriefingId, now) as BriefingDispatch | undefined;
-      if (newest) skipOlder.run("A newer briefing was due", morningBriefingId, newest.scheduledAt);
+    newest(routineId: string, now: string, cutoff: string): BriefingDispatch | undefined {
+      acknowledgeStarted.run(routineId);
+      skipOlder.run("Outside catch-up window", routineId, cutoff);
+      const newest = pending.get(routineId, now) as BriefingDispatch | undefined;
+      if (newest) skipOlder.run("A newer briefing was due", routineId, newest.scheduledAt);
       return newest;
     },
   };

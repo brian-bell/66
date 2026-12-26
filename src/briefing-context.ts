@@ -53,11 +53,11 @@ export function briefingSnapshot(run: CompletedBriefing, question = "") {
     (item) => `${item.title} ${item.repository} ${item.number}`, (item) => Number(item.direct));
   return {
     date, timeZone, requestedAt: detail ? requestedAt : undefined,
-    calendar: {
+    calendar: calendar.reason !== "excluded" ? {
       status: calendar.status, reason: detail ? calendar.reason : undefined,
       totalEvents: calendar.events.length, overlaps: conflicts.size,
       nextEvent: next && eventRow(next), events: calendarItems.map(eventRow),
-    },
+    } : undefined,
     gmail: gmail && {
       status: gmail.status, reason: detail ? gmail.reason : undefined, candidateCount: gmail.candidates.length,
       candidates: gmailItems?.map((item) => ({

@@ -186,7 +186,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
         setAwayFromLatest(!pinned.current);
       }}>
         <div className={empty ? "chat-content chat-welcome" : "chat-content"}>
-          {isBriefing && <Briefing runs={runs.data} isError={runs.isError}
+          {isBriefing && <Briefing title={thread.title} routineId={thread.routineId} runs={runs.data} isError={runs.isError}
             retry={() => void runs.refetch()} onSelect={selectBriefing}
             linkedRun={linked.data} linkedError={linked.isError && !linked.data}
             linkedLoading={Boolean(linkedBriefingId) && linked.isPending}

@@ -3,7 +3,7 @@ import { useLocation } from "@tanstack/react-router";
 import type { FormEvent } from "react";
 import { maxGmailQueryLength, type CalendarSettings, type GmailSettings } from "../../../../shared/contracts/briefing.ts";
 import { calendarSettings, connectGmail, connectGoogle, gmailSettings, saveCalendarSettings, saveGmailSettings } from "../../api/briefing.ts";
-import { morningRoutine } from "../../api/routine.ts";
+import { morningRoutine, routinesQuery } from "../../api/routine.ts";
 import { occurrenceLabel } from "../routines/occurrenceLabel.ts";
 import { GitHubConnection } from "./GitHubConnection.tsx";
 
@@ -22,6 +22,7 @@ function CalendarForm({ settings }: { settings: CalendarSettings }) {
     onSuccess: (next) => {
       client.setQueryData(calendarSettings.queryKey, next);
       void client.invalidateQueries({ queryKey: morningRoutine.queryKey });
+      void client.invalidateQueries({ queryKey: routinesQuery.queryKey });
     },
   });
 

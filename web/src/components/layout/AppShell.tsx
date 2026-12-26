@@ -198,7 +198,7 @@ export function AppShell() {
       <Dialog id="conversations" title="Conversations" className="conversation-menu">
         <div className="conversation-group">
           <NewChatLink onNavigate={() => closeDialog("conversations")} />
-          <RunBriefing className="conversation-link" onStart={() => closeDialog("conversations")} />
+          <RunBriefing key={selected?.routineId} routineId={selected?.routineId} className="conversation-link" onStart={() => closeDialog("conversations")} />
         </div>
         {conversations.length > 0 && <div className="conversation-group">
           <h3>Recent chats</h3>
@@ -211,7 +211,7 @@ export function AppShell() {
       </Dialog>
       {selected && <Dialog id="chat-options" title="Conversation options" className="conversation-menu">
         <NewChatLink onNavigate={() => closeDialog("chat-options")} />
-        <RunBriefing className="conversation-link" onStart={() => closeDialog("chat-options")} />
+        <RunBriefing key={selected?.routineId} routineId={selected?.routineId} className="conversation-link" onStart={() => closeDialog("chat-options")} />
         <DownloadChat key={selected.id} threadId={selected.id} className="conversation-link" onDownload={() => closeDialog("chat-options")}>
           <Download /> Export chat
         </DownloadChat>
