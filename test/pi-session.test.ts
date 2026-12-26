@@ -26,6 +26,7 @@ test("a SQLite backup preserves conversation history and submission IDs", { time
   const request = { text: "Local test prompt", id: "test-turn-1" };
   let submissionId: SubmissionId;
   try {
+    await assert.rejects(openPiSession(path, models, model), /database is locked/);
     source.resume();
     const submission = await source.submit(request.text, request.id);
     submissionId = submission.id;

@@ -9,7 +9,7 @@ Group=assistant66
 WorkingDirectory=/opt/66
 Environment=NODE_ENV=production
 EnvironmentFile=-/etc/66/service.env
-ExecStart=/usr/bin/node /opt/66/dist/main.js
+ExecStart=/usr/bin/node /opt/66/dist/src/main.js
 Restart=on-failure
 RestartSec=5s
 StateDirectory=66

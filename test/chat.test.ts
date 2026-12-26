@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { freePort } from "./fixtures/free-port.ts";
+
+async function events(url: string, headers: HeadersInit) {
+  const response = await fetch(url + "/api/chat/events", { headers, signal: AbortSignal.timeout(10_000) });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  return {
+    cancel: () => reader.cancel(),
+    async until<T>(name: string, match: (data: T) => boolean) {
+      for (;;) {
+        const boundary = buffer.indexOf("\n\n");
+        if (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const prefix = `event: ${name}\ndata: `;
+          if (frame.startsWith(prefix)) {
+            const data: T = JSON.parse(frame.slice(prefix.length));
+            if (match(data)) return data;
+          }
+          continue;
+        }
+        const { value, done } = await reader.read();
+        assert.ok(!done, `Stream closed before ${name}`);
+        buffer += value;
+      }
+    },
+  };
+}
+
+type Transcript = { messages: { text: string; incomplete: boolean }[] };
+type Progress = { status: string; partial: string };
+
+test("chat streams through the gateway adapter and recovers after a process kill", { timeout: 25_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "66-chat-"));
+  const path = join(directory, "pi.sqlite");
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const auth = { authorization: "Basic " + Buffer.from("owner:synthetic-owner-token").toString("base64") };
+  const children = new Set<ReturnType<typeof spawn>>();
+  const questions: string[] = [];
+
+  t.after(async () => {
+    await Promise.all([...children].map(async (child) => {
+      const exit = once(child, "exit");
+      child.kill("SIGKILL");
+      await exit;
+    }));
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  async function start(hold: boolean) {
+    const child = spawn(process.execPath, ["test/fixtures/chat-worker.ts", path, String(port), String(hold)], {
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+    children.add(child);
+    child.on("exit", () => children.delete(child));
+    child.on("message", (value: { question?: string }) => {
+      if (value.question) questions.push(value.question);
+    });
+    await Promise.race([
+      once(child, "message", { signal: AbortSignal.timeout(5_000) }).then(([value]) => assert.deepEqual(value, { ready: true })),
+      once(child, "exit").then(([code]) => assert.fail(`Worker exited before listening with code ${code}`)),
+    ]);
+    return child;
+  }
+
+  function submit(text: string, requestId = randomUUID(), origin: string | undefined = url, headers = auth) {
+    return fetch(url + "/api/chat", {
+      method: "POST",
+      headers: { ...headers, ...(origin ? { origin } : {}), "content-type": "application/json" },
+      body: JSON.stringify({ text, requestId }),
+    });
+  }
+
+  const worker = await start(true);
+  assert.equal((await fetch(url + "/")).status, 401);
+  assert.equal((await fetch(url + "/api/chat/events")).status, 401);
+  assert.equal((await fetch(url + "/api/chat/export")).status, 401);
+  assert.equal((await submit("Invalid origin", randomUUID(), "http://example.test")).status, 403);
+  assert.equal((await submit("Invalid origin", randomUUID(), "")).status, 403);
+  assert.equal((await submit("   ")).status, 400);
+
+  const first = await events(url, auth);
+  await first.until<Transcript>("transcript", (data) => data.messages.length === 0);
+  const firstId = randomUUID();
+  const response = await submit("First question", firstId);
+  assert.equal(response.status, 202);
+  const firstSubmission = await response.json();
+  await first.until<Transcript>("transcript", (data) =>
+    data.messages.some((message) => message.text === "Completed reply" && !message.incomplete));
+
+  const interruptedId = randomUUID();
+  const second = await submit("Second question", interruptedId);
+  assert.equal(second.status, 202);
+  const secondSubmission = await second.json();
+  await first.until<Progress>("progress", (data) => data.status === "running" && data.partial === "Partial reply");
+  assert.equal((await submit("Another turn during streaming")).status, 409);
+  const reconnect = await events(url, auth);
+  await reconnect.until<Transcript>("transcript", (data) => data.messages.some((message) => message.text === "Second question"));
+  await reconnect.until<Progress>("progress", (data) => data.partial === "Partial reply");
+  await reconnect.cancel();
+
+  // Let Pi's deferred progress commit reach SQLite before killing the writer.
+  await setTimeout(1_200);
+  const before = await (await fetch(url + "/api/chat/export", { headers: auth })).json();
+  const killed = once(worker, "exit");
+  worker.kill("SIGKILL");
+  assert.deepEqual(await killed, [null, "SIGKILL"]);
+
+  const restarted = await start(false);
+  const recovered = await events(url, auth);
+  const transcript = await recovered.until<Transcript>("transcript", (data) =>
+    data.messages.some((message) => message.text === "Partial reply" && message.incomplete));
+  assert.deepEqual(transcript.messages.map((message) => message.text), [
+    "First question", "Completed reply", "Second question", "Partial reply",
+  ]);
+  await recovered.until<Progress>("progress", (data) => data.status === "interrupted" && data.partial === "");
+  assert.deepEqual(await (await submit("First question", firstId)).json(), firstSubmission);
+  assert.deepEqual(await (await submit("Second question", interruptedId)).json(), secondSubmission);
+  const after = await (await fetch(url + "/api/chat/export", { headers: auth })).json();
+  assert.equal(after.conversationId, before.conversationId);
+  assert.equal(after.entries.filter((entry: { kind: string }) => entry.kind === "pi.user").length, 2);
+  assert.deepEqual(questions, ["First question", "Second question"]);
+
+  assert.equal((await submit("Continue after restart")).status, 202);
+  await recovered.until<Transcript>("transcript", (data) =>
+    data.messages.at(-1)?.text === "Completed reply" && data.messages.length === 6);
+  await recovered.until<Progress>("progress", (data) => data.status === "idle");
+
+  const stopped = once(restarted, "exit");
+  restarted.kill("SIGTERM");
+  assert.deepEqual(await stopped, [0, null]);
+  await recovered.cancel();
+});

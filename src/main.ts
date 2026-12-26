@@ -1,4 +1,16 @@
+import { mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { buildApp, host } from "./app.ts";
+import { createGateway } from "./gateway.ts";
+import { openPiSession } from "./pi-session.ts";
+
+function required(name: string, pattern: RegExp) {
+  const value = process.env[name];
+  if (!value || !pattern.test(value)) {
+    throw new Error(`Missing or invalid ${name}. See .env.example.`);
+  }
+  return value;
+}
 
 const rawPort = process.env.PORT ?? "3066";
 const port = Number(rawPort);
@@ -6,17 +18,50 @@ if (!/^\d+$/.test(rawPort) || port < 1 || port > 65535) {
   throw new Error("PORT must be an integer from 1 to 65535");
 }
 
-const app = buildApp(port, true);
-await app.listen({ host, port });
+const ownerToken = required("OWNER_TOKEN", /^[A-Za-z0-9_-]{32,}$/);
+const contextWindow = Number(process.env.GATEWAY_CONTEXT_WINDOW ?? "16384");
+if (!Number.isSafeInteger(contextWindow) || contextWindow < 16_384) {
+  throw new Error("GATEWAY_CONTEXT_WINDOW must be an integer of at least 16384");
+}
+const { models, model } = createGateway({
+  accountId: required("CLOUDFLARE_ACCOUNT_ID", /^[a-f\d]{32}$/i),
+  gatewayId: required("CLOUDFLARE_GATEWAY_ID", /^[a-z\d_-]+$/i),
+  token: required("CLOUDFLARE_API_TOKEN", /^[\x21-\x7e]+$/),
+  modelId: required("GATEWAY_MODEL", /^(?:@cf\/)?[a-z\d._-]+\/[a-z\d._:-]+$/i),
+  contextWindow,
+});
+
+process.umask(0o077);
+const stateDirectory = resolve(process.env.STATE_DIRECTORY ?? "data");
+await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
+const session = await openPiSession(join(stateDirectory, "pi.sqlite"), models, model);
+const developmentOrigin = process.argv.includes("--web-dev") ? "http://127.0.0.1:5166" : undefined;
+const app = buildApp(port, true, { session, ownerToken, developmentOrigin });
 
 async function shutdown() {
   try {
     await app.close();
   } catch {
-    app.log.error("HTTP server shutdown failed");
+    app.log.error("Service shutdown failed");
     process.exitCode = 1;
   }
 }
 
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
+void session.closed.then((end) => {
+  if (end.kind === "failed") {
+    app.log.error("Pi storage failed");
+    process.exitCode = 1;
+    void shutdown();
+  }
+});
+
+try {
+  session.resume();
+  await app.listen({ host, port });
+} catch {
+  app.log.error("Service startup failed");
+  process.exitCode = 1;
+  await shutdown();
+}
