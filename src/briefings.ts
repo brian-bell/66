@@ -1,23 +1,21 @@
 import { DatabaseSync } from "node:sqlite";
 import {
-  maxCalendarIdLength, maxCalendars, type BriefingRun, type CalendarPreferences, type CalendarResult, type GitHubPreferences,
-  type GmailResult,
+  maxCalendarIdLength, maxCalendars, type BriefingRun, type CalendarPreferences, type GitHubPreferences,
 } from "../shared/contracts/briefing.ts";
 import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import { briefingActivity } from "./briefing-activity.ts";
-import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
+import { briefingDate } from "./calendar-agenda.ts";
+import { collectBriefingSources, githubCollectionTimeoutMs, type RunPreferences } from "./briefing-collection.ts";
 import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
 import { hostTransaction, openRoutineDispatches, sameRoutineWake, type BriefingDispatch, type RoutineWake } from "./routine-dispatch.ts";
 import { openRoutines } from "./morning-routine.ts";
-import { morningBriefingId, type BriefingSourceId, type BriefingRoutine, type Schedule } from "../shared/contracts/routine.ts";
-import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
-import { openGitHub, type GitHubCredentials } from "./github-briefing.ts";
+import { morningBriefingId, type BriefingRoutine, type Schedule } from "../shared/contracts/routine.ts";
+import { defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
+import { defaultGitHubPreferences, openGitHub, type GitHubCredentials } from "./github-briefing.ts";
 import { readRoutineWebSource, verifyRoutineWebSource, type RoutineWeb } from "./routine-web.ts";
 import { GoogleConnectionRequired, openGoogle } from "./google.ts";
 
-const githubTimeoutMs = 5 * 60_000;
-const runLifetimeMs = 2 * githubTimeoutMs;
-const runTimeoutMs = 35_000;
+const runLifetimeMs = 2 * githubCollectionTimeoutMs;
 const defaultCatchUpMs = 2 * 60 * 60_000;
 const wakeCheckMs = 30_000;
 
@@ -53,9 +51,6 @@ type OpenOptions = {
   verifyWebSource?: RoutineWeb["verify"];
   summarize?: SummarizeBriefing;
 };
-
-type RunPreferences = CalendarPreferences & { gmailQuery?: string; github?: GitHubPreferences; sourceIds?: BriefingSourceId[]; webUrls?: string[] };
-const emptyGitHub = { login: "", teams: [] } satisfies GitHubPreferences;
 
 export function openBriefings(options: OpenOptions) {
   const database = new DatabaseSync(options.path);
@@ -156,7 +151,7 @@ export function openBriefings(options: OpenOptions) {
 
   function githubPreferences(): GitHubPreferences {
     const saved = readGitHub.get();
-    if (!saved) return emptyGitHub;
+    if (!saved) return defaultGitHubPreferences;
     const { login, teams } = JSON.parse(String(saved.value)) as GitHubPreferences;
     return { login, teams };
   }
@@ -210,52 +205,16 @@ export function openBriefings(options: OpenOptions) {
 
     const pending = (async () => {
       if (run.status === "completed") return saveSummary(run);
-      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(runTimeoutMs)]);
-      let current: BriefingRun = { ...run, status: "running" };
-      const query = preferences.gmailQuery ?? defaultGmailQuery;
-      const grant = google.gmail.grantId();
-      const includes = (source: BriefingSourceId) => preferences.sourceIds?.includes(source) ?? true;
-      const excluded = { status: "unavailable", reason: "excluded", events: [], conflictIds: [], coverage: [] } satisfies CalendarResult;
-      const calendar = current.calendar ?? (includes("calendar") ? collectAgenda(google.calendar, preferences, run.date, run.requestedAt, signal)
-        .catch((): CalendarResult => ({
-          status: "unavailable", reason: "unavailable", events: [], conflictIds: [],
-          coverage: preferences.calendarIds.map((calendarId) => ({ calendarId, status: "unavailable" })),
-        }))
-        .then((result) => {
-          current = { ...current, calendar: result };
-          if (!stop.signal.aborted) updateRun.run(JSON.stringify(current), run.requestId);
-          return result;
-        }) : excluded);
-      const gmail = current.gmail ?? (includes("gmail") ? collectGmail(google.gmail, query, signal).then((result): GmailResult => {
-        const sameConnection = grant === google.gmail.grantId();
-        const saved = sameConnection || result.status === "unavailable" ? result
-          : { status: "unavailable", query, reason: "connect", candidates: [] } satisfies GmailResult;
-        current = { ...current, gmail: saved };
-        if (!stop.signal.aborted) updateGmail.run(JSON.stringify(current), sameConnection ? grant ?? null : null, run.requestId);
-        return saved;
-      }) : undefined);
-      const githubSignal = AbortSignal.any([stop.signal, AbortSignal.timeout(githubTimeoutMs)]);
-      const githubReviews = current.github ?? (includes("github") ? github.collect(preferences.github ?? emptyGitHub, githubSignal).then((result) => {
-        current = { ...current, github: result };
-        if (!stop.signal.aborted) updateRun.run(JSON.stringify(current), run.requestId);
-        return result;
-      }) : undefined);
-      const readWebSource = options.readWebSource ?? readRoutineWebSource;
-      const web = (preferences.webUrls?.length || current.web?.length) ? Promise.all(
-        (preferences.webUrls ?? []).map(async (url) => {
-          const saved = current.web?.find((source) => source.url === url);
-          if (saved) return saved;
-          const result = await readWebSource(url, signal)
-            .catch(() => ({ url, status: "unavailable" as const, reason: "unreachable" as const }));
-          current = { ...current, web: [...(current.web ?? []), result] };
-          if (!stop.signal.aborted) updateRun.run(JSON.stringify(current), run.requestId);
-          return result;
-        }),
-      ) : undefined;
-      const [agenda, mail, reviews, pages] = await Promise.all([calendar, gmail, githubReviews, web]);
+      const sources = await collectBriefingSources(run, preferences, {
+        google, github, readWebSource: options.readWebSource ?? readRoutineWebSource,
+      }, stop.signal, (progress, gmailGrant) => {
+        const value = JSON.stringify(progress);
+        if (gmailGrant === undefined) updateRun.run(value, run.requestId);
+        else updateGmail.run(value, gmailGrant, run.requestId);
+      });
       if (!stop.signal.aborted) {
         const completed: CompletedBriefing = {
-          ...run, status: "completed", calendar: agenda, gmail: mail, github: reviews, ...(pages && { web: pages }),
+          ...run, ...sources, status: "completed",
           summary: options.summarize ? { status: "pending" } : undefined,
         };
         updateRun.run(JSON.stringify(completed), run.requestId);

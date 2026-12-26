@@ -23,6 +23,52 @@ async function result(service: Briefings, thread: number, request: string) {
   assert.fail("Briefing did not finish");
 }
 
+test("a restarted briefing fetches only unfinished web sources and preserves their approved order", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "66-web-progress-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const options = { path: join(directory, "host.sqlite"), keyPath: join(directory, "oauth.key"),
+    redirectUri: "http://127.0.0.1:3066", now: calendarNow };
+  const urls = ["https://nodejs.org/releases", "https://nodejs.org/feed"];
+  const requestId = randomUUID();
+  const thread = 42;
+  const first = openBriefings({
+    ...options,
+    async readWebSource(url, signal) {
+      if (url === urls[0]) await setTimeout(30_000, undefined, { signal });
+      return { url, status: "available", excerpt: "Before restart" };
+    },
+  });
+  try {
+    first.start(requestId, thread, undefined, {
+      name: "Release notes", timeZone: "UTC", sourceIds: [], webSources: urls.map((url) => ({ url })),
+    });
+    for (let attempt = 0; attempt < 100 && !first.getRun(thread, requestId)?.web?.length; attempt++) await setTimeout(5);
+    assert.deepEqual(first.getRun(thread, requestId)?.web?.map(({ url }) => url), [urls[1]]);
+    assert.equal(first.getRun(thread, requestId)?.status, "running");
+  } finally {
+    await first.close();
+  }
+
+  const fetched: string[] = [];
+  const restored = openBriefings({
+    ...options,
+    async readWebSource(url) {
+      fetched.push(url);
+      return { url, status: "available", excerpt: "After restart" };
+    },
+  });
+  try {
+    restored.resume();
+    await result(restored, thread, requestId);
+    assert.deepEqual(fetched, [urls[0]]);
+    assert.deepEqual(restored.completedRun(thread, requestId)?.web?.map(({ url, excerpt }) => [url, excerpt]), [
+      [urls[0], "After restart"], [urls[1], "Before restart"],
+    ]);
+  } finally {
+    await restored.close();
+  }
+});
+
 test("Calendar briefing uses read-only OAuth and saves paginated, partial, and empty results", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "66-calendar-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

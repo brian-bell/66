@@ -25,6 +25,8 @@ type Pull = {
   requested_teams?: { slug?: string; organization?: { login?: string } }[] | null;
 };
 
+export const defaultGitHubPreferences: GitHubPreferences = { login: "", teams: [] };
+
 export type GitHubCredentials = { appId: string; privateKeyPath: string };
 
 class GitHubFailure extends Error {
