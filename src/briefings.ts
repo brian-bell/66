@@ -6,6 +6,7 @@ import {
 import { briefingActivity } from "./briefing-activity.ts";
 import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
 import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
+import { openMorningRoutine } from "./morning-routine.ts";
 import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
 import { openGitHub, type GitHubCredentials } from "./github-briefing.ts";
 import { GoogleConnectionRequired, openGoogle } from "./google.ts";
@@ -107,7 +108,7 @@ export function openBriefings(options: OpenOptions) {
   const list = database.prepare(`
     SELECT value FROM briefing_runs WHERE conversation_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 20
   `);
-  const history = database.prepare("SELECT value FROM briefing_runs ORDER BY requested_at DESC, rowid DESC");
+  const history = database.prepare("SELECT value FROM briefing_runs ORDER BY requested_at DESC, rowid DESC LIMIT ?");
   const unfinished = database.prepare(`
     SELECT value, preferences FROM briefing_runs
     WHERE json_extract(value, '$.status') = 'running' OR json_extract(value, '$.summary.status') = 'pending'
@@ -132,6 +133,26 @@ export function openBriefings(options: OpenOptions) {
     const { login, teams } = JSON.parse(String(saved.value)) as GitHubPreferences;
     return { login, teams };
   }
+
+  function calendarSettings() {
+    return { ...settings(), google: google.calendar.status() };
+  }
+
+  function gmailSettings() {
+    return { query: gmailQuery(), google: google.gmail.status() };
+  }
+
+  function githubSettings() {
+    return { ...githubPreferences(), credentials: github.status };
+  }
+
+  function activity(limit = -1) {
+    return history.all(limit).map(({ value }) => briefingActivity(JSON.parse(String(value)) as BriefingRun));
+  }
+
+  const routine = openMorningRoutine(database, () => ({
+    calendar: calendarSettings(), gmail: gmailSettings(), github: githubSettings(),
+  }), now, () => activity(5));
 
   async function saveSummary(run: CompletedBriefing) {
     if (!options.summarize || run.summary?.status !== "pending" || stop.signal.aborted) return;
@@ -197,23 +218,26 @@ export function openBriefings(options: OpenOptions) {
 
   return {
     google,
-    settings() {
-      return { ...settings(), google: google.calendar.status() };
-    },
+    routine,
+    settings: calendarSettings,
     saveSettings(preferences: CalendarPreferences) {
-      saveSettings.run(JSON.stringify(preferences));
-      return { ...preferences, google: google.calendar.status() };
+      database.exec("BEGIN IMMEDIATE");
+      try {
+        saveSettings.run(JSON.stringify(preferences));
+        routine.updateTimeZone(preferences.timeZone);
+        database.exec("COMMIT");
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
+      return calendarSettings();
     },
-    gmailSettings() {
-      return { query: gmailQuery(), google: google.gmail.status() };
-    },
+    gmailSettings,
     saveGmailSettings(query: string) {
       saveGmailQuery.run(query);
       return { query, google: google.gmail.status() };
     },
-    githubSettings() {
-      return { ...githubPreferences(), credentials: github.status };
-    },
+    githubSettings,
     saveGitHubSettings(preferences: GitHubPreferences) {
       saveGitHub.run(JSON.stringify(preferences));
       return { ...preferences, credentials: github.status };
@@ -234,9 +258,7 @@ export function openBriefings(options: OpenOptions) {
     list(conversationId: number): BriefingRun[] {
       return list.all(conversationId).map(({ value }) => JSON.parse(String(value)) as BriefingRun);
     },
-    activity() {
-      return history.all().map(({ value }) => briefingActivity(JSON.parse(String(value)) as BriefingRun));
-    },
+    activity,
     getRun(conversationId: number, requestId: string): BriefingRun | undefined {
       const row = readRun.get(requestId);
       const run = row && JSON.parse(String(row.value)) as BriefingRun;

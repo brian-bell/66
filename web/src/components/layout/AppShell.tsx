@@ -29,7 +29,9 @@ function Navigation({ className, onNavigate }: { className: string; onNavigate?:
       <Link to="/chat" onClick={onNavigate} activeProps={{ className: "active" }}>
         <span className="nav-icon" aria-hidden="true"><MessageCircle /></span><span>Chat</span>
       </Link>
-      <button disabled title="Routines unavailable"><span className="nav-icon" aria-hidden="true"><CalendarClock /></span><span>Routines</span></button>
+      <Link to="/routines" onClick={onNavigate} activeProps={{ className: "active" }}>
+        <span className="nav-icon" aria-hidden="true"><CalendarClock /></span><span>Routines</span>
+      </Link>
       <Link to="/activity" onClick={onNavigate} activeProps={{ className: "active" }}>
         <span className="nav-icon" aria-hidden="true"><Activity /></span><span>Activity</span>
       </Link>

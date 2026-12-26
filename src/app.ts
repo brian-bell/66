@@ -17,6 +17,7 @@ import {
 import { validCalendarPreferences, type Briefings } from "./briefings.ts";
 import { validGitHubPreferences } from "./github-briefing.ts";
 import { GoogleConnectionRequired } from "./google.ts";
+import { registerRoutineRoutes } from "./routine-routes.ts";
 import { registerWeb } from "./web.ts";
 
 export const host = "127.0.0.1";
@@ -129,6 +130,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
 }
 
 function registerBriefings(app: FastifyInstance, briefings: Briefings, session: PiSession, findThread: ResolveThread) {
+  registerRoutineRoutes(app, briefings.routine, session);
   app.get("/api/activity", () => briefings.activity());
   app.get("/api/settings/calendar", () => briefings.settings());
   app.post<{ Body: CalendarPreferences }>("/api/settings/calendar", {

@@ -3,6 +3,8 @@ import { useLocation } from "@tanstack/react-router";
 import type { FormEvent } from "react";
 import { maxGmailQueryLength, type CalendarSettings, type GmailSettings } from "../../../../shared/contracts/briefing.ts";
 import { calendarSettings, connectGmail, connectGoogle, gmailSettings, saveCalendarSettings, saveGmailSettings } from "../../api/briefing.ts";
+import { morningRoutine } from "../../api/routine.ts";
+import { occurrenceLabel } from "../routines/occurrenceLabel.ts";
 import { GitHubConnection } from "./GitHubConnection.tsx";
 
 const connectionLabels = {
@@ -17,7 +19,10 @@ function CalendarForm({ settings }: { settings: CalendarSettings }) {
   const save = useMutation({
     mutationFn: saveCalendarSettings,
     networkMode: "always",
-    onSuccess: (next) => client.setQueryData(calendarSettings.queryKey, next),
+    onSuccess: (next) => {
+      client.setQueryData(calendarSettings.queryKey, next);
+      void client.invalidateQueries({ queryKey: morningRoutine.queryKey });
+    },
   });
 
   function savePreferences(event: FormEvent<HTMLFormElement>) {
@@ -95,6 +100,7 @@ function GmailConnection({ outcome }: { outcome: string | null }) {
 
 export function Connections() {
   const { data: settings, isError, refetch } = useQuery(calendarSettings);
+  const { data: routine } = useQuery(morningRoutine);
   const search = useLocation({ select: (location) => location.searchStr });
   const params = new URLSearchParams(search);
   const gmailOutcome = params.get("service") === "gmail" ? params.get("google") : null;
@@ -109,6 +115,14 @@ export function Connections() {
     <main id="main" className="chat-scroll" tabIndex={-1}>
       <div className="chat-content connections">
         <h2>Connections</h2>
+        {routine?.status === "enabled" && <div className="briefing-summary">
+          <div>
+            <p>Morning briefing is enabled. Saving changes here updates its sources. Changing the time zone also moves the next occurrence.</p>
+            {routine.nextAt && <p>Next occurrence <time dateTime={routine.nextAt}>
+              {occurrenceLabel(routine.nextAt, routine.timeZone)}
+            </time> · {routine.timeZone}</p>}
+          </div>
+        </div>}
         {isError && <p role="alert">Couldn’t load connections. <button type="button" onClick={() => void refetch()}>Try again</button></p>}
         {settings && (
           <section className="briefing-result" aria-labelledby="calendar-connection">

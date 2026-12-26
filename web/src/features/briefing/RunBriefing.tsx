@@ -3,11 +3,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { CalendarDays } from "lucide-react";
 import { useRef } from "react";
 import { briefingRuns, startBriefing } from "../../api/briefing.ts";
+import { morningRoutine } from "../../api/routine.ts";
 import { conversationsQuery } from "../../api/chat.ts";
 
 const pendingKey = "66:briefing:pending";
 
-export function RunBriefing({ onStart, className = "briefing-button" }: { onStart?: () => void; className?: string }) {
+export function RunBriefing({ onStart, className = "briefing-button", label = "Run briefing" }: {
+  onStart?: () => void; className?: string; label?: string;
+}) {
   const requestId = useRef<string>(undefined);
   const navigate = useNavigate();
   const client = useQueryClient();
@@ -22,6 +25,7 @@ export function RunBriefing({ onStart, className = "briefing-button" }: { onStar
       });
       void client.invalidateQueries({ queryKey: query.queryKey });
       void client.invalidateQueries({ queryKey: conversationsQuery.queryKey });
+      void client.invalidateQueries({ queryKey: morningRoutine.queryKey });
     },
   });
 
@@ -51,7 +55,7 @@ export function RunBriefing({ onStart, className = "briefing-button" }: { onStar
   return (
     <>
       <button className={className} type="button" onClick={runBriefing} disabled={start.isPending}>
-        <CalendarDays /> {start.isPending ? "Starting briefing…" : "Run briefing"}
+        <CalendarDays /> {start.isPending ? "Starting briefing…" : label}
       </button>
       {start.isError && <p role="alert">Couldn’t start the briefing. Try again.</p>}
     </>

@@ -90,7 +90,7 @@ test("renders the shell, streams Markdown, and exports the durable conversation"
     await page.keyboard.press("Enter");
     const drawer = page.getByRole("dialog", { name: "Navigation" });
     await expect(drawer.getByRole("button", { name: "Close navigation" })).toBeFocused();
-    await expect(drawer.getByRole("button", { name: "Routines" })).toBeDisabled();
+    await expect(drawer.getByRole("link", { name: "Routines" })).toHaveAttribute("href", "/routines");
     await expect(drawer.getByRole("link", { name: "New chat" })).toHaveAttribute("href", "/chat/new");
     await expect(drawer.getByRole("link", { name: "Connections" })).toHaveAttribute("href", "/settings/connections");
     const thread = drawer.getByRole("link", { name: "Conversation" });
@@ -538,4 +538,53 @@ test("briefs Calendar, Gmail, and GitHub and generates an editable reply only on
   await suggestion.fill("Thanks. Tuesday works for me.");
   await expect(suggestion).toHaveValue("Thanks. Tuesday works for me.");
   expect(service.questions).toHaveLength(1);
+});
+
+test("previews, saves, enables and pauses the morning briefing schedule", async ({ page, service }) => {
+  await page.goto(service.url + "/activity");
+  await page.getByRole("link", { name: "Routines", exact: true }).click();
+  await page.getByRole("main").getByRole("link", { name: /Morning briefing/ }).click();
+  await expect(page.getByRole("heading", { name: "Morning briefing" })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Monday" })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Sunday" })).not.toBeChecked();
+  await page.getByRole("button", { name: "Run once" }).click();
+  await expect(page.getByRole("heading", { name: "Morning briefing" })).toBeVisible();
+  await expect(page.getByText("Saved summary for 0 calendar events.")).toBeVisible();
+
+  await page.getByRole("link", { name: "Routines", exact: true }).click();
+  await page.getByRole("main").getByRole("link", { name: /Morning briefing/ }).click();
+  const enable = page.getByRole("button", { name: "Enable schedule" });
+  await page.getByRole("button", { name: "Save schedule" }).click();
+  await expect(page.getByText("Schedule saved.")).toBeVisible();
+  await expect(enable).toBeDisabled();
+  await page.getByRole("link", { name: "Edit connections and time zone" }).click();
+  await page.getByLabel("Briefing time zone").fill("America/New_York");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Settings saved.", { exact: true })).toBeVisible();
+  await page.getByLabel("GitHub username").fill("brian");
+  await page.getByRole("button", { name: "Save GitHub settings" }).click();
+  await expect(page.getByText("GitHub settings saved.")).toBeVisible();
+
+  await page.getByRole("link", { name: "Routines", exact: true }).click();
+  await page.getByRole("main").getByRole("link", { name: /Morning briefing/ }).click();
+  const upcoming = page.getByRole("region", { name: "Upcoming dates" });
+  await expect(upcoming.locator("time").first()).toHaveAttribute("datetime", "2026-03-09T12:00:00Z");
+  await enable.click();
+  await expect(page.getByText("Schedule enabled.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Current schedule" }).locator("time"))
+    .toHaveAttribute("datetime", "2026-03-09T12:00:00Z");
+
+  await page.getByLabel(/Local time/).fill("09:30");
+  await expect(upcoming.locator("time").first()).toHaveAttribute("datetime", "2026-03-09T13:30:00Z");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("region", { name: "Current schedule" }).locator("time"))
+    .toHaveAttribute("datetime", "2026-03-09T13:30:00Z");
+  await page.getByRole("button", { name: "Pause schedule" }).click();
+  await expect(page.getByText("Schedule paused.")).toBeVisible();
+  await service.restart();
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Current schedule" })).toContainText("No scheduled run");
+  await expect(page.getByRole("link", { name: "Open conversation" })).toBeVisible();
+  await page.getByRole("button", { name: "Resume schedule" }).click();
+  await expect(page.getByText("Schedule enabled.")).toBeVisible();
 });
