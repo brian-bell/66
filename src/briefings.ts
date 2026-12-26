@@ -3,9 +3,11 @@ import {
   maxCalendarIdLength, maxCalendars, type BriefingRun, type CalendarPreferences, type CalendarResult, type GitHubPreferences,
   type GmailResult,
 } from "../shared/contracts/briefing.ts";
+import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import { briefingActivity } from "./briefing-activity.ts";
 import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
 import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
+import { hostTransaction, openRoutineDispatches, type BriefingDispatch, type RoutineWake } from "./routine-dispatch.ts";
 import { openMorningRoutine } from "./morning-routine.ts";
 import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
 import { openGitHub, type GitHubCredentials } from "./github-briefing.ts";
@@ -14,6 +16,8 @@ import { GoogleConnectionRequired, openGoogle } from "./google.ts";
 const githubTimeoutMs = 5 * 60_000;
 const runLifetimeMs = 2 * githubTimeoutMs;
 const runTimeoutMs = 35_000;
+const defaultCatchUpMs = 2 * 60 * 60_000;
+const wakeCheckMs = 30_000;
 
 export function validCalendarPreferences({ calendarIds, timeZone }: CalendarPreferences) {
   if (!Array.isArray(calendarIds) || !calendarIds.length || calendarIds.length > maxCalendars ||
@@ -38,6 +42,9 @@ type OpenOptions = {
   fetch?: typeof globalThis.fetch;
   now?: () => Date;
   onError?: () => void;
+  onScheduleError?: () => void;
+  armRoutineWake?: (wake: RoutineWake | null) => Promise<void>;
+  catchUpMs?: number;
   draftReply?: DraftReply;
   summarize?: SummarizeBriefing;
 };
@@ -108,7 +115,17 @@ export function openBriefings(options: OpenOptions) {
   const list = database.prepare(`
     SELECT value FROM briefing_runs WHERE conversation_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 20
   `);
-  const history = database.prepare("SELECT value FROM briefing_runs ORDER BY requested_at DESC, rowid DESC LIMIT ?");
+  const dispatches = openRoutineDispatches(database);
+  const history = database.prepare(`
+    SELECT r.value, d.scheduled_at, r.request_id, r.conversation_id, d.time_zone, d.status, d.reason,
+           COALESCE(d.scheduled_at, r.requested_at) AS sort_at, r.rowid AS sort_id
+    FROM briefing_runs r LEFT JOIN routine_dispatches d ON d.request_id = r.request_id
+    UNION ALL
+    SELECT NULL, d.scheduled_at, d.request_id, d.conversation_id, d.time_zone, d.status, d.reason, d.scheduled_at, d.rowid
+    FROM routine_dispatches d
+    WHERE NOT EXISTS (SELECT 1 FROM briefing_runs r WHERE r.request_id = d.request_id)
+    ORDER BY sort_at DESC, sort_id DESC LIMIT ?
+  `);
   const unfinished = database.prepare(`
     SELECT value, preferences FROM briefing_runs
     WHERE json_extract(value, '$.status') = 'running' OR json_extract(value, '$.summary.status') = 'pending'
@@ -116,6 +133,8 @@ export function openBriefings(options: OpenOptions) {
   const now = options.now ?? (() => new Date());
   const active = new Map<string, Promise<void>>();
   const stop = new AbortController();
+  let wakeCheck: ReturnType<typeof setInterval> | undefined;
+  let arms = Promise.resolve();
 
   function settings(): CalendarPreferences {
     const saved = readSettings.get();
@@ -146,13 +165,19 @@ export function openBriefings(options: OpenOptions) {
     return { ...githubPreferences(), credentials: github.status };
   }
 
-  function activity(limit = -1) {
-    return history.all(limit).map(({ value }) => briefingActivity(JSON.parse(String(value)) as BriefingRun));
+  function activity(limit = -1): BriefingActivity[] {
+    return history.all(limit).map(({ value, scheduled_at, request_id, conversation_id, time_zone, status, reason }) =>
+      value ? briefingActivity(JSON.parse(String(value)) as BriefingRun, scheduled_at ? String(scheduled_at) : undefined)
+        : {
+          requestId: String(request_id), conversationId: Number(conversation_id), scheduledAt: String(scheduled_at),
+          timeZone: String(time_zone), status: status === "skipped" ? "skipped" : "queued",
+          reason: reason ? String(reason) : undefined,
+        });
   }
 
   const routine = openMorningRoutine(database, () => ({
     calendar: calendarSettings(), gmail: gmailSettings(), github: githubSettings(),
-  }), now, () => activity(5));
+  }), now, () => activity(5), dispatches);
 
   async function saveSummary(run: CompletedBriefing) {
     if (!options.summarize || run.summary?.status !== "pending" || stop.signal.aborted) return;
@@ -216,20 +241,56 @@ export function openBriefings(options: OpenOptions) {
     active.set(run.requestId, pending);
   }
 
+  function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch): BriefingRun {
+    const previous = readRun.get(requestId);
+    if (previous) return JSON.parse(String(previous.value)) as BriefingRun;
+    const calendar = settings();
+    const timeZone = dispatch?.timeZone ?? calendar.timeZone;
+    const preferences = { ...calendar, timeZone, gmailQuery: gmailQuery(), github: githubPreferences() };
+    const requestedAt = now().toISOString();
+    const run = {
+      requestId, conversationId, requestedAt, timeZone,
+      date: briefingDate(dispatch?.scheduledAt ?? requestedAt, timeZone), status: "running",
+    } satisfies BriefingRun;
+    insertRun.run(requestId, conversationId, requestedAt, JSON.stringify(preferences), JSON.stringify(run));
+    launch(run, preferences);
+    return run;
+  }
+
+  function scanSchedule(expected?: RoutineWake) {
+    if (stop.signal.aborted) return;
+    const claim = routine.claimDue(options.catchUpMs ?? defaultCatchUpMs, expected);
+    if (!claim) return;
+    if (claim.dispatch) {
+      const dispatch = claim.dispatch;
+      start(dispatch.requestId, dispatch.conversationId, dispatch);
+      dispatches.acknowledge(dispatch.requestId);
+    }
+    const arm = options.armRoutineWake;
+    if (arm) {
+      arms = arms.then(() => stop.signal.aborted ? undefined : arm(claim.wake))
+        .catch(() => options.onScheduleError?.());
+    }
+  }
+
+  function checkSchedule(expected?: RoutineWake) {
+    try {
+      scanSchedule(expected);
+    } catch {
+      options.onScheduleError?.();
+    }
+  }
+
   return {
     google,
     routine,
     settings: calendarSettings,
     saveSettings(preferences: CalendarPreferences) {
-      database.exec("BEGIN IMMEDIATE");
-      try {
+      hostTransaction(database, () => {
         saveSettings.run(JSON.stringify(preferences));
         routine.updateTimeZone(preferences.timeZone);
-        database.exec("COMMIT");
-      } catch (error) {
-        database.exec("ROLLBACK");
-        throw error;
-      }
+      });
+      checkSchedule();
       return calendarSettings();
     },
     gmailSettings,
@@ -242,19 +303,7 @@ export function openBriefings(options: OpenOptions) {
       saveGitHub.run(JSON.stringify(preferences));
       return { ...preferences, credentials: github.status };
     },
-    start(requestId: string, conversationId: number): BriefingRun {
-      const previous = readRun.get(requestId);
-      if (previous) return JSON.parse(String(previous.value)) as BriefingRun;
-      const preferences = { ...settings(), gmailQuery: gmailQuery(), github: githubPreferences() };
-      const requestedAt = now().toISOString();
-      const run = {
-        requestId, conversationId, requestedAt, timeZone: preferences.timeZone,
-        date: briefingDate(requestedAt, preferences.timeZone), status: "running",
-      } satisfies BriefingRun;
-      insertRun.run(requestId, conversationId, requestedAt, JSON.stringify(preferences), JSON.stringify(run));
-      launch(run, preferences);
-      return run;
-    },
+    start,
     list(conversationId: number): BriefingRun[] {
       return list.all(conversationId).map(({ value }) => JSON.parse(String(value)) as BriefingRun);
     },
@@ -284,15 +333,22 @@ export function openBriefings(options: OpenOptions) {
       if (google.gmail.grantId() !== grant) throw new GoogleConnectionRequired("connect");
       return { text: await options.draftReply({ subject: candidate.subject, excerpt }, signal) };
     },
+    checkSchedule,
     resume() {
       for (const row of unfinished.all()) {
         launch(JSON.parse(String(row.value)) as BriefingRun, JSON.parse(String(row.preferences)) as RunPreferences);
       }
+      checkSchedule();
+      if (options.armRoutineWake && !wakeCheck) {
+        wakeCheck = setInterval(checkSchedule, wakeCheckMs);
+        wakeCheck.unref();
+      }
     },
     async close() {
       stop.abort();
+      clearInterval(wakeCheck);
       github.close();
-      await Promise.all([google.close(), ...active.values()]);
+      await Promise.all([arms, google.close(), ...active.values()]);
       database.close();
     },
   };

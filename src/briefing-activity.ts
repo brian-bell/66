@@ -1,9 +1,9 @@
 import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import type { BriefingRun } from "../shared/contracts/briefing.ts";
 
-export function briefingActivity(run: BriefingRun): BriefingActivity {
+export function briefingActivity(run: BriefingRun, scheduledAt?: string): BriefingActivity {
   const { requestId, conversationId, requestedAt, timeZone } = run;
-  const entry = { requestId, conversationId, requestedAt, timeZone };
+  const entry = { requestId, conversationId, requestedAt, timeZone, scheduledAt };
   if (run.status !== "completed") {
     return { ...entry, status: run.status, reason: run.status === "interrupted" ? "Collection stopped" : undefined };
   }

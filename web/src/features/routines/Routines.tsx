@@ -135,7 +135,7 @@ function ScheduleForm({ routine }: { routine: MorningRoutine }) {
         <div>
           <h3>{states[routine.status]}</h3>
           <p className="muted"><NextRun routine={routine} /></p>
-          <p className="muted">Automatic delivery will be available when the scheduler is added.</p>
+          {routine.status === "enabled" && <p className="muted">66 checks for missed runs when the host wakes up.</p>}
         </div>
         <RunBriefing label="Run once" />
       </section>

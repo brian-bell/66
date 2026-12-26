@@ -19,6 +19,12 @@ if (!/^\d+$/.test(rawPort) || port < 1 || port > 65535) {
   throw new Error("PORT must be an integer from 1 to 65535");
 }
 
+const rawCatchUpMinutes = process.env.BRIEFING_CATCH_UP_MINUTES;
+const catchUpMs = rawCatchUpMinutes === undefined ? undefined : Number(rawCatchUpMinutes) * 60_000;
+if (rawCatchUpMinutes !== undefined && (!/^\d+$/.test(rawCatchUpMinutes) || !Number.isSafeInteger(catchUpMs) || catchUpMs! <= 0)) {
+  throw new Error("BRIEFING_CATCH_UP_MINUTES must be a positive whole number of minutes");
+}
+
 const ownerToken = required("OWNER_TOKEN", /^[A-Za-z0-9_-]{32,}$/);
 const google = process.env.GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_SECRET ? {
   clientId: required("GOOGLE_CLIENT_ID", /^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/),
@@ -41,7 +47,8 @@ const stateDirectory = resolve(process.env.STATE_DIRECTORY ?? "data");
 await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
 const piPath = join(stateDirectory, "pi.sqlite");
 let briefings: Briefings;
-const session = await openPiSession(piPath, models, model, (id, runId) => briefings.completedRun(id, runId));
+const session = await openPiSession(piPath, models, model,
+  (id, runId) => briefings.completedRun(id, runId), (wake) => briefings.checkSchedule(wake));
 const developmentOrigin = process.argv.includes("--web-dev") ? "http://127.0.0.1:5166" : undefined;
 briefings = openBriefings({
   path: `${piPath}.host.sqlite`,
@@ -54,6 +61,9 @@ briefings = openBriefings({
   } : undefined,
   draftReply,
   summarize: session.summarizeBriefing,
+  armRoutineWake: session.armRoutineWake,
+  catchUpMs,
+  onScheduleError: () => app.log.error("Could not process the briefing schedule"),
   onError: () => app.log.error("Could not persist briefing result"),
 });
 const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings });

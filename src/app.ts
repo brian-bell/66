@@ -130,7 +130,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
 }
 
 function registerBriefings(app: FastifyInstance, briefings: Briefings, session: PiSession, findThread: ResolveThread) {
-  registerRoutineRoutes(app, briefings.routine, session);
+  registerRoutineRoutes(app, briefings, session);
   app.get("/api/activity", () => briefings.activity());
   app.get("/api/settings/calendar", () => briefings.settings());
   app.post<{ Body: CalendarPreferences }>("/api/settings/calendar", {

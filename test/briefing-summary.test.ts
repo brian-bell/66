@@ -8,13 +8,17 @@ import { setTimeout } from "node:timers/promises";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { openBriefings } from "../src/briefings.ts";
+import { gitHubFixture } from "./fixtures/github.ts";
 import { openPiSession } from "../src/pi-session.ts";
 
-test("a persisted Pi summary is reconciled when 66 stops before saving its result", async (t) => {
+test("a scheduled briefing’s persisted Pi summary is reconciled when 66 stops before saving its result", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "66-summary-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const piPath = join(directory, "pi.sqlite");
+  let now = new Date("2026-12-26T07:00:00Z");
+  const github = gitHubFixture(join(directory, "github.pem"));
   const config = {
+    now: () => now, github: github.credentials, fetch: async () => new Response(null, { status: 403 }),
     path: piPath + ".host.sqlite", keyPath: join(directory, "google.key"), redirectUri: "http://127.0.0.1:3066",
   };
   const models = createModels();
@@ -34,11 +38,18 @@ test("a persisted Pi summary is reconciled when 66 stops before saving its resul
     },
   });
   let threadId: number;
-  const requestId = randomUUID();
+  let requestId: string;
   try {
     session.resume();
     threadId = await session.briefingThread();
-    first.start(requestId, threadId);
+    first.saveSettings({ calendarIds: ["primary"], timeZone: "UTC" });
+    first.saveGitHubSettings({ login: "owner", teams: [] });
+    const schedule = { weekdays: [6], localTime: "08:00" };
+    await first.routine.save(schedule, first.routine.preview(schedule).version, false, async () => threadId);
+    await first.routine.save(schedule, first.routine.preview(schedule).version, true, async () => threadId);
+    now = new Date("2026-12-26T08:00:20Z");
+    first.checkSchedule();
+    requestId = first.activity()[0]!.requestId;
     await Promise.race([
       reachedPi.promise,
       setTimeout(2000, undefined, { ref: false }).then(() => assert.fail("Pi did not produce the summary")),
@@ -65,6 +76,8 @@ test("a persisted Pi summary is reconciled when 66 stops before saving its resul
     });
     assert.equal(faux.state.callCount, 1);
     assert.equal(second.list(threadId).length, 1);
+    assert.equal(second.activity().length, 1);
+    assert.ok(second.activity()[0]?.scheduledAt);
     assert.equal((await restored.listThreads()).conversations.length, 2);
 
     const failedId = randomUUID();

@@ -2,17 +2,19 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { RoutineSources } from "../shared/contracts/routine.ts";
+import { openRoutineDispatches } from "../src/routine-dispatch.ts";
 import { openMorningRoutine, RoutineConflict } from "../src/morning-routine.ts";
 
 test("schedule changes require a current preview and resuming starts from the current time", async () => {
   using database = new DatabaseSync(":memory:");
+  database.exec("CREATE TABLE briefing_runs (request_id TEXT PRIMARY KEY)");
   let time = new Date("2026-03-06T12:00:00Z");
   const sources: RoutineSources = {
     calendar: { google: "unconfigured", calendarIds: ["primary"], timeZone: "America/New_York" },
     gmail: { google: "unconfigured", query: "is:unread" },
     github: { credentials: "missing", login: "", teams: [] },
   };
-  const routine = openMorningRoutine(database, () => sources, () => time, () => []);
+  const routine = openMorningRoutine(database, () => sources, () => time, () => [], openRoutineDispatches(database));
   const { schedule } = routine.get();
   let resolutions = 0;
   const conversation = async () => { resolutions++; return 42; };

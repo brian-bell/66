@@ -12,6 +12,7 @@ type ChatService = {
   url: string;
   questions: string[];
   releaseReply: () => void;
+  setBriefingTime: (instant: string) => void;
   restart: () => Promise<void>;
 };
 
@@ -57,6 +58,7 @@ const test = base.extend<{ service: ChatService; saveTestKey: boolean }>({
         url,
         questions,
         releaseReply: () => child?.send({ finish: true }),
+        setBriefingTime: (briefingTime) => child?.send({ briefingTime }),
         restart: async () => {
           await stop();
           await start(false);
@@ -561,7 +563,7 @@ test("previews, saves, enables and pauses the morning briefing schedule", async 
   await page.getByLabel("Briefing time zone").fill("America/New_York");
   await page.getByRole("button", { name: "Save settings" }).click();
   await expect(page.getByText("Settings saved.", { exact: true })).toBeVisible();
-  await page.getByLabel("GitHub username").fill("brian");
+  await page.getByLabel("GitHub username").fill("owner");
   await page.getByRole("button", { name: "Save GitHub settings" }).click();
   await expect(page.getByText("GitHub settings saved.")).toBeVisible();
 
@@ -587,4 +589,16 @@ test("previews, saves, enables and pauses the morning briefing schedule", async 
   await expect(page.getByRole("link", { name: "Open conversation" })).toBeVisible();
   await page.getByRole("button", { name: "Resume schedule" }).click();
   await expect(page.getByText("Schedule enabled.")).toBeVisible();
+
+  await page.getByRole("link", { name: "Activity", exact: true }).click();
+  service.setBriefingTime("2026-03-10T14:00:00Z");
+  const activity = page.getByRole("list", { name: "Briefing runs" }).getByRole("listitem");
+  await expect(activity).toHaveCount(3);
+  await expect(activity.nth(0)).toContainText("Scheduled");
+  await expect(activity.nth(0)).toContainText("Started");
+  await expect(activity.nth(1)).toContainText("Skipped · Outside catch-up window");
+  await expect(activity.nth(1).getByRole("link")).toHaveCount(0);
+  await expect(activity.nth(2)).toContainText("Manual");
+  await activity.nth(0).getByRole("link", { name: /Open result/ }).click();
+  await expect(page.locator("article.briefing-result")).toContainText("Saved summary for 0 calendar events.");
 });

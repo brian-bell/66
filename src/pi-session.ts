@@ -11,6 +11,8 @@ import type { BriefingReference } from "../shared/contracts/briefing.ts";
 import {
   briefingFollowUps, briefingSnapshot, BriefingQuestion, summaryInstructions, type ReadBriefing, type SummarizeBriefing,
 } from "./briefing-context.ts";
+import { createRoutineWakeExtension } from "./pi-routine-wake.ts";
+import type { RoutineWake } from "./routine-dispatch.ts";
 import { requestTimeoutMs } from "./gateway.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -104,7 +106,8 @@ function openThread(conversation: Conversation, model: ModelRef, followUps: Retu
   };
 }
 
-export async function openPiSession(path: string, models: Models, model: ModelRef, readBriefing: ReadBriefing = () => undefined) {
+export async function openPiSession(path: string, models: Models, model: ModelRef, readBriefing: ReadBriefing = () => undefined,
+  onRoutineWake: (wake: RoutineWake) => void = () => {}) {
   const lock = new DatabaseSync(`${path}.writer.sqlite`);
   try {
     lock.exec("BEGIN EXCLUSIVE");
@@ -118,6 +121,8 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     const registry = createRegistry();
     const followUps = briefingFollowUps(readBriefing);
     registry.install(followUps);
+    const routineWake = createRoutineWakeExtension(onRoutineWake);
+    registry.install(routineWake.extension);
     const harness = await Harness.open(storage, {
       models,
       registry,
@@ -181,6 +186,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       return {
         ...openThread(root, model, followUps),
         resume: () => harness.resume(),
+        armRoutineWake: (wake: RoutineWake | null) => routineWake.arm(harness, root, wake),
         closed: harness.closed,
         async getThread(id: number) {
           const record = await harness.commit((tx) => tx.conversation(id as ConversationId), context);

@@ -23,7 +23,8 @@ function conflict(error: unknown, reply: FastifyReply) {
   return reply.code(409).send({ error: error.message });
 }
 
-export function registerRoutineRoutes(app: FastifyInstance, routine: Briefings["routine"], session: PiSession) {
+export function registerRoutineRoutes(app: FastifyInstance, briefings: Briefings, session: PiSession) {
+  const { routine } = briefings;
   app.get(path, () => routine.get());
   app.post<{ Body: Schedule }>(`${path}/preview`, {
     bodyLimit: 1024, schema: { body: scheduleSchema },
@@ -39,7 +40,9 @@ export function registerRoutineRoutes(app: FastifyInstance, routine: Briefings["
     } },
   }, async ({ body }, reply) => {
     try {
-      return await routine.save(ordered(body.schedule), body.version, body.enable, () => session.briefingThread());
+      await routine.save(ordered(body.schedule), body.version, body.enable, () => session.briefingThread());
+      briefings.checkSchedule();
+      return routine.get();
     } catch (error) {
       return conflict(error, reply);
     }
@@ -53,7 +56,9 @@ export function registerRoutineRoutes(app: FastifyInstance, routine: Briefings["
     } },
   }, ({ body }, reply) => {
     try {
-      return routine.pause(body.revision);
+      routine.pause(body.revision);
+      briefings.checkSchedule();
+      return routine.get();
     } catch (error) {
       return conflict(error, reply);
     }

@@ -38,7 +38,7 @@ export const briefingRuns = (threadId: number) => queryOptions({
 export const briefingActivity = queryOptions({
   queryKey: ["briefing-activity"],
   queryFn: async ({ signal }) => readJson<BriefingActivity[]>(await apiFetch("/api/activity", { signal })),
-  refetchInterval: (query) => query.state.data?.some(({ status }) => status === "running") ? 1000 : 5000,
+  refetchInterval: (query) => query.state.data?.some(({ status }) => status === "running" || status === "queued") ? 1000 : 5000,
 });
 
 export const briefingRun = (threadId: number, requestId: string) => queryOptions({

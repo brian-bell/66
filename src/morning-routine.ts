@@ -2,16 +2,18 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import type { MorningRoutine, RoutineSources, Schedule, SchedulePreview } from "../shared/contracts/routine.ts";
+import { hostTransaction, openRoutineDispatches, type RoutineWake } from "./routine-dispatch.ts";
 import { upcomingOccurrences } from "./routine-recurrence.ts";
 
 type SavedRoutine = Omit<MorningRoutine, "recentRuns">;
 const defaultSchedule: Schedule = { weekdays: [1, 2, 3, 4, 5], localTime: "08:00" };
 const previewCount = 3;
+const earliestDateMs = -8.64e15;
 
 export class RoutineConflict extends Error {}
 
 export function openMorningRoutine(database: DatabaseSync, sources: () => RoutineSources, now: () => Date,
-  recentRuns: () => BriefingActivity[]) {
+  recentRuns: () => BriefingActivity[], dispatches: ReturnType<typeof openRoutineDispatches>) {
   database.exec(`
     CREATE TABLE IF NOT EXISTS briefing_thread (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -73,27 +75,56 @@ export function openMorningRoutine(database: DatabaseSync, sources: () => Routin
     return current;
   }
 
+  function nextWake(routine: SavedRoutine): RoutineWake | null {
+    return routine.status === "enabled" && routine.nextAt ? { revision: routine.revision, dueAt: routine.nextAt } : null;
+  }
+
   return {
+    claimDue(catchUpMs: number, expected?: RoutineWake) {
+      return hostTransaction(database, () => {
+        const previous = saved();
+        const wake = nextWake(previous);
+        if (expected && (wake?.revision !== expected.revision || wake.dueAt !== expected.dueAt)) return;
+        if (!wake || previous.conversationId === null) return { wake: null };
+
+        const time = now().getTime();
+        let due = wake.dueAt;
+        while (Date.parse(due) <= time) {
+          dispatches.enqueue(due, previous.conversationId, previous.timeZone);
+          due = upcomingOccurrences(previous.schedule, previous.timeZone, new Date(due), 1)[0]!;
+        }
+        const next = due === wake.dueAt ? previous : { ...previous, nextAt: due };
+        if (next !== previous) write.run(JSON.stringify(next));
+        const cutoff = new Date(Math.max(earliestDateMs, time - catchUpMs)).toISOString();
+        return { wake: nextWake(next), dispatch: dispatches.newest(new Date(time).toISOString(), cutoff) };
+      });
+    },
     get,
     preview,
     async save(schedule: Schedule, version: string, enabling: boolean, resolveThread: () => Promise<number>) {
-      confirmed(schedule, version, enabling);
+      if (enabling) confirmed(schedule, version, true);
       const conversationId = enabling ? await resolveThread() : saved().conversationId;
-      const current = confirmed(schedule, version, enabling);
-      const previous = saved();
-      const status = enabling ? "enabled" : previous.status;
-      write.run(JSON.stringify({
-        schedule, conversationId, status, timeZone: current.timeZone, revision: previous.revision + 1,
-        nextAt: status === "enabled" ? current.upcoming[0]! : null,
-      } satisfies SavedRoutine));
+      hostTransaction(database, () => {
+        const current = confirmed(schedule, version, enabling);
+        const previous = saved();
+        const status = enabling ? "enabled" : previous.status;
+        write.run(JSON.stringify({
+          schedule, conversationId, status, timeZone: current.timeZone, revision: previous.revision + 1,
+          nextAt: status === "enabled" ? current.upcoming[0]! : null,
+        } satisfies SavedRoutine));
+        dispatches.discardPending("Schedule changed");
+      });
       return get();
     },
     pause(revision: number) {
-      const previous = saved();
-      if (previous.revision !== revision || previous.status !== "enabled") {
-        throw new RoutineConflict("The schedule changed. Review its current state.");
-      }
-      write.run(JSON.stringify({ ...previous, status: "paused", revision: revision + 1, nextAt: null } satisfies SavedRoutine));
+      hostTransaction(database, () => {
+        const previous = saved();
+        if (previous.revision !== revision || previous.status !== "enabled") {
+          throw new RoutineConflict("The schedule changed. Review its current state.");
+        }
+        write.run(JSON.stringify({ ...previous, status: "paused", revision: revision + 1, nextAt: null } satisfies SavedRoutine));
+        dispatches.discardPending("Routine paused");
+      });
       return get();
     },
     updateTimeZone(timeZone: string) {
@@ -101,6 +132,7 @@ export function openMorningRoutine(database: DatabaseSync, sources: () => Routin
       if (previous.revision === 0 || timeZone === previous.timeZone) return;
       const nextAt = previous.status === "enabled" ? upcomingOccurrences(previous.schedule, timeZone, now(), 1)[0]! : null;
       write.run(JSON.stringify({ ...previous, timeZone, nextAt, revision: previous.revision + 1 } satisfies SavedRoutine));
+      dispatches.discardPending("Schedule changed");
     },
   };
 }

@@ -91,9 +91,10 @@ const session = await openPiSession(path, gateway.models, gateway.model, (id, ru
 const redirectUri = `http://${host}:${port}`;
 const github = gitHubFixture(`${path}.github.pem`);
 const google = googleFixture(redirectUri);
+let briefingTime = calendarNow();
 briefings = openBriefings({
   path: `${path}.host.sqlite`, keyPath: `${path}.google.key`, redirectUri,
-  google: googleCredentials, github: github.credentials, now: calendarNow, draftReply: gateway.draftReply,
+  google: googleCredentials, github: github.credentials, now: () => briefingTime, draftReply: gateway.draftReply,
   summarize: session.summarizeBriefing,
   fetch: (url, options) => new URL(String(url)).hostname === "api.github.com" ? github.fetch(url, options) : google(url, options),
 });
@@ -101,6 +102,11 @@ const app = buildApp(Number(port), false, { session, ownerToken: "synthetic-owne
 session.resume();
 briefings.resume();
 await app.listen({ host, port: Number(port) });
+process.on("message", (message: { briefingTime?: string }) => {
+  if (typeof message?.briefingTime !== "string") return;
+  briefingTime = new Date(message.briefingTime);
+  briefings.checkSchedule();
+});
 process.on("SIGTERM", async () => {
   await app.close();
   process.disconnect?.();
