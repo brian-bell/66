@@ -3,6 +3,7 @@ import {
   maxCalendarIdLength, maxCalendars, type BriefingRun, type CalendarPreferences, type CalendarResult, type GitHubPreferences,
   type GmailResult,
 } from "../shared/contracts/briefing.ts";
+import { briefingActivity } from "./briefing-activity.ts";
 import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
 import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
 import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
@@ -106,6 +107,7 @@ export function openBriefings(options: OpenOptions) {
   const list = database.prepare(`
     SELECT value FROM briefing_runs WHERE conversation_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 20
   `);
+  const history = database.prepare("SELECT value FROM briefing_runs ORDER BY requested_at DESC, rowid DESC");
   const unfinished = database.prepare(`
     SELECT value, preferences FROM briefing_runs
     WHERE json_extract(value, '$.status') = 'running' OR json_extract(value, '$.summary.status') = 'pending'
@@ -231,6 +233,14 @@ export function openBriefings(options: OpenOptions) {
     },
     list(conversationId: number): BriefingRun[] {
       return list.all(conversationId).map(({ value }) => JSON.parse(String(value)) as BriefingRun);
+    },
+    activity() {
+      return history.all().map(({ value }) => briefingActivity(JSON.parse(String(value)) as BriefingRun));
+    },
+    getRun(conversationId: number, requestId: string): BriefingRun | undefined {
+      const row = readRun.get(requestId);
+      const run = row && JSON.parse(String(row.value)) as BriefingRun;
+      return run?.conversationId === conversationId ? run : undefined;
     },
     completedRun(conversationId: number, requestId?: string): CompletedBriefing | undefined {
       const row = requestId ? readRun.get(requestId) : latestComplete.get(conversationId);

@@ -129,6 +129,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
 }
 
 function registerBriefings(app: FastifyInstance, briefings: Briefings, session: PiSession, findThread: ResolveThread) {
+  app.get("/api/activity", () => briefings.activity());
   app.get("/api/settings/calendar", () => briefings.settings());
   app.post<{ Body: CalendarPreferences }>("/api/settings/calendar", {
     bodyLimit: 8192,
@@ -194,6 +195,13 @@ function registerBriefings(app: FastifyInstance, briefings: Briefings, session: 
   app.get<{ Params: ThreadParams }>("/api/conversations/:threadId/briefings", async (request, reply) => {
     const thread = await findThread(request);
     return thread ? briefings.list(thread.conversationId) : reply.callNotFound();
+  });
+  app.get<{ Params: ThreadParams & { requestId: string } }>("/api/conversations/:threadId/briefings/:requestId", {
+    schema: { params: { type: "object", properties: { requestId: { type: "string", pattern: requestIdPattern } } } },
+  }, async (request, reply) => {
+    const thread = await findThread(request);
+    const run = thread && briefings.getRun(thread.conversationId, request.params.requestId);
+    return run ?? reply.callNotFound();
   });
   app.post<{ Params: { requestId: string }; Body: { messageId: string } }>("/api/briefings/:requestId/gmail/reply", {
     bodyLimit: 1024,

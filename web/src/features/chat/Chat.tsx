@@ -6,7 +6,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { maxMessageLength, type ChatMessage, type ConversationSummary, type Turn } from "../../../../shared/contracts/chat.ts";
 import type { BriefingReference } from "../../../../shared/contracts/briefing.ts";
-import { briefingRuns } from "../../api/briefing.ts";
+import { briefingRun, briefingRuns } from "../../api/briefing.ts";
 import { ChatRequestError, conversationsQuery, rememberThread, submitTurn } from "../../api/chat.ts";
 import { Banner } from "../../components/ui/Banner.tsx";
 import { blackAndGold } from "../../themes/black-and-gold/theme.ts";
@@ -55,17 +55,22 @@ const threadRoute = getRouteApi("/chat/$threadId");
 
 export function CurrentChat() {
   const thread = threadRoute.useLoaderData();
-  return <Chat key={thread.id} thread={thread} />;
+  const { briefing } = threadRoute.useSearch();
+  return <Chat key={`${thread.id}:${briefing ?? ""}`} thread={thread} linkedBriefingId={briefing} />;
 }
 
 export function NewChat() {
   return <Chat />;
 }
 
-function Chat({ thread }: { thread?: ConversationSummary }) {
+function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; linkedBriefingId?: string }) {
   const threadId = thread?.id;
   const isBriefing = thread?.kind === "briefing";
   const runs = useQuery({ ...briefingRuns(threadId ?? 0), enabled: isBriefing });
+  const linked = useQuery({
+    ...briefingRun(threadId ?? 0, linkedBriefingId ?? ""),
+    enabled: isBriefing && Boolean(linkedBriefingId),
+  });
   const [selectedBriefing, setSelectedBriefing] = useState<BriefingReference>();
   const { transcript, connection, progress } = useChatStream(threadId);
   const { draft, setDraft } = useDraft(thread);
@@ -80,7 +85,7 @@ function Chat({ thread }: { thread?: ConversationSummary }) {
   });
   const scroll = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
-  const pinned = useRef(true);
+  const pinned = useRef(!linkedBriefingId);
 
   const entryId = submit.data?.entryId;
   const acknowledged = entryId !== undefined && !transcript?.messages.some((message) => message.id >= entryId);
@@ -88,8 +93,11 @@ function Chat({ thread }: { thread?: ConversationSummary }) {
   const text = draft.text.trim();
   const latest = runs.data?.find((run) => run.status === "completed");
   const pendingBriefingId = draft.pending?.text === text ? draft.pending?.briefingRequestId : undefined;
-  const activeBriefingId = isBriefing ? selectedBriefing?.requestId ?? pendingBriefingId ?? latest?.requestId : undefined;
-  const activeBriefing = selectedBriefing ?? runs.data?.find(({ requestId }) => requestId === activeBriefingId);
+  const linkedTarget = linked.data?.status === "completed" ? linked.data.requestId : undefined;
+  const defaultTarget = linkedBriefingId ? linkedTarget : pendingBriefingId ?? latest?.requestId;
+  const activeBriefingId = isBriefing ? selectedBriefing?.requestId ?? defaultTarget : undefined;
+  const activeBriefing = selectedBriefing ?? (activeBriefingId === linked.data?.requestId
+    ? linked.data : runs.data?.find(({ requestId }) => requestId === activeBriefingId));
   const blocked = (threadId !== undefined && connection !== "connected") ||
     submit.isPending || busy || (isBriefing && !activeBriefingId);
   const connecting = threadId !== undefined && connection === "connecting";
@@ -163,7 +171,11 @@ function Chat({ thread }: { thread?: ConversationSummary }) {
     setSelectedBriefing(run);
     setDraft((current) => ({ text: current.text }));
     setNotice("");
-    composer.current?.focus();
+    if (!run && linkedBriefingId && threadId !== undefined) {
+      void navigate({ to: "/chat/$threadId", params: { threadId: String(threadId) }, search: {}, replace: true });
+    } else {
+      composer.current?.focus();
+    }
   }
 
   return (
@@ -175,7 +187,10 @@ function Chat({ thread }: { thread?: ConversationSummary }) {
       }}>
         <div className={empty ? "chat-content chat-welcome" : "chat-content"}>
           {isBriefing && <Briefing runs={runs.data} isError={runs.isError}
-            retry={() => void runs.refetch()} onSelect={selectBriefing} />}
+            retry={() => void runs.refetch()} onSelect={selectBriefing}
+            linkedRun={linked.data} linkedError={linked.isError && !linked.data}
+            linkedLoading={Boolean(linkedBriefingId) && linked.isPending}
+            retryLinked={() => void linked.refetch()} />}
           {empty && (
             <section className="empty">
               <Banner artwork={blackAndGold.banner} />
@@ -213,7 +228,10 @@ function Chat({ thread }: { thread?: ConversationSummary }) {
             {isBriefing && <div className="briefing-target muted">
               <CalendarDays aria-hidden="true" />
               <span id="briefing-target">{activeBriefing ? `Briefing · ${briefingLabel(activeBriefing)}`
-                : activeBriefingId ? "Asking about a saved briefing" : "Run a briefing to ask about its results."}</span>
+                : activeBriefingId ? "Asking about a saved briefing"
+                : linked.data?.status === "running" ? "Checking sources before follow-ups…"
+                : linkedBriefingId ? "Select a completed briefing to ask about its results."
+                : "Run a briefing to ask about its results."}</span>
               {latest && activeBriefingId !== latest.requestId &&
                 <button type="button" disabled={submit.isPending} onClick={() => selectBriefing()}>Use latest briefing</button>}
             </div>}

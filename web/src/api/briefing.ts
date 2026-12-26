@@ -1,3 +1,4 @@
+import type { BriefingActivity } from "../../../shared/contracts/activity.ts";
 import { queryOptions } from "@tanstack/react-query";
 import type {
   BriefingRun, CalendarPreferences, CalendarSettings, GitHubPreferences, GitHubSettings, GmailSettings,
@@ -32,6 +33,20 @@ export const briefingRuns = (threadId: number) => queryOptions({
     await apiFetch(`/api/conversations/${threadId}/briefings`, { signal })),
   refetchInterval: (query) => query.state.data?.some((run) =>
     run.status === "running" || (run.status === "completed" && run.summary?.status === "pending")) ? 1000 : false,
+});
+
+export const briefingActivity = queryOptions({
+  queryKey: ["briefing-activity"],
+  queryFn: async ({ signal }) => readJson<BriefingActivity[]>(await apiFetch("/api/activity", { signal })),
+  refetchInterval: (query) => query.state.data?.some(({ status }) => status === "running") ? 1000 : 5000,
+});
+
+export const briefingRun = (threadId: number, requestId: string) => queryOptions({
+  queryKey: ["briefing-run", threadId, requestId],
+  queryFn: async ({ signal }) => readJson<BriefingRun>(
+    await apiFetch(`/api/conversations/${threadId}/briefings/${requestId}`, { signal })),
+  refetchInterval: ({ state: { data } }) =>
+    data?.status === "running" || (data?.status === "completed" && data.summary?.status === "pending") ? 1000 : false,
 });
 
 async function post<T>(url: string, body: object, timeoutMs = 15_000) {

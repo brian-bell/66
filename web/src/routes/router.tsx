@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, Navigate, notFound, redirect,
 } from "@tanstack/react-router";
-import { parseConversationId } from "../../../shared/contracts/chat.ts";
+import { parseConversationId, requestIdPattern } from "../../../shared/contracts/chat.ts";
 import { ChatRequestError, conversationsQuery, getConversation, lastOpenedThread } from "../api/chat.ts";
 import { AppShell } from "../components/layout/AppShell.tsx";
 
@@ -56,6 +56,9 @@ const newChat = createRoute({
 const thread = createRoute({
   getParentRoute: () => root,
   path: "/chat/$threadId",
+  validateSearch: (search: Record<string, unknown>): { briefing?: string } =>
+    typeof search.briefing === "string" && new RegExp(requestIdPattern).test(search.briefing)
+      ? { briefing: search.briefing } : {},
   loader: async ({ params, abortController }) => {
     const id = parseConversationId(params.threadId);
     if (id === undefined) throw notFound();
@@ -81,7 +84,13 @@ const connections = createRoute({
   component: lazyRouteComponent(() => import("../features/settings/Connections.tsx"), "Connections"),
 });
 
-const routeTree = root.addChildren([index, chat, newChat, thread, settings, connections]);
+const activity = createRoute({
+  getParentRoute: () => root,
+  path: "/activity",
+  component: lazyRouteComponent(() => import("../features/activity/Activity.tsx"), "Activity"),
+});
+
+const routeTree = root.addChildren([index, chat, newChat, thread, settings, connections, activity]);
 export const createAppRouter = () => createRouter({ routeTree });
 
 declare module "@tanstack/react-router" {

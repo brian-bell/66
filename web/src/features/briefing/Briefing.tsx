@@ -80,13 +80,18 @@ function BriefingResult({ run }: { run: BriefingRun }) {
   );
 }
 
-export function Briefing({ runs, isError, retry, onSelect }: {
+export function Briefing({ runs, isError, retry, onSelect, linkedRun, linkedError, linkedLoading, retryLinked }: {
   runs?: BriefingRun[];
   isError: boolean;
   retry: () => void;
   onSelect: (run: BriefingReference) => void;
+  linkedRun?: BriefingRun;
+  linkedError: boolean;
+  linkedLoading: boolean;
+  retryLinked: () => void;
 }) {
-  const latest = runs?.[0];
+  const featured = linkedRun ?? (linkedLoading || linkedError ? undefined : runs?.[0]);
+  const otherRuns = runs?.filter(({ requestId }) => requestId !== featured?.requestId) ?? [];
 
   return (
     <section className="briefing" aria-label="Morning briefing">
@@ -95,20 +100,22 @@ export function Briefing({ runs, isError, retry, onSelect }: {
         <RunBriefing />
       </div>
       {isError && <p role="alert">Couldn’t load briefings. <button type="button" onClick={retry}>Try again</button></p>}
-      {latest && (
+      {linkedLoading && <p role="status">Loading saved briefing…</p>}
+      {linkedError && <p role="alert">Couldn’t load the saved briefing. <button type="button" onClick={retryLinked}>Try again</button></p>}
+      {featured && (
         <article className="briefing-result">
           <Banner artwork={blackAndGold.banner} />
           <div className="briefing-body">
-            <p className="briefing-date muted"><time dateTime={latest.date}>{dateFormat.format(new Date(latest.date))}</time> · {latest.timeZone}</p>
+            <p className="briefing-date muted"><time dateTime={featured.date}>{dateFormat.format(new Date(featured.date))}</time> · {featured.timeZone}</p>
             <h3>Good morning.</h3>
-            <BriefingResult key={latest.requestId} run={latest} />
+            <BriefingResult key={featured.requestId} run={featured} />
           </div>
         </article>
       )}
-      {runs && runs.length > 1 && (
+      {otherRuns.length > 0 && (
         <details className="briefing-history">
-          <summary><History aria-hidden="true" /><span>Earlier briefings</span><ChevronDown className="disclosure-chevron" aria-hidden="true" /></summary>
-          {runs.slice(1).map((run) => (
+          <summary><History aria-hidden="true" /><span>{linkedRun ? "Other briefings" : "Earlier briefings"}</span><ChevronDown className="disclosure-chevron" aria-hidden="true" /></summary>
+          {otherRuns.map((run) => (
             <details key={run.requestId} className="briefing-result">
               <summary><span>{briefingLabel(run)} · {run.timeZone}</span><ChevronDown className="disclosure-chevron" aria-hidden="true" /></summary>
               <div className="briefing-body">
