@@ -1,0 +1,29 @@
+name: iOS
+
+on:
+  pull_request:
+    paths: ['ios/**', 'shared/contracts/**', '.github/workflows/ios.yml']
+  push:
+    branches: [main]
+    paths: ['ios/**', 'shared/contracts/**', '.github/workflows/ios.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and test the unsigned app
+        shell: bash
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available --json | jq -er '
+            .devices | to_entries | sort_by(.key) | reverse | .[].value[]
+            | select(.name | startswith("iPhone")) | .udid' | sed -n '1p')
+          test -n "$device"
+          xcodebuild -project "ios/SixtySix.xcodeproj" -scheme SixtySix \
+            -destination "id=$device" -only-testing:SixtySixTests \
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test

@@ -1,0 +1,21 @@
+event: transcript
+data: {"messages":[],"earlier":false}
+
+event: progress
+data: {"status":"idle","partial":""}
+
+event: transcript
+data: {"messages":[{"id":16,"role":"user","text":"Show streamed reply","incomplete":false}],"earlier":false}
+
+event: progress
+data: {"status":"running","partial":""}
+
+event: transcript
+data: {"messages":[{"id":16,"role":"user","text":"Show streamed reply","incomplete":false}],"earlier":false}
+
+event: progress
+data: {"status":"running","partial":""}
+
+event: progress
+data: {"status":"running","partial":"Streaming **Markdown**"}
+

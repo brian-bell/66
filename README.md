@@ -13,3 +13,5 @@ npm run dev
 Run `npm run check` and `npm test`. For browser tests, run `npx playwright install chromium` and `npm run test:browser`. Build with `npm run build` and serve the build with `npm start` using the settings in your environment. [Linux Mint service guide](docs/linux-mint-service.md)
 
 Run the standalone UI prototype with `npm ci --prefix mock` and `npm run mock`. It uses simulated data stored in the browser.
+
+[66 for iPhone](docs/ios.md): native build, simulator tests, and TestFlight installation.
