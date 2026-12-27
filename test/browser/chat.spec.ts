@@ -18,7 +18,7 @@ type ChatService = {
   releaseReply: () => void;
   releaseResearch: () => void;
   setBriefingTime: (instant: string) => void;
-  restart: () => Promise<void>;
+  restart: (hold?: boolean) => Promise<void>;
 };
 
 const testKey = "synthetic-owner-token";
@@ -65,9 +65,9 @@ const test = base.extend<{ service: ChatService; saveTestKey: boolean }>({
         releaseReply: () => child?.send({ finish: true }),
         releaseResearch: () => child?.send({ finishResearch: true }),
         setBriefingTime: (briefingTime) => child?.send({ briefingTime }),
-        restart: async () => {
+        restart: async (hold = false) => {
           await stop();
-          await start(false);
+          await start(hold);
         },
       });
     } finally {
@@ -225,6 +225,61 @@ test("restores drafts, reconciles an uncertain delivery, and reconnects after re
   await input.fill("Continue after restart");
   await send.click();
   await expect(messages.getByText("Completed reply")).toHaveCount(2);
+});
+
+const starterQuestion = "Could you explain how sourdough starter works?";
+
+// 66-16, item 4: retry the interrupted input without resending the question or the draft.
+test("retries an interrupted reply without adding a user message", async ({ page, service }) => {
+  await page.goto(service.url);
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const messages = page.getByRole("list", { name: "Conversation" });
+  await input.fill(starterQuestion);
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(messages.getByText("Starter ferments flour and water.")).toBeVisible();
+  await input.fill("What temperature should I keep it at?");
+  await service.restart();
+
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeEnabled();
+  expect(service.questions).toEqual([starterQuestion]);
+  await retry.click();
+  await expect(messages.getByText("Wild yeast and bacteria feed on flour, producing bubbles and acidity.")).toBeVisible();
+  await expect(messages.getByText(starterQuestion, { exact: true })).toHaveCount(1);
+  await expect(input).toHaveValue("What temperature should I keep it at?");
+  await expect(retry).toHaveCount(0);
+  expect(service.questions).toEqual([starterQuestion, starterQuestion]);
+});
+
+// 66-16, item 4: the host accepts at most one continue even when requests race and the retry is interrupted.
+test("rejects repeated retry requests across a second process kill", async ({ page, service }) => {
+  await page.goto(service.url);
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const original = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/turns"));
+  await input.fill(starterQuestion);
+  await page.getByRole("button", { name: "Send message" }).click();
+  const { submissionId } = await (await original).json();
+  const endpoint = `${page.url().replace("/chat/", "/api/conversations/")}/turns/retry`;
+  const attempt = (id = submissionId) => page.request.post(endpoint, {
+    headers: { authorization: `Bearer ${testKey}`, origin: service.url }, data: { submissionId: id },
+  });
+  await expect.poll(() => service.questions.slice()).toEqual([starterQuestion]);
+  await service.restart(true);
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
+  const repeats = await Promise.all([attempt(), attempt()]);
+  const [accepted, rejected] = repeats.sort((a, b) => a.status() - b.status());
+  expect(accepted.status()).toBe(202);
+  expect(rejected.status()).toBe(409);
+  const { submissionId: continuationId } = await accepted.json();
+  await expect.poll(() => service.questions.slice()).toEqual([starterQuestion, starterQuestion]);
+
+  await service.restart();
+  await page.reload();
+  await expect(page.getByRole("status").filter({ hasText: "interrupted by a restart" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+  expect((await attempt()).status()).toBe(409);
+  expect((await attempt(continuationId)).status()).toBe(409);
+  expect(service.questions).toEqual([starterQuestion, starterQuestion]);
 });
 
 test("keeps the reader’s place during a reply and returns to the latest message", async ({ page, service }) => {

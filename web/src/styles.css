@@ -363,7 +363,7 @@ svg { width: 1.25rem; height: 1.25rem; flex: none; stroke-width: 1.5; }
   margin-top: .4rem;
 }
 .composer-meta p[data-tone="attention"]::before { background: var(--accent); }
-.clear-draft {
+.composer-action {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -372,8 +372,11 @@ svg { width: 1.25rem; height: 1.25rem; flex: none; stroke-width: 1.5; }
   padding-inline: .5rem;
   border-radius: var(--send-radius);
 }
-.clear-draft:disabled { opacity: .55; }
-.clear-draft svg { width: .875rem; height: .875rem; }
+.composer-action:disabled { opacity: .55; }
+.composer-action svg { width: .875rem; height: .875rem; }
+.composer-meta:has(.retry-turn) p { flex: 0 1 auto; }
+.retry-turn { min-width: 2.75rem; color: var(--accent); text-decoration: underline; text-underline-offset: .2em; }
+.retry-turn + .composer-action { margin-inline-start: auto; }
 .composer {
   --composer-padding: .5rem;
   --composer-text-inset: .625rem;
@@ -437,12 +440,12 @@ svg { width: 1.25rem; height: 1.25rem; flex: none; stroke-width: 1.5; }
 .send:disabled { background: var(--surface-raised); color: var(--text-muted); box-shadow: inset var(--surface-ring); }
 .send[aria-busy="true"] { background: var(--accent-subtle); color: var(--accent); }
 .send { transition: background-color 150ms ease-out, color 150ms ease-out, scale 150ms ease-out; }
-:is(.icon-button, .title, .clear-draft, .new-chat-action, .jump-latest, .briefing .briefing-button) {
+:is(.icon-button, .title, .composer-action, .new-chat-action, .jump-latest, .briefing .briefing-button) {
   transition-property: background-color, scale;
   transition-duration: 150ms;
   transition-timing-function: ease-out;
 }
-:is(.icon-button, .title, .clear-draft, .send, .new-chat-action, .jump-latest, .briefing .briefing-button):not(:disabled):active { scale: .96; }
+:is(.icon-button, .title, .composer-action, .send, .new-chat-action, .jump-latest, .briefing .briefing-button):not(:disabled):active { scale: .96; }
 :is(.brand-mark, .side-nav a, .tabs a, .conversation-link) {
   transition: background-color 150ms ease-out, scale 150ms ease-out;
 }
@@ -472,7 +475,7 @@ dialog::backdrop { background: var(--scrim); }
 
 @media (hover: hover) {
   .icon-button:hover, .conversation-link:enabled:hover, a.conversation-link:hover, .side-nav a:hover,
-  .brand-mark:hover, .title:hover, .clear-draft:enabled:hover { background: var(--surface-raised); }
+  .brand-mark:hover, .title:hover, .composer-action:enabled:hover { background: var(--surface-raised); }
   a.conversation-link.selected:hover { background: var(--accent-subtle); }
   a.pane-new:hover { background: color-mix(in oklab, var(--accent-subtle) 78%, var(--accent)); }
   .jump-latest:hover { background: var(--surface-raised); }
@@ -592,10 +595,10 @@ dialog::backdrop { background: var(--scrim); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.icon-button, .title, .clear-draft, .send, .composer, .send svg, .new-chat-action, .jump-latest, .briefing .briefing-button,
+  :is(.icon-button, .title, .composer-action, .send, .composer, .send svg, .new-chat-action, .jump-latest, .briefing .briefing-button,
   .disclosure-chevron, .brand-mark, .side-nav a, .tabs a, .conversation-link),
   .briefing :is(.briefing-source, .briefing-history, .briefing-result) > summary { transition: none; }
-  :is(.icon-button, .title, .clear-draft, .send, .new-chat-action, .jump-latest, .briefing .briefing-button,
+  :is(.icon-button, .title, .composer-action, .send, .new-chat-action, .jump-latest, .briefing .briefing-button,
   .brand-mark, .side-nav a, .tabs a, .conversation-link):not(:disabled):active { scale: 1; }
 }
 

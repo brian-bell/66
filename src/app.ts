@@ -6,10 +6,10 @@ import { ConversationBusy, type ConversationView, type LiveState } from "@earend
 import Fastify, { LogController, type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import {
   maxMessageLength, parseConversationId, requestIdPattern, type CreateConversation, type Progress, type Transcript,
-  type Turn, type TurnAccepted,
+  type RetryTurn, type Turn, type TurnAccepted,
 } from "../shared/contracts/chat.ts";
 import { maxOwnerProfileLength, ownerProfileLength, ownerProfileLengthError, type OwnerProfile } from "../shared/contracts/owner-profile.ts";
-import { type PiSession, type PiThread } from "./pi-session.ts";
+import { chatInterrupted, type PiSession, type PiThread } from "./pi-session.ts";
 import { BriefingQuestion } from "./briefing-context.ts";
 import {
   gmailMessageIdPattern, maxCalendarIdLength, maxCalendars, maxGitHubTeams, maxGmailQueryLength,
@@ -90,7 +90,7 @@ function progress(view: ConversationView): Progress {
     .map((block) => block.type === "text" ? block.text : "").join("") ?? "";
   const failure = live?.runFailure?.reason;
   const status = live?.run ? "running"
-    : failure === "interrupted" || failure === "restart_limit" ? "interrupted"
+    : chatInterrupted(live) ? "interrupted"
     : failure ? "failed" : "idle";
   return { status, partial: status === "running" ? partial : "" };
 }
@@ -340,6 +340,21 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     }
   });
 
+  app.post<{ Body: RetryTurn; Params: ThreadParams }>(`${postPath}/retry`, {
+    bodyLimit: 1024,
+    schema: { body: {
+      type: "object", additionalProperties: false, required: ["submissionId"],
+      properties: { submissionId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } },
+    } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    const submissionId = await thread.retry(request.body.submissionId);
+    if (submissionId === undefined) return reply.code(409).send({ error: "That turn can no longer be retried." });
+    return reply.code(202).send({ submissionId } satisfies TurnAccepted);
+  });
+
   app.get<{ Params: ThreadParams }>(`${path}/export`, { exposeHeadRoute: false }, async (request, reply) => {
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
@@ -351,7 +366,8 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
   app.get<{ Params: ThreadParams }>(`${path}/events`, { exposeHeadRoute: false }, async (request, reply) => {
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
-    const isSkill = (await thread.describe()).kind === "skill";
+    const { kind } = await thread.describe();
+    const isSkill = kind === "skill";
     const controller = new AbortController();
     const raw = reply.raw;
     const close = () => {
@@ -378,19 +394,23 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
 
     let lastEntries: ConversationView["entries"] | undefined;
     let lastProgress: string | undefined;
-    async function send(view: ConversationView) {
+    const send = async (view: ConversationView) => {
       let frame = "";
       if (view.entries !== lastEntries) {
         frame += `event: transcript\ndata: ${JSON.stringify(transcript(view, isSkill))}\n\n`;
         lastEntries = view.entries;
       }
-      const next = JSON.stringify(isSkill ? { status: "idle", partial: "" } satisfies Progress : progress(view));
+      const current: Progress = isSkill ? { status: "idle", partial: "" } : progress(view);
+      if (!kind && current.status === "interrupted") {
+        current.retrySubmissionId = await thread.retryableSubmission(view.docs["pi.live"] as LiveState | undefined);
+      }
+      const next = JSON.stringify(current);
       if (frame || next !== lastProgress) {
         frame += `event: progress\ndata: ${next}\n\n`;
         lastProgress = next;
       }
       if (frame && !raw.write(frame)) await once(raw, "drain", { signal: controller.signal });
-    }
+    };
 
     const heartbeat = setInterval(() => {
       if (!raw.writableNeedDrain) raw.write(": heartbeat\n\n");

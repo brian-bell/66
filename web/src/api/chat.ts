@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import type { ConversationList, ConversationSummary, Turn, TurnAccepted } from "../../../shared/contracts/chat.ts";
+import type { ConversationList, ConversationSummary, RetryTurn, Turn, TurnAccepted } from "../../../shared/contracts/chat.ts";
 import { apiFetch } from "./auth.ts";
 
 const conversationsUrl = "/api/conversations";
@@ -63,6 +63,10 @@ export async function submitTurn(turn: Turn, id?: number): Promise<TurnAccepted 
   const conversationId = id ?? (await post<{ id: number }>(conversationsUrl, { requestId: turn.requestId })).id;
   const accepted = await post<TurnAccepted>(`${conversationUrl(conversationId)}/turns`, turn);
   return { ...accepted, conversationId };
+}
+
+export function retryTurn(id: number, turn: RetryTurn) {
+  return post<TurnAccepted>(`${conversationUrl(id)}/turns/retry`, turn);
 }
 
 const lastThreadKey = "66:chat:last-thread";
