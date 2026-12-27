@@ -26,6 +26,7 @@ import { skillDrafting, skillDrafts } from "./skills/drafting.ts";
 import { invoking } from "./skills/invoking.ts";
 import { skillRunner } from "./skills/runner.ts";
 import { seedSkills } from "./skills/store.ts";
+import { chatCompactionRecovery } from "./chat-compaction.ts";
 
 const context = BACKGROUND_CONTEXT;
 const maxTurns = 1;
@@ -140,6 +141,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
       const enableFollowUps = Boolean(briefing) && !extensions.has(followUps.name);
       if (enableFollowUps) extensions.set(followUps.name, followUps);
       if (isChat) {
+        extensions.set(chatCompactionRecovery.name, chatCompactionRecovery);
         if (drafting) extensions.set(drafting.name, drafting);
         extensions.set(skillInvoking.name, skillInvoking);
         extensions.set(skillDrafting.name, skillDrafting);
@@ -212,6 +214,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     registry.install(followUps);
     registry.install(briefingSummaryUsage);
     registry.install(ownerProfileExtension);
+    registry.install(chatCompactionRecovery);
     const drafting = routineTimeZone && routineDrafting(routineTimeZone, web);
     if (drafting) registry.install(drafting);
     const routineWake = createRoutineWakeExtension(onRoutineWake);

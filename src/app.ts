@@ -11,6 +11,7 @@ import {
 import { maxOwnerProfileLength, ownerProfileLength, ownerProfileLengthError, type OwnerProfile } from "../shared/contracts/owner-profile.ts";
 import { chatInterrupted, type PiSession, type PiThread } from "./pi-session.ts";
 import { BriefingQuestion } from "./briefing-context.ts";
+import { chatCompactionFailed } from "./chat-compaction.ts";
 import {
   gmailMessageIdPattern, maxCalendarIdLength, maxCalendars, maxGitHubTeams, maxGmailQueryLength,
   type CalendarPreferences, type GitHubPreferences,
@@ -84,7 +85,7 @@ function transcript(view: ConversationView, isSkill: boolean): Transcript {
   return { messages, earlier: view.before !== undefined };
 }
 
-function progress(view: ConversationView): Progress {
+function progress(view: ConversationView, isChat: boolean): Progress {
   const live = view.docs["pi.live"] as LiveState | undefined;
   const partial = live?.generation?.message?.content
     .map((block) => block.type === "text" ? block.text : "").join("") ?? "";
@@ -92,7 +93,11 @@ function progress(view: ConversationView): Progress {
   const status = live?.run ? "running"
     : chatInterrupted(live) ? "interrupted"
     : failure ? "failed" : "idle";
-  return { status, partial: status === "running" ? partial : "" };
+  return {
+    status,
+    partial: status === "running" ? partial : "",
+    ...(isChat && status === "failed" && chatCompactionFailed(live) && { historySummaryFailed: true }),
+  };
 }
 
 function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin, briefings, modelUsage, closeUsage,
@@ -400,7 +405,7 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
         frame += `event: transcript\ndata: ${JSON.stringify(transcript(view, isSkill))}\n\n`;
         lastEntries = view.entries;
       }
-      const current: Progress = isSkill ? { status: "idle", partial: "" } : progress(view);
+      const current: Progress = isSkill ? { status: "idle", partial: "" } : progress(view, kind === undefined);
       if (!kind && current.status === "interrupted") {
         current.retrySubmissionId = await thread.retryableSubmission(view.docs["pi.live"] as LiveState | undefined);
       }

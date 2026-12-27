@@ -35,4 +35,5 @@ export type Progress = {
   status: "idle" | "running" | "interrupted" | "failed";
   partial: string;
   retrySubmissionId?: number;
+  historySummaryFailed?: true;
 };

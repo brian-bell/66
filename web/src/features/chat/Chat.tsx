@@ -126,13 +126,16 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
     && !(retry.isSuccess && retry.variables.submissionId === retryId);
   const connecting = threadId !== undefined && connection === "connecting";
   const reconnecting = threadId !== undefined && connection === "reconnecting";
+  const replyStatus = progress.historySummaryFailed
+    ? "66 couldn’t summarize this chat. Send a message to continue. Your history stays, but 66 may use less of it."
+    : progressLabels[progress.status];
   const status = connecting ? "Connecting to chat…"
     : reconnecting ? "Connection lost. Reconnecting…"
     : submit.isPending ? "Sending…"
     : retry.isPending ? "Retrying…"
     : retryUnavailable ? "That reply can no longer be retried."
     : retryError ? "Couldn’t confirm the retry."
-    : notice || (acknowledged ? "Message accepted…" : progressLabels[progress.status]);
+    : notice || (acknowledged ? "Message accepted…" : replyStatus);
   const statusTone = reconnecting || notice || (!retry.isPending && (progress.status === "interrupted" || progress.status === "failed"))
     ? "attention" : connecting || submit.isPending || retry.isPending || busy ? "working" : undefined;
   const empty = !isBriefing && !isSkill && !progress.partial && (threadId === undefined || transcript?.messages.length === 0);
