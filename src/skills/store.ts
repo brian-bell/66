@@ -1,0 +1,48 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { defineDoc, defineDocFamily, type DocumentReader, type Harness, type Tx } from "@earendil-works/pi-durable";
+import { skillCaps, type Skill, type SkillLimits } from "../../shared/contracts/skill.ts";
+import { deepResearch } from "./deep-research.ts";
+
+const SkillIndex = defineDoc<{ ids: string[]; seeded: boolean }>({
+  kind: "66.skills", scope: "session", version: 1,
+  initial: () => ({ ids: [], seeded: false }), checkpointWhen: () => true,
+});
+const SkillRecord = defineDocFamily<{ skill: Skill | null }, null>({
+  kind: "66.skill", family: true, scope: "session", version: 1,
+  initial: () => ({ skill: null }), checkpointWhen: () => true,
+});
+
+export function boundedLimits(limits: SkillLimits): SkillLimits {
+  const cap = (key: keyof SkillLimits) => {
+    const value = limits[key];
+    return Number.isSafeInteger(value) ? Math.max(1, Math.min(value, skillCaps[key])) : skillCaps[key];
+  };
+  return { searches: cap("searches"), pages: cap("pages"), turns: cap("turns"), milliseconds: cap("milliseconds") };
+}
+
+export async function saveSkill(tx: Tx, skill: Skill) {
+  const index = await tx.doc(SkillIndex);
+  const record = await tx.doc(SkillRecord, skill.id, null);
+  if (!index.ids.includes(skill.id)) index.ids.push(skill.id);
+  record.skill = { ...skill, limits: boundedLimits(skill.limits) };
+}
+
+export async function seedSkills(harness: Harness) {
+  await harness.commit(async (tx) => {
+    const index = await tx.doc(SkillIndex);
+    if (index.seeded) return;
+    await saveSkill(tx, deepResearch);
+    index.seeded = true;
+  }, BACKGROUND_CONTEXT);
+}
+
+export async function readSkill(tx: Tx, id: string) {
+  const record = await tx.doc(SkillRecord, id, null);
+  return record.skill;
+}
+
+export async function listSkills(read: DocumentReader["snapshot"]) {
+  const index = await read(SkillIndex, BACKGROUND_CONTEXT);
+  return (await Promise.all((index?.ids ?? []).map(async (id) =>
+    (await read(SkillRecord, id, BACKGROUND_CONTEXT))?.skill))).flatMap((skill) => skill ?? []);
+}

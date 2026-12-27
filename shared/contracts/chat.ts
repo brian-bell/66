@@ -1,9 +1,10 @@
 import type { BriefingReference } from "./briefing.ts";
+import type { SkillReport } from "./skill.ts";
 
 export const maxMessageLength = 8_000;
 export const requestIdPattern = "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$";
 
-export type ConversationSummary = { id: number; title: string; isRoot: boolean; kind?: "briefing"; routineId?: string };
+export type ConversationSummary = { id: number; title: string; isRoot: boolean; kind?: "briefing" | "skill"; routineId?: string };
 export type ConversationList = { rootId: number; conversations: ConversationSummary[] };
 export type CreateConversation = { requestId: string };
 
@@ -23,6 +24,8 @@ export type ChatMessage = {
   incomplete: boolean;
   briefing?: BriefingReference;
   routineDraft?: true;
+  skillOffer?: true;
+  skillReport?: { report: SkillReport; initial: boolean };
 };
 
 export type Transcript = { messages: ChatMessage[]; earlier: boolean };

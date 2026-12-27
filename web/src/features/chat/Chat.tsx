@@ -8,9 +8,12 @@ import { maxMessageLength, type ChatMessage, type ConversationSummary, type Turn
 import type { BriefingReference } from "../../../../shared/contracts/briefing.ts";
 import { briefingRun, briefingRuns } from "../../api/briefing.ts";
 import { ChatRequestError, conversationsQuery, rememberThread, submitTurn } from "../../api/chat.ts";
+import { skillRunQuery, skillWorking } from "../../api/skill.ts";
 import { Banner } from "../../components/ui/Banner.tsx";
 import { blackAndGold } from "../../themes/black-and-gold/theme.ts";
 import { Briefing, briefingLabel } from "../briefing/Briefing.tsx";
+import { SkillRun, SkillRunProgress } from "../skills/SkillRun.tsx";
+import { SkillRunCard } from "../skills/SkillRunCard.tsx";
 import { RoutineDraftCard } from "./RoutineDraftCard.tsx";
 import { DownloadChat } from "./DownloadChat.tsx";
 import { useChatStream } from "./useChatStream.ts";
@@ -28,7 +31,9 @@ function Message({ message, threadId }: { message: ChatMessage; threadId?: numbe
     <li className={`message ${message.role}`}>
       <Speaker role={message.role} />
       {message.briefing && <small className="briefing-reference muted">Briefing · {briefingLabel(message.briefing)}</small>}
-      {message.routineDraft && threadId !== undefined ? <RoutineDraftCard threadId={threadId} entryId={message.id} />
+      {message.skillOffer && threadId !== undefined ? <SkillRunCard threadId={threadId} entryId={message.id} />
+        : message.skillReport ? <SkillRun {...message.skillReport} />
+        : message.routineDraft && threadId !== undefined ? <RoutineDraftCard threadId={threadId} entryId={message.id} />
         : message.role === "user" ? <div className="plain-text">{message.text}</div> : (
         <div className="markdown">
           <Markdown
@@ -68,6 +73,8 @@ export function NewChat() {
 function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; linkedBriefingId?: string }) {
   const threadId = thread?.id;
   const isBriefing = thread?.kind === "briefing";
+  const isSkill = thread?.kind === "skill";
+  const skill = useQuery({ ...skillRunQuery(threadId ?? 0), enabled: isSkill });
   const runs = useQuery({ ...briefingRuns(threadId ?? 0), enabled: isBriefing });
   const linked = useQuery({
     ...briefingRun(threadId ?? 0, linkedBriefingId ?? ""),
@@ -83,7 +90,10 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   const submit = useMutation({
     mutationFn: (turn: Turn) => submitTurn(turn, threadId),
     networkMode: "always",
-    onSuccess: () => { void client.invalidateQueries({ queryKey: conversationsQuery.queryKey }); },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: conversationsQuery.queryKey });
+      if (isSkill && threadId !== undefined) void client.invalidateQueries({ queryKey: skillRunQuery(threadId).queryKey });
+    },
   });
   const scroll = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -91,7 +101,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
 
   const entryId = submit.data?.entryId;
   const acknowledged = entryId !== undefined && !transcript?.messages.some((message) => message.id >= entryId);
-  const busy = acknowledged || progress.status === "running";
+  const busy = acknowledged || progress.status === "running" || skillWorking(skill.data);
   const text = draft.text.trim();
   const latest = runs.data?.find((run) => run.status === "completed");
   const pendingBriefingId = draft.pending?.text === text ? draft.pending?.briefingRequestId : undefined;
@@ -101,7 +111,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   const activeBriefing = selectedBriefing ?? (activeBriefingId === linked.data?.requestId
     ? linked.data : runs.data?.find(({ requestId }) => requestId === activeBriefingId));
   const blocked = (threadId !== undefined && connection !== "connected") ||
-    submit.isPending || busy || (isBriefing && !activeBriefingId);
+    submit.isPending || busy || (isBriefing && !activeBriefingId) || (isSkill && skill.isPending);
   const connecting = threadId !== undefined && connection === "connecting";
   const reconnecting = threadId !== undefined && connection === "reconnecting";
   const status = connecting ? "Connecting to chat…"
@@ -110,7 +120,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
     : notice || (acknowledged ? "Message accepted…" : progressLabels[progress.status]);
   const statusTone = reconnecting || notice || progress.status === "interrupted" || progress.status === "failed"
     ? "attention" : connecting || submit.isPending || busy ? "working" : undefined;
-  const empty = !isBriefing && !progress.partial && (threadId === undefined || transcript?.messages.length === 0);
+  const empty = !isBriefing && !isSkill && !progress.partial && (threadId === undefined || transcript?.messages.length === 0);
   const hasMessages = Boolean(transcript?.messages.length || progress.partial);
   const showJump = awayFromLatest && hasMessages;
 
@@ -157,7 +167,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
       },
       onError: (error) => {
         if (error instanceof ChatRequestError && error.status === 409) {
-          setNotice("The previous turn is still running. Your draft is available.");
+          setNotice(isSkill ? error.message : "The previous turn is still running. Your draft is available.");
         } else if (isBriefing && error instanceof ChatRequestError && (error.status === 404 || error.status === 422)) {
           setNotice("Select a saved briefing or run a new one to ask about its results.");
         } else if (error instanceof ChatRequestError && error.status < 500) {
@@ -213,6 +223,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
               </li>
             )}
           </ol>
+          {skill.data && <SkillRunProgress run={skill.data} />}
         </div>
       </main>
       <footer className="composer-area">
@@ -257,7 +268,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
                 maxLength={maxMessageLength}
                 aria-describedby={isBriefing ? "briefing-target" : undefined}
                 value={draft.text}
-                placeholder={isBriefing ? "Ask about this briefing…" : "Message 66…"}
+                placeholder={isBriefing ? "Ask about this briefing…" : isSkill ? "Ask a follow-up…" : "Message 66…"}
                 onChange={(event) => {
                   setDraft({ ...draft, text: event.target.value });
                   setNotice("");

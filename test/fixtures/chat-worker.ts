@@ -7,6 +7,8 @@ import type { RoutineWeb } from "../../src/routine-web.ts";
 import { calendarNow, googleCredentials } from "./google-calendar.ts";
 import { gmailFixtureExcerpt, gmailFixtureReply, googleFixture } from "./gmail.ts";
 import { gitHubFixture } from "./github.ts";
+import { followupReport, releasesUrl, researchFollowup, researchNote, researchQuestion, researchReport,
+  scheduleExcerpt, scheduleUrl } from "./research.ts";
 
 const [path, port, hold, developmentOrigin] = process.argv.slice(2);
 assert.ok(path && port);
@@ -28,8 +30,20 @@ const gateway = createGateway({
   const question = body.messages.at(-1).content;
   const structured = typeof question === "string" && question.startsWith("{") ? JSON.parse(question) : undefined;
   const drafting = body.messages[0].content.includes("short, editable email reply");
-  assert.equal(body.max_completion_tokens, 16_384);
-  const followUp = typeof structured?.question === "string";
+  const extraction = body.messages[0].content.includes("Extract only evidence relevant");
+  assert.equal(body.max_completion_tokens, extraction ? 400 : 16_384);
+  const tools = new Set<string>(body.tools?.map(({ function: { name } }: { function: { name: string } }) => name));
+  const inResearch = tools.has("read_page");
+  const researchTool = question === researchQuestion ? inResearch
+    ? { name: "web_search", args: { query: "Node.js 24 LTS release schedule" } }
+    : { name: "run_skill", args: { skillId: "deep-research" } }
+    : inResearch && typeof question === "string" && question.includes('"untrustedSearchResults"')
+      ? { name: "read_page", args: { url: scheduleUrl } }
+      : inResearch && typeof question === "string" && question.includes('"untrustedExtract"')
+        ? { name: "read_page", args: { url: releasesUrl } } : undefined;
+  if (extraction) assert.equal(structured.page, scheduleExcerpt);
+  if (inResearch) assert.deepEqual([...tools].sort(), ["read_page", "web_search"]);
+  const followUp = !extraction && typeof structured?.question === "string" && !structured.untrustedEvidence;
   const summary = !drafting && !followUp && structured?.date;
   if (drafting) {
     assert.match(body.messages[0].content, /untrusted content/);
@@ -59,7 +73,10 @@ const gateway = createGateway({
   const webQuestion = question === "Find official Node.js release notes for a Friday briefing at 8 AM.";
   const webResults = typeof question === "string" && question.includes('"untrustedSearchResults"');
   const routineCall = question === "Draft a weekday briefing called Review queue at 8 AM with GitHub only.";
-  const text = question === "Second question" ? "Partial reply"
+  const text = extraction ? researchNote
+    : structured?.question === researchFollowup && inResearch ? followupReport
+    : inResearch && typeof question === "string" && question.includes('"unreadable"') ? researchReport
+    : question === "Second question" ? "Partial reply"
     : question === "Show streamed reply" ? "Streaming **Markdown**"
     : drafting ? gmailFixtureReply
     : summary && structured.web ? `Web report: ${structured.reportingInstructions} ${structured.web.map(
@@ -76,18 +93,19 @@ const gateway = createGateway({
   const encoder = new TextEncoder();
   return new Response(new ReadableStream({
     start(controller) {
-      if (routineCall || webQuestion || webResults) {
-        const name = webQuestion ? "search_routine_web" : "draft_briefing_routine";
+      if (researchTool || routineCall || webQuestion || webResults) {
+        const name = researchTool?.name ?? (webQuestion ? "search_routine_web" : "draft_briefing_routine");
         const tool = body.tools?.find(({ function: tool }: { function: { name: string } }) => tool.name === name);
         assert.ok(tool);
-        const args = webQuestion ? { query: "official Node.js release notes" }
+        const args = researchTool?.args ?? (webQuestion ? { query: "official Node.js release notes" }
           : webResults ? { type: "briefing", name: "Node releases", instructions: "Summarize new Node.js releases.",
             sourceIds: [], webSources: [{ url: "https://nodejs.org/en/blog/release" }],
             schedule: { weekdays: [5], localTime: "08:00" } }
             : { type: "briefing", name: "Review queue", sourceIds: ["github"],
-              schedule: { weekdays: [1, 2, 3, 4, 5], localTime: "08:00" } };
+              schedule: { weekdays: [1, 2, 3, 4, 5], localTime: "08:00" } });
         controller.enqueue(encoder.encode(chunk({ role: "assistant", tool_calls: [{
-          index: 0, id: webQuestion ? "call_web" : "call_routine",
+          index: 0, id: researchTool ? `call_${researchTool.name}_${researchTool.args.url === releasesUrl ? "overview" : "start"}`
+            : webQuestion ? "call_web" : "call_routine",
           type: "function", function: { name, arguments: JSON.stringify(args) },
         }] }, "tool_calls") + "data: [DONE]\n\n"));
         controller.close();
@@ -119,6 +137,28 @@ const session = await openPiSession(path, gateway.models, gateway.model, (id, ru
     return [{ url: "https://nodejs.org/en/blog/release", title: "Node.js releases", description: "Official release notes" }];
   },
   verify,
+}, {
+  async search(query) {
+    assert.equal(query, "Node.js 24 LTS release schedule");
+    return [{ url: scheduleUrl, title: "Node.js release schedule", description: "Release dates and support windows" }];
+  },
+  async read(url, signal) {
+    if (url === releasesUrl) return { url, status: "unavailable", reason: "unreachable" };
+    assert.equal(url, scheduleUrl);
+    if (hold === "true") {
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => { process.off("message", release); signal.removeEventListener("abort", abort); };
+        const release = (message: { finishResearch?: boolean }) => {
+          if (message?.finishResearch) { cleanup(); resolve(); }
+        };
+        const abort = () => { cleanup(); reject(signal.reason); };
+        if (signal.aborted) return abort();
+        process.on("message", release);
+        signal.addEventListener("abort", abort, { once: true });
+      });
+    }
+    return { url, status: "available", title: "Node.js release schedule", excerpt: scheduleExcerpt };
+  },
 });
 const redirectUri = `http://${host}:${port}`;
 const github = gitHubFixture(`${path}.github.pem`);

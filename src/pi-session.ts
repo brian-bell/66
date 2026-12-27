@@ -18,11 +18,15 @@ import { openRoutineWeb, type RoutineWeb } from "./routine-web.ts";
 import { RoutineConflict } from "./morning-routine.ts";
 import { morningBriefingId, type RoutineDraft } from "../shared/contracts/routine.ts";
 import { requestTimeoutMs } from "./gateway.ts";
+import type { SkillWeb } from "./skills/abilities.ts";
+import { invoking } from "./skills/invoking.ts";
+import { skillRunner } from "./skills/runner.ts";
+import { seedSkills } from "./skills/store.ts";
 
 const context = BACKGROUND_CONTEXT;
 const maxTurns = 1;
 const webDraftTurns = 5;
-const ConversationTitle = defineEntry<{ title: string; kind?: "briefing"; routineId?: string }>("66.conversation-title");
+const ConversationTitle = defineEntry<{ title: string; kind?: "briefing" | "skill"; routineId?: string }>("66.conversation-title");
 const InternalBriefing = defineDoc<{ hidden: boolean }>({
   kind: "66.internal-briefing",
   scope: "conversation",
@@ -72,7 +76,8 @@ async function configureModel(conversation: Conversation, model: ModelRef, turns
 }
 
 function openThread(harness: Harness, conversation: Conversation, model: ModelRef,
-  followUps: ReturnType<typeof briefingFollowUps>, web: RoutineWeb, drafting?: ReturnType<typeof routineDrafting>) {
+  followUps: ReturnType<typeof briefingFollowUps>, web: RoutineWeb, skills: ReturnType<typeof skillRunner>,
+  skillInvoking: ReturnType<typeof invoking>, drafting?: ReturnType<typeof routineDrafting>) {
   async function readRoutineDraft(entryId: number) {
     const entry = await conversation.commit((tx) => tx.entry(entryId as EntryId), context);
     const result = entry?.conversationId === conversation.id && routineDraftResult(entry);
@@ -90,17 +95,19 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
     conversationId: conversation.id,
     describe: () => describe(conversation),
     async submit(content: string, requestId: string, briefing?: BriefingReference) {
+      const kind = (await describe(conversation)).kind;
+      if (kind === "skill") return skills.followUp(conversation, content, requestId);
       await configureModel(conversation, model, !briefing && drafting && web.search ? webDraftTurns : maxTurns);
       if (briefing) {
         const agent = await conversation.agent(context);
         if (!agent.extensions.some(({ name }) => name === followUps.name)) {
           await conversation.configure({ extensions: { add: [followUps] }, compaction: { enabled: false } }, context);
         }
-      } else if (drafting) {
+      } else if (kind !== "briefing") {
         const agent = await conversation.agent(context);
-        if (!agent.extensions.some(({ name }) => name === drafting.name) && (await describe(conversation)).kind !== "briefing") {
-          await conversation.configure({ extensions: { add: [drafting] } }, context);
-        }
+        const add = (drafting ? [drafting, skillInvoking] : [skillInvoking])
+          .filter((extension) => !agent.extensions.some(({ name }) => name === extension.name));
+        if (add.length) await conversation.configure({ extensions: { add } }, context);
       }
       return conversation.submit({
         type: "input", content, requestId, whenBusy: "reject",
@@ -146,7 +153,8 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
 }
 
 export async function openPiSession(path: string, models: Models, model: ModelRef, readBriefing: ReadBriefing = () => undefined,
-  onRoutineWake: (wake: RoutineWake) => void = () => {}, routineTimeZone?: () => string, web = openRoutineWeb()) {
+  onRoutineWake: (wake: RoutineWake) => void = () => {}, routineTimeZone?: () => string, web = openRoutineWeb(),
+  skillWeb: SkillWeb = { search: web.search }) {
   const lock = new DatabaseSync(`${path}.writer.sqlite`);
   try {
     lock.exec("BEGIN EXCLUSIVE");
@@ -164,7 +172,13 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     if (drafting) registry.install(drafting);
     const routineWake = createRoutineWakeExtension(onRoutineWake);
     registry.install(routineWake.extension);
-    const harness = await Harness.open(storage, {
+    let harness: Harness;
+    const skills = skillRunner(skillWeb, model, () => harness, (tx, id, title) =>
+      tx.appendEntry(ConversationTitle, id, { data: { title, kind: "skill" } }));
+    const skillInvoking = invoking(skills.unavailable);
+    registry.install(skills.extension);
+    registry.install(skillInvoking);
+    harness = await Harness.open(storage, {
       models,
       registry,
       settings: {
@@ -178,6 +192,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     try {
       const root = await harness.root(context, { agent: { model, maxTurns } });
       await configureModel(root, model, drafting && web.search ? webDraftTurns : maxTurns);
+      await seedSkills(harness);
 
       async function allocateThread(key: string, purpose?: "briefing" | "summary", routine?: { id: string; name: string }) {
         return harness.commit(async (tx) => {
@@ -225,7 +240,8 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       };
 
       return {
-        ...openThread(harness, root, model, followUps, web, drafting),
+        ...openThread(harness, root, model, followUps, web, skills, skillInvoking, drafting),
+        skills,
         resume: () => harness.resume(),
         armRoutineWake: (wake: RoutineWake | null) => routineWake.arm(harness, root, wake),
         closed: harness.closed,
@@ -233,7 +249,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           const record = await harness.commit((tx) => tx.conversation(id as ConversationId), context);
           if (!record || record.owner || record.parent || await harness.snapshot(InternalBriefing, record.id, context)) return undefined;
           const conversation = await harness.conversation(record.id, context);
-          return conversation && openThread(harness, conversation, model, followUps, web, drafting);
+          return conversation && openThread(harness, conversation, model, followUps, web, skills, skillInvoking, drafting);
         },
         async listThreads(): Promise<ConversationList> {
           const conversations: ConversationSummary[] = [];

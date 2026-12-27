@@ -8,13 +8,16 @@ export const transcriptKey = (id?: number) => ["chat", id, "transcript"] as cons
 export const eventUrl = (id: number) => `${conversationUrl(id)}/events`;
 
 export class ChatRequestError extends Error {
-  constructor(readonly status: number) {
-    super(`Chat request returned ${status}`);
+  constructor(readonly status: number, message = `Chat request returned ${status}`) {
+    super(message);
   }
 }
 
 async function readJson<T>(response: Response): Promise<T> {
-  if (!response.ok) throw new ChatRequestError(response.status);
+  if (!response.ok) {
+    const body = response.status === 409 ? await response.json().catch(() => undefined) : undefined;
+    throw new ChatRequestError(response.status, typeof body?.error === "string" ? body.error : undefined);
+  }
   return response.json();
 }
 
