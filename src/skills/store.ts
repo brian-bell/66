@@ -7,7 +7,7 @@ const SkillIndex = defineDoc<{ ids: string[]; seeded: boolean }>({
   kind: "66.skills", scope: "session", version: 1,
   initial: () => ({ ids: [], seeded: false }), checkpointWhen: () => true,
 });
-const SkillRecord = defineDocFamily<{ skill: Skill | null }, null>({
+const SkillRecord = defineDocFamily<{ skill: Skill | null; removedRevision?: number }, null>({
   kind: "66.skill", family: true, scope: "session", version: 1,
   initial: () => ({ skill: null }), checkpointWhen: () => true,
 });
@@ -27,6 +27,14 @@ export async function saveSkill(tx: Tx, skill: Skill) {
   record.skill = { ...skill, limits: boundedLimits(skill.limits) };
 }
 
+export async function removeSkill(tx: Tx, id: string, revision: number) {
+  const index = await tx.doc(SkillIndex);
+  const record = await tx.doc(SkillRecord, id, null);
+  record.skill = null;
+  record.removedRevision = revision;
+  index.ids = index.ids.filter((savedId) => savedId !== id);
+}
+
 export async function seedSkills(harness: Harness) {
   await harness.commit(async (tx) => {
     const index = await tx.doc(SkillIndex);
@@ -41,8 +49,11 @@ export async function readSkill(tx: Tx, id: string) {
   return record.skill;
 }
 
+export async function snapshotSkill(read: DocumentReader["snapshot"], id: string) {
+  return (await read(SkillRecord, id, BACKGROUND_CONTEXT))?.skill;
+}
+
 export async function listSkills(read: DocumentReader["snapshot"]) {
   const index = await read(SkillIndex, BACKGROUND_CONTEXT);
-  return (await Promise.all((index?.ids ?? []).map(async (id) =>
-    (await read(SkillRecord, id, BACKGROUND_CONTEXT))?.skill))).flatMap((skill) => skill ?? []);
+  return (await Promise.all((index?.ids ?? []).map((id) => snapshotSkill(read, id)))).flatMap((skill) => skill ?? []);
 }

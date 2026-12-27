@@ -12,6 +12,7 @@ import { skillRunQuery, skillWorking } from "../../api/skill.ts";
 import { Banner } from "../../components/ui/Banner.tsx";
 import { blackAndGold } from "../../themes/black-and-gold/theme.ts";
 import { Briefing, briefingLabel } from "../briefing/Briefing.tsx";
+import { SkillDraftCard } from "../skills/SkillDraftCard.tsx";
 import { SkillRun, SkillRunProgress } from "../skills/SkillRun.tsx";
 import { SkillRunCard } from "../skills/SkillRunCard.tsx";
 import { RoutineDraftCard } from "./RoutineDraftCard.tsx";
@@ -32,6 +33,7 @@ function Message({ message, threadId }: { message: ChatMessage; threadId?: numbe
       <Speaker role={message.role} />
       {message.briefing && <small className="briefing-reference muted">Briefing · {briefingLabel(message.briefing)}</small>}
       {message.skillOffer && threadId !== undefined ? <SkillRunCard threadId={threadId} entryId={message.id} />
+        : message.skillDraft && threadId !== undefined ? <SkillDraftCard threadId={threadId} entryId={message.id} />
         : message.skillReport ? <SkillRun {...message.skillReport} />
         : message.routineDraft && threadId !== undefined ? <RoutineDraftCard threadId={threadId} entryId={message.id} />
         : message.role === "user" ? <div className="plain-text">{message.text}</div> : (

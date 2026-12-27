@@ -25,6 +25,7 @@ export type ChatMessage = {
   briefing?: BriefingReference;
   routineDraft?: true;
   skillOffer?: true;
+  skillDraft?: true;
   skillReport?: { report: SkillReport; initial: boolean };
 };
 

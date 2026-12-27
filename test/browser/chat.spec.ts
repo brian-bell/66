@@ -9,6 +9,7 @@ import type { Turn } from "../../shared/contracts/chat.ts";
 import { freePort } from "../fixtures/free-port.ts";
 import { gmailFixtureReply } from "../fixtures/gmail.ts";
 import { releasesUrl, researchFollowup, researchQuestion, scheduleUrl } from "../fixtures/research.ts";
+import { changeResearch, disableResearch, enableResearch, makeNodeSkill, matchNodeSkill, nodeSkill, nodeSkillName, removeResearch } from "../fixtures/skill-draft.ts";
 
 type ChatService = {
   url: string;
@@ -863,4 +864,68 @@ test("Settings saves About you across reloads and leaves Connections one click a
   await navigation.getByRole("link", { name: "Connections" }).click();
   await expect(page).toHaveURL(/\/settings\/connections$/);
   await expect(page.getByRole("heading", { name: "Connections" })).toBeVisible();
+});
+
+test("approved skills plan: edit and save a chat draft, then get an offer on the next message", async ({ page, service }) => {
+  await page.goto(service.url);
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const send = page.getByRole("button", { name: "Send message" });
+  await input.fill(makeNodeSkill);
+  await send.click();
+  const card = page.getByRole("region", { name: "Skill draft", exact: true });
+  await expect(card.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(nodeSkill.name);
+  await expect(card.getByRole("textbox", { name: "Instructions", exact: true })).toHaveValue(nodeSkill.instructions);
+  await card.getByRole("textbox", { name: "Name", exact: true }).fill(nodeSkillName);
+  await card.getByRole("textbox", { name: "When to offer it" }).fill("When I ask for breaking changes in Node.js releases.");
+  await card.getByText("Abilities and limits", { exact: true }).click();
+  await expect(card.getByRole("checkbox", { name: "Read public pages" })).toBeChecked();
+  await card.getByRole("checkbox", { name: "Search the public web" }).check();
+  const pages = card.getByRole("spinbutton", { name: /^Pages/ });
+  const save = card.getByRole("button", { name: "Save", exact: true });
+  await pages.fill("13");
+  await expect(card.getByRole("alert")).toHaveText("Pages can’t exceed 12 per run.");
+  await expect(save).toBeDisabled();
+  await pages.fill("5");
+  await save.click();
+  await expect(card.getByRole("status")).toHaveText("Saved and available in chat.");
+  await expect(save).toHaveCount(0);
+  await input.fill(matchNodeSkill);
+  await send.click();
+  const offer = page.getByRole("region", { name: nodeSkillName, exact: true });
+  await expect(offer.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(card.getByRole("status")).toHaveText("Saved and available in chat.");
+  await expect(offer.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+});
+
+test("approved skills plan: a stale chat draft reloads without overwriting a newer change", async ({ page, service }) => {
+  await page.goto(service.url);
+  const ask = async (question: string) => {
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill(question);
+    await page.getByRole("button", { name: "Send message" }).click();
+  };
+  const cards = page.getByRole("region", { name: "Skill draft", exact: true });
+  await ask(disableResearch);
+  const old = cards.filter({ has: page.getByRole("heading", { name: "Turn off skill" }) });
+  await expect(old.getByText("Deep research", { exact: true })).toBeVisible();
+  await ask(changeResearch);
+  const update = cards.filter({ has: page.getByRole("heading", { name: "Change skill" }) });
+  await update.getByText("Abilities and limits", { exact: true }).click();
+  await expect(update.getByRole("spinbutton", { name: /^Pages/ })).toHaveValue("5");
+  await update.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(cards.getByText("Changes saved.")).toBeVisible();
+  await old.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(old.getByRole("alert")).toHaveText("This skill changed. Reload the draft before continuing.");
+  await old.getByRole("button", { name: "Reload draft" }).click();
+  await expect(old.getByRole("status")).toContainText("Ask 66 for a fresh draft");
+  await expect(old.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+  await ask(disableResearch);
+  await cards.last().getByRole("button", { name: "Save", exact: true }).click();
+  await expect(cards.last().getByRole("status")).toHaveText("Turned off. 66 won’t offer it in chat.");
+  await ask(enableResearch);
+  await cards.last().getByRole("button", { name: "Save", exact: true }).click();
+  await expect(cards.last().getByRole("status")).toHaveText("Turned on. 66 can offer it in chat.");
+  await ask(removeResearch);
+  await cards.last().getByRole("button", { name: "Save", exact: true }).click();
+  await expect(cards.last().getByRole("status")).toHaveText("Removed from your skills.");
 });

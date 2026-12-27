@@ -9,6 +9,7 @@ import { gmailFixtureExcerpt, gmailFixtureReply, googleFixture } from "./gmail.t
 import { gitHubFixture } from "./github.ts";
 import { followupReport, releasesUrl, researchFollowup, researchNote, researchQuestion, researchReport,
   scheduleExcerpt, scheduleUrl } from "./research.ts";
+import { skillDraftCall } from "./skill-draft.ts";
 
 const [path, port, hold, developmentOrigin] = process.argv.slice(2);
 assert.ok(path && port);
@@ -34,6 +35,7 @@ const gateway = createGateway({
   assert.equal(body.max_completion_tokens, extraction ? 400 : 16_384);
   const tools = new Set<string>(body.tools?.map(({ function: { name } }: { function: { name: string } }) => name));
   const inResearch = tools.has("read_page");
+  const skillCall = skillDraftCall(question, body.messages[0].content);
   const researchTool = question === researchQuestion ? inResearch
     ? { name: "web_search", args: { query: "Node.js 24 LTS release schedule" } }
     : { name: "run_skill", args: { skillId: "deep-research" } }
@@ -93,18 +95,19 @@ const gateway = createGateway({
   const encoder = new TextEncoder();
   return new Response(new ReadableStream({
     start(controller) {
-      if (researchTool || routineCall || webQuestion || webResults) {
-        const name = researchTool?.name ?? (webQuestion ? "search_routine_web" : "draft_briefing_routine");
+      if (skillCall || researchTool || routineCall || webQuestion || webResults) {
+        const name = skillCall?.name ?? researchTool?.name ?? (webQuestion ? "search_routine_web" : "draft_briefing_routine");
         const tool = body.tools?.find(({ function: tool }: { function: { name: string } }) => tool.name === name);
         assert.ok(tool);
-        const args = researchTool?.args ?? (webQuestion ? { query: "official Node.js release notes" }
+        const args = skillCall?.args ?? researchTool?.args ?? (webQuestion ? { query: "official Node.js release notes" }
           : webResults ? { type: "briefing", name: "Node releases", instructions: "Summarize new Node.js releases.",
             sourceIds: [], webSources: [{ url: "https://nodejs.org/en/blog/release" }],
             schedule: { weekdays: [5], localTime: "08:00" } }
             : { type: "briefing", name: "Review queue", sourceIds: ["github"],
               schedule: { weekdays: [1, 2, 3, 4, 5], localTime: "08:00" } });
         controller.enqueue(encoder.encode(chunk({ role: "assistant", tool_calls: [{
-          index: 0, id: researchTool ? `call_${researchTool.name}_${researchTool.args.url === releasesUrl ? "overview" : "start"}`
+          index: 0, id: skillCall ? `call_${skillCall.name}_${body.messages.length}`
+            : researchTool ? `call_${researchTool.name}_${researchTool.args.url === releasesUrl ? "overview" : "start"}`
             : webQuestion ? "call_web" : "call_routine",
           type: "function", function: { name, arguments: JSON.stringify(args) },
         }] }, "tool_calls") + "data: [DONE]\n\n"));
