@@ -202,6 +202,14 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     harness = await Harness.open(storage, {
       models,
       registry,
+      onReport(report) {
+        console.warn(`Pi harness report ${JSON.stringify({
+          kind: report.kind,
+          reason: "reason" in report ? report.reason : undefined,
+          taskKind: "task" in report ? report.task?.kind : undefined,
+          extension: "extension" in report ? report.extension : undefined,
+        })}`);
+      },
       settings: {
         extensions: [],
         stream: { timeoutMs: requestTimeoutMs, maxRetries: 0, cacheRetention: "none" },
