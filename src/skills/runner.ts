@@ -2,7 +2,7 @@ import { tagUsagePayload } from "../gateway-purpose.ts";
 import { once } from "node:events";
 import type { SystemMessage } from "@earendil-works/pi-ai";
 import { briefingDate } from "../calendar-agenda.ts";
-import { cleanFinding, guardrails, literalMarkdown, readReasons, replacementLimit, reportTokens, researchSite, webInstructions, type ResearchPlan } from "./research.ts";
+import { cleanFinding, guardrails, literalMarkdown, readReasons, replacementLimit, reportTokens, researchContinuation, researchContinuationText, researchSite, webInstructions, type ResearchPlan } from "./research.ts";
 import { BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/chord/context";
 import {
   configure, defineDoc, defineDocFamily, defineEntry, defineExtension, defineTask, GenerationTask,
@@ -88,6 +88,12 @@ function coverage(state: ThreadState) {
 function shortParts(state: ThreadState) {
   return coverage(state).filter(({ short }) => short)
     .map(({ part, sites, required }) => ({ part, sites: sites.length, required }));
+}
+
+function replacementPrompt(state: ThreadState) {
+  return state.plan
+    ? `Look for replacement sources for the parts still short, or state why no further reading is possible. Coverage: ${JSON.stringify(shortParts(state))}.`
+    : "Call plan_research to record the scope and parts, then look for sources before writing the report.";
 }
 
 function fallbackReport({ plan, pages }: ThreadState) {
@@ -304,7 +310,10 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
         if (!skill || !state) return;
         const start = messages.findLastIndex((message) => message.role === "user" && message.content === work.question);
         if (start < 0) return;
-        const history = messages.slice(start).filter(({ role }) => role !== "system");
+        const history = messages.slice(start).filter(({ role }) => role !== "system").map((message) => {
+          const prompt = researchContinuationText(message);
+          return message.role === "user" && prompt !== undefined ? { ...message, content: prompt } : message;
+        });
         const turns = history.filter(({ role }) => role === "assistant").length;
         const final = turns >= skill.limits.turns - 1;
         const writing = final || work.writing || work.limited || Date.now() >= work.researchUntil;
@@ -344,9 +353,8 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
           if (state.plan && !missing.length) return;
           work.replacements = (work.replacements ?? 0) + 1;
           work.progress = "Looking for replacement sources";
-          return { kind: "continue" as const, continue: state.plan
-            ? `Look for replacement sources for the parts still short, or state why no further reading is possible. Coverage: ${JSON.stringify(missing)}.`
-            : "Call plan_research to record the scope and parts, then look for sources before writing the report." };
+          // The harness persists continuations as user entries. Render this marker only in the model request.
+          return { kind: "continue" as const, continue: researchContinuation(replacementPrompt(state)) };
         }, ctx);
       },
     }), hook(ToolTask, {

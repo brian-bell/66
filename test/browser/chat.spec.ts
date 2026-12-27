@@ -828,6 +828,9 @@ test("approved skills plan: offer, start, and follow up on public research from 
   const report = page.getByRole("region", { name: "Research report", exact: true });
   await expect(report.getByRole("link", { name: "1", exact: true })).toHaveAttribute("href", scheduleUrl);
   await expect(report.getByRole("link", { name: "Node.js release schedule" })).toHaveAttribute("href", scheduleUrl);
+  await expect(page.getByRole("list", { name: "Conversation", exact: true }).getByRole("listitem").filter({ hasText: researchQuestion })).toHaveCount(1);
+  await expect(page.getByText(/Look for replacement sources|Coverage: /)).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Conversation", exact: true }).locator(":scope > li")).toHaveCount(2);
   await expect(report.getByText(releasesUrl)).toBeHidden();
   await page.screenshot({ path: testInfo.outputPath("report-folded.png") });
   await report.getByText("1 unread page across 1 site", { exact: true }).click();
