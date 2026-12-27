@@ -11,6 +11,7 @@ import type { BriefingReference } from "../shared/contracts/briefing.ts";
 import {
   briefingFollowUps, briefingSnapshot, BriefingQuestion, summaryInstructions, type ReadBriefing, type SummarizeBriefing,
 } from "./briefing-context.ts";
+import { briefingSummaryProfile, SummaryProfileLeak, type SummaryProfilePolicy } from "./briefing-summary-profile.ts";
 import { briefingSummaryUsage } from "./gateway-purpose.ts";
 import { createRoutineWakeExtension } from "./pi-routine-wake.ts";
 import type { RoutineWake } from "./routine-dispatch.ts";
@@ -167,7 +168,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
 
 export async function openPiSession(path: string, models: Models, model: ModelRef, readBriefing: ReadBriefing = () => undefined,
   onRoutineWake: (wake: RoutineWake) => void = () => {}, routineTimeZone?: () => string, web = openRoutineWeb(),
-  skillWeb: SkillWeb = { search: web.search }) {
+  skillWeb: SkillWeb = { search: web.search }, summaryProfile: SummaryProfilePolicy = { use: "form", scope: "all" }) {
   const lock = new DatabaseSync(`${path}.writer.sqlite`);
   try {
     lock.exec("BEGIN EXCLUSIVE");
@@ -188,6 +189,10 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     const routineWake = createRoutineWakeExtension(onRoutineWake);
     registry.install(routineWake.extension);
     let harness: Harness;
+    const summaryExtension = briefingSummaryProfile(summaryProfile.use, (id, scoped) => harness.commit(async (tx) => {
+      (await tx.doc(SummaryProfileLeak, id)).detected = true;
+    }, scoped));
+    registry.install(summaryExtension);
     const skills = skillRunner(skillWeb, model, () => harness, (tx, id, title) =>
       tx.appendEntry(ConversationTitle, id, { data: { title, kind: "skill" } }));
     const skillInvoking = invoking(skills.unavailable);
@@ -234,29 +239,34 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
 
       const summarizeBriefing: SummarizeBriefing = async (run, signal, priorDigests) => {
         const scoped = withAbortSignal(signal, context);
-        const requestId = `briefing-summary:${run.requestId}`;
-        const id = await allocateThread(requestId, "summary");
-        const conversation = await harness.conversation(id as ConversationId, scoped);
-        if (!conversation) throw new Error("Briefing summary conversation is unavailable");
-        await configureModel(conversation, model);
-        const agent = await conversation.agent(scoped);
-        if (!agent.extensions.some(({ name }) => name === briefingSummaryUsage.name)) {
-          await conversation.configure({ extensions: { add: [briefingSummaryUsage] } }, scoped);
+        const content = JSON.stringify({ ...briefingSnapshot(run), ...(priorDigests?.length && { priorDigests }) });
+
+        async function generate(requestId: string, allowProfile: boolean) {
+          const id = await allocateThread(requestId, "summary");
+          const conversation = await harness.conversation(id as ConversationId, scoped);
+          if (!conversation) throw new Error("Briefing summary conversation is unavailable");
+          await configureModel(conversation, model);
+          const extensions = allowProfile ? [briefingSummaryUsage, summaryExtension] : [briefingSummaryUsage];
+          const agent = await conversation.agent(scoped);
+          if (extensions.length !== agent.extensions.length || extensions.some(({ name }, index) => name !== agent.extensions[index]?.name)) {
+            await conversation.configure({ extensions }, scoped);
+          }
+          const submission = await conversation.submit({ type: "input", content, requestId, whenBusy: "reject" }, scoped);
+          const result = await submission.wait(scoped);
+          if (result.status !== "done" || !result.answer) throw new Error("Briefing summary did not finish");
+          const entry = await harness.commit((tx) => tx.entry(result.answer), scoped);
+          const answer = entry?.conversationId === id && entry.model?.find((message) => message.role === "assistant");
+          if (!answer || answer.stopReason !== "stop") throw new Error("Briefing summary was incomplete");
+          const text = answer.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("").trim();
+          if (!text) throw new Error("Briefing summary was empty");
+          return { text, leaked: allowProfile && (await harness.snapshot(SummaryProfileLeak, conversation.id, scoped))?.detected };
         }
-        const submission = await conversation.submit({
-          type: "input",
-          content: JSON.stringify({ ...briefingSnapshot(run), ...(priorDigests?.length && { priorDigests }) }),
-          requestId,
-          whenBusy: "reject",
-        }, scoped);
-        const result = await submission.wait(scoped);
-        if (result.status !== "done" || !result.answer) throw new Error("Briefing summary did not finish");
-        const entry = await harness.commit((tx) => tx.entry(result.answer), scoped);
-        const answer = entry?.conversationId === id && entry.model?.find((message) => message.role === "assistant");
-        if (!answer || answer.stopReason !== "stop") throw new Error("Briefing summary was incomplete");
-        const text = answer.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("").trim();
-        if (!text) throw new Error("Briefing summary was empty");
-        return text;
+
+        const allowProfile = summaryProfile.scope === "all" || (run.routineName === undefined && !run.instructions);
+        const first = await generate(`briefing-summary:${run.requestId}`, allowProfile);
+        if (!first.leaked) return first.text;
+        // A separate submission keeps the rejected answer out of the regeneration prompt and survives a restart.
+        return (await generate(`briefing-summary-unprofiled:${run.requestId}`, false)).text;
       };
 
       return {
