@@ -1,0 +1,143 @@
+import Foundation
+import Network
+import Observation
+import Security
+
+@MainActor
+protocol CredentialStore {
+    func load() throws -> Credentials?
+    func save(_ credentials: Credentials) throws
+    func clear() throws
+}
+
+struct KeychainStore: CredentialStore {
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "app.sixtysix.ios",
+         kSecAttrAccount as String: "server", kSecAttrSynchronizable as String: false]
+    }
+
+    func load() throws -> Credentials? {
+        var search = query
+        search[kSecReturnData as String] = true
+        search[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(search as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data else { throw KeychainFailure() }
+        return try JSONDecoder().decode(Credentials.self, from: data)
+    }
+
+    func save(_ credentials: Credentials) throws {
+        let data = try JSONEncoder().encode(credentials)
+        let values: [String: Any] = [kSecValueData as String: data,
+                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let updated = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+        if updated == errSecItemNotFound {
+            guard SecItemAdd(query.merging(values) { _, new in new } as CFDictionary, nil) == errSecSuccess else {
+                throw KeychainFailure()
+            }
+        } else if updated != errSecSuccess { throw KeychainFailure() }
+    }
+
+    func clear() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainFailure() }
+    }
+
+    struct KeychainFailure: LocalizedError {
+        var errorDescription: String? { "Couldn’t access this iPhone’s Keychain. Unlock your iPhone and try again." }
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+final class MemoryStore: CredentialStore {
+    private var value: Credentials?
+    func load() throws -> Credentials? { value }
+    func save(_ credentials: Credentials) throws { value = credentials }
+    func clear() throws { value = nil }
+}
+#endif
+
+@MainActor @Observable final class Session {
+    private(set) var api: API?
+    private(set) var message: String?
+    private(set) var verifying = false
+    private(set) var wake = 0
+    private var version = UUID()
+    private let store: any CredentialStore
+    private let monitor = NWPathMonitor()
+    private var lastPath: NWPath?
+    private var clearPending = false
+    private var restored = false
+    var lastChat: Int? {
+        get { UserDefaults.standard.object(forKey: "lastChat") as? Int }
+        set { UserDefaults.standard.set(newValue, forKey: "lastChat") }
+    }
+
+    init() {
+        #if DEBUG && targetEnvironment(simulator)
+        store = ProcessInfo.processInfo.arguments.contains("-in-memory-key") ? MemoryStore() : KeychainStore()
+        #else
+        store = KeychainStore()
+        #endif
+        monitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in
+                guard let self else { return }
+                if let previous = self.lastPath, previous != path { self.wake += 1 }
+                self.lastPath = path
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "66.network"))
+    }
+
+    func activate() {
+        wake += 1
+        if clearPending { signOut() }
+        guard !restored else { return }
+        do {
+            if let credentials = try store.load() { use(credentials) }
+            restored = true
+        } catch { message = error.localizedDescription }
+    }
+
+    func signIn(address: String, key: String) async {
+        guard !verifying else { return }
+        verifying = true
+        message = nil
+        defer { verifying = false }
+        do {
+            let credentials = try Credentials(address: address, key: key.trimmingCharacters(in: .whitespacesAndNewlines))
+            try await API(credentials: credentials, onUnauthorized: {}).validate()
+            try Task.checkCancellation()
+            try store.save(credentials)
+            lastChat = nil
+            restored = true
+            clearPending = false
+            use(credentials)
+        } catch is CancellationError {
+            return
+        } catch { message = error.localizedDescription }
+    }
+
+    func signOut(reason: String? = nil) {
+        version = UUID()
+        api = nil
+        lastChat = nil
+        message = reason
+        do { try store.clear(); clearPending = false }
+        catch { clearPending = true; message = error.localizedDescription }
+    }
+
+    private func use(_ credentials: Credentials) {
+        let version = UUID()
+        self.version = version
+        api = API(credentials: credentials) { [weak self] in
+            await self?.rejected(version)
+        }
+    }
+
+    private func rejected(_ version: UUID) {
+        guard self.version == version else { return }
+        signOut(reason: APIError.status(401, nil).localizedDescription)
+    }
+}
