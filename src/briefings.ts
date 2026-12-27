@@ -258,7 +258,7 @@ export function openBriefings(options: OpenOptions) {
 
     const pending = (async () => {
       if (run.status === "completed") return saveSummary(run);
-      let checkpoint = run;
+      let checkpoint: BriefingRun = run;
       const sources = await collectBriefingSources(run, preferences, {
         google, github, readWebSource: options.readWebSource ?? readRoutineWebSource,
       }, stop.signal, (progress, gmailGrant) => {
