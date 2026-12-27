@@ -171,10 +171,12 @@ import XCTest
         sunday.tap()
         awaitEnabled(app.buttons["Save"])
         app.buttons["Save"].tap()
-        let enable = app.buttons["Enable"].exists ? app.buttons["Enable"] : app.buttons["Resume"]
-        if !app.buttons["Pause"].exists {
-            awaitEnabled(enable)
-            enable.tap()
+        let routineAction = app.buttons.matching(NSPredicate(format: "label IN %@", ["Enable", "Resume", "Pause"])).firstMatch
+        for _ in 0..<3 where !routineAction.isHittable { app.swipeDown() }
+        awaitHittable(routineAction)
+        if routineAction.label != "Pause" {
+            awaitEnabled(routineAction)
+            routineAction.tap()
         }
         awaitElement(app.buttons["Pause"])
         app.buttons["Pause"].tap()
