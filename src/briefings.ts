@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   maxCalendarIdLength, maxCalendars, type BriefingRun, type CalendarPreferences, type GitHubPreferences,
 } from "../shared/contracts/briefing.ts";
@@ -18,6 +19,7 @@ import { GoogleConnectionRequired, openGoogle } from "./google.ts";
 const runLifetimeMs = 2 * githubCollectionTimeoutMs;
 const defaultCatchUpMs = 2 * 60 * 60_000;
 const wakeCheckMs = 30_000;
+const resultRetryDelaysMs = [100, 300];
 
 export function validCalendarPreferences({ calendarIds, timeZone }: CalendarPreferences) {
   if (!Array.isArray(calendarIds) || !calendarIds.length || calendarIds.length > maxCalendars ||
@@ -140,6 +142,7 @@ export function openBriefings(options: OpenOptions) {
   `);
   const now = options.now ?? (() => new Date());
   const active = new Map<string, Promise<void>>();
+  const unsavedFailures = new Set<string>();
   const stop = new AbortController();
   const threadAssignments = new Map<string, Promise<number>>();
   let wakeCheck: ReturnType<typeof setInterval> | undefined;
@@ -174,9 +177,19 @@ export function openBriefings(options: OpenOptions) {
     return { ...githubPreferences(), credentials: github.status };
   }
 
+  function failedResult(checkpoint: BriefingRun): BriefingRun {
+    return checkpoint.status === "completed" ? { ...checkpoint, summary: { status: "failed" } }
+      : { ...checkpoint, status: "failed" };
+  }
+
+  function visibleRun(value: unknown): BriefingRun {
+    const run = JSON.parse(String(value)) as BriefingRun;
+    return unsavedFailures.has(run.requestId) ? failedResult(run) : run;
+  }
+
   function activity(limit = -1, routineId: string | null = null, conversationId: number | null = null): BriefingActivity[] {
     return history.all({ $limit: limit, $routine: routineId, $conversation: conversationId }).map(({ value, scheduled_at, request_id, conversation_id, time_zone, status, reason, routine_id }) =>
-      value ? briefingActivity(JSON.parse(String(value)) as BriefingRun, scheduled_at ? String(scheduled_at) : undefined)
+      value ? briefingActivity(visibleRun(value), scheduled_at ? String(scheduled_at) : undefined)
         : {
           requestId: String(request_id), conversationId: Number(conversation_id), scheduledAt: String(scheduled_at),
           timeZone: String(time_zone), status: status === "skipped" ? "skipped" : "queued",
@@ -190,6 +203,38 @@ export function openBriefings(options: OpenOptions) {
   }), now, (id, conversationId) => activity(5, id, conversationId), dispatches);
   const routine = routines.forId(morningBriefingId)!;
 
+  // Retry the serialized result, not collection or generation.
+  async function saveResult(result: BriefingRun, checkpoint: BriefingRun) {
+    const value = JSON.stringify(result);
+    const { signal } = stop;
+    for (const wait of [0, ...resultRetryDelaysMs]) {
+      if (signal.aborted) return false;
+      if (wait) {
+        try {
+          await delay(wait, undefined, { signal });
+        } catch (error) {
+          if (signal.aborted) return false;
+          throw error;
+        }
+      }
+      if (signal.aborted) return false;
+      try {
+        updateRun.run(value, result.requestId);
+        return true;
+      } catch {
+        continue;
+      }
+    }
+    try {
+      updateRun.run(JSON.stringify(failedResult(checkpoint)), result.requestId);
+    } catch {
+      // Keep a terminal view even if the database cannot accept a failure status.
+      unsavedFailures.add(result.requestId);
+    }
+    options.onError?.();
+    return false;
+  }
+
   async function saveSummary(run: CompletedBriefing) {
     if (!options.summarize || run.summary?.status !== "pending" || stop.signal.aborted) return;
     let summary: NonNullable<CompletedBriefing["summary"]>;
@@ -201,11 +246,11 @@ export function openBriefings(options: OpenOptions) {
     } catch {
       summary = { status: "failed" };
     }
-    if (!stop.signal.aborted) updateRun.run(JSON.stringify({ ...run, summary }), run.requestId);
+    await saveResult({ ...run, summary }, run);
   }
 
   function launch(run: BriefingRun, preferences: RunPreferences) {
-    if (active.has(run.requestId) || stop.signal.aborted) return;
+    if (active.has(run.requestId) || unsavedFailures.has(run.requestId) || stop.signal.aborted) return;
     if (run.status !== "completed" && now().getTime() - Date.parse(run.requestedAt) > runLifetimeMs) {
       updateRun.run(JSON.stringify({ ...run, status: "interrupted" }), run.requestId);
       return;
@@ -213,20 +258,21 @@ export function openBriefings(options: OpenOptions) {
 
     const pending = (async () => {
       if (run.status === "completed") return saveSummary(run);
+      let checkpoint = run;
       const sources = await collectBriefingSources(run, preferences, {
         google, github, readWebSource: options.readWebSource ?? readRoutineWebSource,
       }, stop.signal, (progress, gmailGrant) => {
         const value = JSON.stringify(progress);
         if (gmailGrant === undefined) updateRun.run(value, run.requestId);
         else updateGmail.run(value, gmailGrant, run.requestId);
+        checkpoint = progress;
       });
       if (!stop.signal.aborted) {
         const completed: CompletedBriefing = {
           ...run, ...sources, status: "completed",
           summary: options.summarize ? { status: "pending" } : undefined,
         };
-        updateRun.run(JSON.stringify(completed), run.requestId);
-        await saveSummary(completed);
+        if (await saveResult(completed, checkpoint)) await saveSummary(completed);
       }
     })().catch(() => options.onError?.()).finally(() => active.delete(run.requestId));
     active.set(run.requestId, pending);
@@ -234,7 +280,7 @@ export function openBriefings(options: OpenOptions) {
 
   function start(requestId: string, conversationId: number, dispatch?: BriefingDispatch, custom?: Pick<BriefingRoutine, "name" | "sourceIds" | "timeZone" | "instructions" | "webSources">): BriefingRun {
     const previous = readRun.get(requestId);
-    if (previous) return JSON.parse(String(previous.value)) as BriefingRun;
+    if (previous) return visibleRun(previous.value);
     const calendar = settings();
     const timeZone = dispatch?.timeZone ?? custom?.timeZone ?? calendar.timeZone;
     const webUrls = custom?.webSources?.map(({ url }) => url);
@@ -367,17 +413,17 @@ export function openBriefings(options: OpenOptions) {
     start,
     ensureRoutineThread,
     list(conversationId: number): BriefingRun[] {
-      return list.all(conversationId).map(({ value }) => JSON.parse(String(value)) as BriefingRun);
+      return list.all(conversationId).map(({ value }) => visibleRun(value));
     },
     activity,
     getRun(conversationId: number, requestId: string): BriefingRun | undefined {
       const row = readRun.get(requestId);
-      const run = row && JSON.parse(String(row.value)) as BriefingRun;
+      const run = row && visibleRun(row.value);
       return run?.conversationId === conversationId ? run : undefined;
     },
     completedRun(conversationId: number, requestId?: string): CompletedBriefing | undefined {
       const row = requestId ? readRun.get(requestId) : latestComplete.get(conversationId);
-      const run = row && JSON.parse(String(row.value)) as BriefingRun;
+      const run = row && visibleRun(row.value);
       if (run?.status === "completed" && run.conversationId === conversationId) return run;
       return undefined;
     },
