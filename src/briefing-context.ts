@@ -1,3 +1,4 @@
+import { tagUsagePayload } from "./gateway-purpose.ts";
 import { defineEntry, GenerationTask, hook, type Extension } from "@earendil-works/pi-durable";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
 import { ownerProfileSection } from "./owner-profile.ts";
@@ -104,6 +105,7 @@ export function briefingFollowUps(readBriefing: ReadBriefing): Extension {
   return {
     name: "66.briefing-follow-ups",
     hooks: [hook(GenerationTask, {
+      beforeProviderRequest({ payload }) { tagUsagePayload(payload, "briefing-question"); },
       async beforeRequest({ messages }, api, context) {
         const { items } = await api.entries({}, 32, undefined, context);
         const question = items.find(BriefingQuestion.is);

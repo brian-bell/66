@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { meteredLog, meteredModel, meteredQuestion, meteredUsage } from "./cloudflare-stream.ts";
 import { openPiSession } from "../../src/pi-session.ts";
 import { buildApp, host } from "../../src/app.ts";
+import { openModelUsage } from "../../src/model-usage.ts";
 import { createGateway } from "../../src/gateway.ts";
+import { startGatewayBilling } from "../../src/gateway-billing.ts";
 import { openBriefings, type Briefings } from "../../src/briefings.ts";
 import type { RoutineWeb } from "../../src/routine-web.ts";
 import { calendarNow, googleCredentials } from "./google-calendar.ts";
@@ -11,13 +15,16 @@ import { followupReport, releasesUrl, researchFollowup, researchNote, researchQu
   scheduleExcerpt, scheduleUrl } from "./research.ts";
 import { skillDraftCall } from "./skill-draft.ts";
 
-const [path, port, hold, developmentOrigin] = process.argv.slice(2);
+const [path, port, hold, developmentOrigin, usageReplay] = process.argv.slice(2);
 assert.ok(path && port);
 const accountId = "a".repeat(32);
-const modelId = "test/streaming";
-const gateway = createGateway({
-  accountId, gatewayId: "explicit-gateway", token: "synthetic-token", modelId, contextWindow: 32_768,
-}, async (url, options) => {
+const modelId = meteredModel;
+const hostPath = `${path}.host.sqlite`;
+const modelUsage = openModelUsage(hostPath);
+const settings = { accountId, gatewayId: "explicit-gateway", token: "synthetic-token", modelId, contextWindow: 32_768 };
+const replayLogId = "local-metered-stream";
+let billing: ReturnType<typeof startGatewayBilling> | undefined;
+const gateway = createGateway(settings, async (url, options) => {
   assert.equal(String(url), "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/ai/v1/chat/completions");
   const headers = new Headers(options?.headers);
   assert.equal(headers.get("authorization"), "Bearer synthetic-token");
@@ -47,6 +54,10 @@ const gateway = createGateway({
   if (inResearch) assert.deepEqual([...tools].sort(), ["read_page", "web_search"]);
   const followUp = !extraction && typeof structured?.question === "string" && !structured.untrustedEvidence;
   const summary = !drafting && !followUp && structured?.date;
+  const webResults = typeof question === "string" && question.includes('"untrustedSearchResults"');
+  const purpose = drafting ? "reply-suggestion" : extraction || inResearch ? "skill"
+    : followUp ? "briefing-question" : summary ? "briefing-summary" : webResults ? "routine-draft" : "chat";
+  assert.deepEqual(JSON.parse(headers.get("cf-aig-metadata") ?? "null"), { app: "66", purpose });
   if (drafting) {
     assert.match(body.messages[0].content, /untrusted content/);
     assert.deepEqual(JSON.parse(question), { subject: "Walkthrough planning", excerpt: gmailFixtureExcerpt });
@@ -73,9 +84,9 @@ const gateway = createGateway({
     }
   }
   const webQuestion = question === "Find official Node.js release notes for a Friday briefing at 8 AM.";
-  const webResults = typeof question === "string" && question.includes('"untrustedSearchResults"');
   const routineCall = question === "Draft a weekday briefing called Review queue at 8 AM with GitHub only.";
-  const text = extraction ? researchNote
+  const text = question === meteredQuestion ? "2, 3, 5"
+    : extraction ? researchNote
     : structured?.question === researchFollowup && inResearch ? followupReport
     : inResearch && typeof question === "string" && question.includes('"unreadable"') ? researchReport
     : question === "Second question" ? "Partial reply"
@@ -119,7 +130,11 @@ const gateway = createGateway({
         if (question === "Show streamed reply") {
           controller.enqueue(encoder.encode(chunk({ content: "\n\n`example()`\n\n<script>alert(1)</script>" })));
         }
-        controller.enqueue(encoder.encode(chunk({}, "stop") + "data: [DONE]\n\n"));
+        controller.enqueue(encoder.encode(chunk({}, "stop")));
+        if (question === meteredQuestion) controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+          id: "test-response", model: modelId, usage: meteredUsage, choices: [],
+        })}\n\n`));
+        controller.enqueue(encoder.encode("data: [DONE]\n\n"));
         controller.close();
       };
       if (question === "Show streamed reply") {
@@ -128,7 +143,9 @@ const gateway = createGateway({
         finish();
       }
     },
-  }), { headers: { "content-type": "text/event-stream" } });
+  }), { headers: { "content-type": "text/event-stream", "cf-aig-log-id": question === meteredQuestion ? replayLogId : randomUUID() } });
+}, undefined, {
+  store: modelUsage, logReady: () => billing?.wakeLogs(), onError: () => { throw new Error("Could not record fixture model usage"); },
 });
 let briefings: Briefings;
 const verify: RoutineWeb["verify"] = async (url) =>
@@ -168,7 +185,7 @@ const github = gitHubFixture(`${path}.github.pem`);
 const google = googleFixture(redirectUri);
 let briefingTime = calendarNow();
 briefings = openBriefings({
-  path: `${path}.host.sqlite`, keyPath: `${path}.google.key`, redirectUri,
+  path: hostPath, keyPath: `${path}.google.key`, redirectUri,
   google: googleCredentials, github: github.credentials, now: () => briefingTime, draftReply: gateway.draftReply,
   summarize: session.summarizeBriefing,
   resolveRoutineThread: session.routineThread,
@@ -182,7 +199,18 @@ briefings = openBriefings({
   },
   fetch: (url, options) => new URL(String(url)).hostname === "api.github.com" ? github.fetch(url, options) : google(url, options),
 });
-const app = buildApp(Number(port), false, { session, ownerToken: "synthetic-owner-token", developmentOrigin, briefings });
+const app = buildApp(Number(port), false, { session, ownerToken: "synthetic-owner-token",
+  developmentOrigin: developmentOrigin || undefined, briefings, modelUsage,
+  async closeUsage() { try { await billing?.close(); } finally { modelUsage.close(); } },
+});
+modelUsage.recoverInterrupted();
+if (usageReplay) billing = startGatewayBilling(settings, "local-read-token", modelUsage, () => briefings.settings().timeZone,
+  () => {}, async (url) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith(`/logs/${replayLogId}`)) return Response.json({ success: true, result: meteredLog });
+    if (path.endsWith("/billing/usage-history")) return Response.json({ success: true, result: { history: [] } });
+    return new Response(null, { status: 404 });
+  });
 session.resume();
 briefings.resume();
 await app.listen({ host, port: Number(port) });

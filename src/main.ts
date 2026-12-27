@@ -2,7 +2,9 @@ import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { buildApp, host } from "./app.ts";
 import { openBriefings, type Briefings } from "./briefings.ts";
-import { createGateway } from "./gateway.ts";
+import { createGateway, type GatewaySettings } from "./gateway.ts";
+import { startGatewayBilling } from "./gateway-billing.ts";
+import { openModelUsage } from "./model-usage.ts";
 import { openBraveSearch } from "./public-web.ts";
 import { verifyRoutineWebSource } from "./routine-web.ts";
 import { openPiSession } from "./pi-session.ts";
@@ -42,26 +44,34 @@ const contextWindow = Number(process.env.GATEWAY_CONTEXT_WINDOW ?? "16384");
 if (!Number.isSafeInteger(contextWindow) || contextWindow < 16_384) {
   throw new Error("GATEWAY_CONTEXT_WINDOW must be an integer of at least 16384");
 }
-const { models, model, draftReply } = createGateway({
+const gatewaySettings: GatewaySettings = {
   accountId: required("CLOUDFLARE_ACCOUNT_ID", /^[a-f\d]{32}$/i),
   gatewayId: required("CLOUDFLARE_GATEWAY_ID", /^[a-z\d_-]+$/i),
   token: required("CLOUDFLARE_API_TOKEN", /^[\x21-\x7e]+$/),
   modelId: required("GATEWAY_MODEL", /^(?:@cf\/)?[a-z\d._-]+\/[a-z\d._:-]+$/i),
   contextWindow,
-}, undefined, async (): Promise<string> => (await session.readOwnerProfile()).profile);
+};
+const usageReadToken = process.env.CLOUDFLARE_AI_GATEWAY_READ_TOKEN
+  ? required("CLOUDFLARE_AI_GATEWAY_READ_TOKEN", /^[\x21-\x7e]+$/) : undefined;
 
 process.umask(0o077);
 const stateDirectory = resolve(process.env.STATE_DIRECTORY ?? "data");
 await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
 const piPath = join(stateDirectory, "pi.sqlite");
+const hostPath = `${piPath}.host.sqlite`;
+const modelUsage = openModelUsage(hostPath);
+let billing: ReturnType<typeof startGatewayBilling> | undefined;
 let briefings: Briefings;
+const { models, model, draftReply } = createGateway(gatewaySettings, undefined,
+  async (): Promise<string> => (await session.readOwnerProfile()).profile,
+  { store: modelUsage, logReady: () => billing?.wakeLogs(), onError: () => app.log.error("Could not record model usage") });
 const search = openBraveSearch(process.env.BRAVE_SEARCH_API_KEY?.trim() || undefined);
 const session = await openPiSession(piPath, models, model,
   (id, runId) => briefings.completedRun(id, runId), (wake) => briefings.checkSchedule(wake),
   () => briefings.settings().timeZone, { search, verify: verifyRoutineWebSource }, { search });
 const developmentOrigin = process.argv.includes("--web-dev") ? "http://127.0.0.1:5166" : undefined;
 briefings = openBriefings({
-  path: `${piPath}.host.sqlite`,
+  path: hostPath,
   keyPath: join(stateDirectory, "google-calendar.key"),
   redirectUri: `http://${host}:${port}`,
   google,
@@ -77,7 +87,11 @@ briefings = openBriefings({
   onScheduleError: () => app.log.error("Could not process the briefing schedule"),
   onError: () => app.log.error("Could not persist briefing result"),
 });
-const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings }, httpsOrigin ?? undefined);
+const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings, modelUsage,
+  async closeUsage() {
+    try { await billing?.close(); } finally { modelUsage.close(); }
+  },
+}, httpsOrigin ?? undefined);
 
 async function shutdown() {
   try {
@@ -99,6 +113,9 @@ void session.closed.then((end) => {
 });
 
 try {
+  modelUsage.recoverInterrupted();
+  if (usageReadToken) billing = startGatewayBilling(gatewaySettings, usageReadToken, modelUsage,
+    () => briefings.settings().timeZone, () => app.log.warn("Could not refresh Cloudflare billing"));
   session.resume();
   briefings.resume();
   await app.listen({ host, port });

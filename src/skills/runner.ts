@@ -1,3 +1,4 @@
+import { tagUsagePayload } from "../gateway-purpose.ts";
 import { once } from "node:events";
 import { BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/chord/context";
 import {
@@ -209,6 +210,7 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
 
   const extension = defineExtension({ name: "66.skill-runner", tasks: [workTask, stopResearch], tools: Object.values(abilities),
     hooks: [hook(GenerationTask, {
+      beforeProviderRequest({ payload }) { tagUsagePayload(payload, "skill"); },
       async beforeRequest({ messages }, api, ctx) {
         const state = await snapshot(api.conversationId);
         const work = state?.work;

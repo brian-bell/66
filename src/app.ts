@@ -27,10 +27,12 @@ import { skillDraftResult } from "./skills/drafting.ts";
 import { skillOffer } from "./skills/invoking.ts";
 import { SkillAnswer, SkillConflict } from "./skills/runner.ts";
 import { registerSkillRoutes } from "./skills/routes.ts";
+import { usageRange, type ModelUsageStore } from "./model-usage.ts";
 
 export const host = "127.0.0.1";
 
-type ChatOptions = { session: PiSession; ownerToken: string; developmentOrigin?: string; briefings?: Briefings };
+type ChatOptions = { session: PiSession; ownerToken: string; developmentOrigin?: string; briefings?: Briefings;
+  modelUsage?: ModelUsageStore; closeUsage?: () => Promise<void>; usageClock?: () => number };
 type ThreadParams = { threadId: string };
 export type ResolveThread = (request: FastifyRequest<{ Params: ThreadParams }>) =>
   PiThread | undefined | Promise<PiThread | undefined>;
@@ -91,7 +93,8 @@ function progress(view: ConversationView): Progress {
   return { status, partial: status === "running" ? partial : "" };
 }
 
-function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin, briefings }: ChatOptions,
+function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin, briefings, modelUsage, closeUsage,
+  usageClock = Date.now }: ChatOptions,
   localOrigin: string, httpsOrigin?: URL) {
   const expected = digest(ownerToken);
   const activeStreams = new Set<() => void>();
@@ -102,7 +105,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
     try {
       await briefings?.close();
     } finally {
-      await session.close();
+      try { await session.close(); } finally { await closeUsage?.(); }
     }
   });
 
@@ -174,6 +177,17 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   registerThreadRoutes(app, "/api/conversations/:threadId", "/api/conversations/:threadId/turns", findThread, activeStreams, briefings);
   registerSkillRoutes(app, session.skills, findThread);
   if (briefings) registerBriefings(app, briefings, findThread);
+  app.get<{ Querystring: { period?: string; from?: string; to?: string } }>("/api/model-usage", {
+    schema: { querystring: { type: "object", additionalProperties: false, properties: {
+      period: { type: "string" }, from: { type: "string", maxLength: 64 }, to: { type: "string", maxLength: 64 },
+    } } },
+  }, (request, reply) => {
+    if (!modelUsage) return reply.code(503).send({ error: "Model usage unavailable" });
+    const timeZone = briefings?.settings().timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const range = usageRange(request.query, usageClock(), timeZone);
+    if (!range) return reply.code(400).send({ error: "Choose a period or send an increasing range of ISO timestamps with offsets" });
+    return reply.header("Cache-Control", "no-store").send(modelUsage.rollup(range, timeZone));
+  });
 }
 
 function registerBriefings(app: FastifyInstance, briefings: Briefings, findThread: ResolveThread) {

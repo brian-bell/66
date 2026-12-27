@@ -11,6 +11,7 @@ import type { BriefingReference } from "../shared/contracts/briefing.ts";
 import {
   briefingFollowUps, briefingSnapshot, BriefingQuestion, summaryInstructions, type ReadBriefing, type SummarizeBriefing,
 } from "./briefing-context.ts";
+import { briefingSummaryUsage } from "./gateway-purpose.ts";
 import { createRoutineWakeExtension } from "./pi-routine-wake.ts";
 import type { RoutineWake } from "./routine-dispatch.ts";
 import { RoutineDraftEdit, routineDraftResult, routineDrafting, verifyDraftSources } from "./routine-draft.ts";
@@ -180,6 +181,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     const registry = createRegistry();
     const followUps = briefingFollowUps(readBriefing);
     registry.install(followUps);
+    registry.install(briefingSummaryUsage);
     registry.install(ownerProfileExtension);
     const drafting = routineTimeZone && routineDrafting(routineTimeZone, web);
     if (drafting) registry.install(drafting);
@@ -237,6 +239,10 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         const conversation = await harness.conversation(id as ConversationId, scoped);
         if (!conversation) throw new Error("Briefing summary conversation is unavailable");
         await configureModel(conversation, model);
+        const agent = await conversation.agent(scoped);
+        if (!agent.extensions.some(({ name }) => name === briefingSummaryUsage.name)) {
+          await conversation.configure({ extensions: { add: [briefingSummaryUsage] } }, scoped);
+        }
         const submission = await conversation.submit({
           type: "input",
           content: JSON.stringify({ ...briefingSnapshot(run), ...(priorDigests?.length && { priorDigests }) }),
