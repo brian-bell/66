@@ -77,4 +77,32 @@ The browser saves a verified owner API key in local storage as `66:api-key`. It 
 
 Use **Settings → About you** to tell 66 how you communicate, what you are working toward, and how you want it to help. 66 sends the saved profile to the configured gateway with every chat request, including follow-ups about saved briefings. Edits apply on the next request. The gateway also receives the profile for briefing summaries when it fits within the model’s context window. Summaries use it only to order supplied findings and shape the wording. Routine reporting instructions still apply, and summaries must identify partial or unavailable sources. 66 checks the summary for copied profile text and, on a match, generates it once more without the profile. Chat exports include profile text used in those chats, even if you later edit or clear the profile.
 
-Chat transcripts and compaction summaries may include personal data. Treat the state directory, chat exports, and backups as private. Use **Export chat** to save the conversation as JSON. For a restorable snapshot, use SQLite’s backup API and store the snapshot encrypted off-host. Restore into a separate state directory and test it with simulated inference before upgrading Pi. Stop the service before replacing its database with a verified backup.
+Chat transcripts and compaction summaries may include personal data. Treat the state directory, chat exports, and backups as private. Use **Export chat** to save the conversation as JSON; a chat export is not a service backup.
+
+## Back up and restore service state
+
+The [shipped unit](../deploy/66.service) sets `StateDirectory=66`, so the system service uses `/var/lib/66`. If you customized the unit, check its effective state directory first. Do not use the development `./data` directory for the installed service. The backup set contains:
+
+- `pi.sqlite` — durable chat state.
+- `pi.sqlite.host.sqlite` — service state, including briefing references to durable chat IDs and encrypted Google tokens.
+- `google-calendar.key` — the key for both Calendar and Gmail tokens. It is created on first successful Google authorization. Record its absence in the set only if the instance has never created it. If you expect a key and it is missing, stop and investigate; a new key cannot decrypt the saved tokens.
+
+### Back up
+
+1. Run `sudo systemctl stop 66.service`. Confirm `systemctl is-active 66.service` reports `inactive` before taking either snapshot, and keep the service stopped until you have captured all members of the set.
+2. As root, use an empty staging directory with mode `0700` and set `umask 077` before creating files. Run the following from that directory, adjusting the source paths if you customized the unit:
+
+   ```sh
+   sqlite3 -readonly '/var/lib/66/pi.sqlite' '.backup pi.sqlite'
+   sqlite3 -readonly '/var/lib/66/pi.sqlite.host.sqlite' '.backup pi.sqlite.host.sqlite'
+   ```
+
+   Do not copy the live database files or bundle their journal sidecars. The SQLite backups stand on their own. Copy `google-calendar.key` from the same stopped instance into staging if present. If any copy fails, discard the incomplete set rather than filling it in from a different backup.
+3. Package the staging contents as **one archive**, including the note if no key exists, and use an authenticated encryption tool such as `age` to encrypt it. Keep the decryption credential separate from the archive. Decrypt a test copy into a fresh private directory and verify the members against staging. Run `sqlite3 -readonly 'pi.sqlite' 'PRAGMA integrity_check;'` and the same check on `pi.sqlite.host.sqlite`; both must return `ok`. Store only the encrypted archive off-host, remove the plaintext staging and test copies, and start the service again with `sudo systemctl start 66.service`.
+
+### Restore
+
+1. Decrypt **one verified archive** into a new private directory. Check both databases as above and confirm the key is present or its original absence is recorded. Never mix dates or restore one database beside the current other database: reused chat IDs can send a briefing to the wrong conversation. Never substitute the destination’s Google key for the archived one.
+2. Before putting the archive into service, rehearse in a separate state directory with simulated inference and no live Google requests. Check that saved conversations and their associated briefings still match.
+3. Stop `66.service` and confirm it is `inactive` as for backup. Move the entire current state directory aside, keeping it private as a rollback set. Create an empty directory at the configured state path and install both databases and, if archived, the key there. Do not carry over any old SQLite journals, writer-lock files, or keys. For the shipped unit, make the directory and files owned by `assistant66:assistant66`, with directory mode `0700` and file mode `0600`.
+4. Start the service only after the full set is in place. Check `systemctl status 66.service`, `/healthz`, and the expected conversations and briefings. If you need to roll back, stop the service and put the entire saved state directory back before starting it again.
