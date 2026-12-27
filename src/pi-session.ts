@@ -18,6 +18,7 @@ import { openRoutineWeb, type RoutineWeb } from "./routine-web.ts";
 import { RoutineConflict } from "./morning-routine.ts";
 import { morningBriefingId, type RoutineDraft } from "../shared/contracts/routine.ts";
 import { requestTimeoutMs } from "./gateway.ts";
+import { OwnerProfileDoc, ownerProfileExtension } from "./owner-profile.ts";
 import type { SkillWeb } from "./skills/abilities.ts";
 import { invoking } from "./skills/invoking.ts";
 import { skillRunner } from "./skills/runner.ts";
@@ -98,16 +99,21 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
       const kind = (await describe(conversation)).kind;
       if (kind === "skill") return skills.followUp(conversation, content, requestId);
       await configureModel(conversation, model, !briefing && drafting && web.search ? webDraftTurns : maxTurns);
-      if (briefing) {
-        const agent = await conversation.agent(context);
-        if (!agent.extensions.some(({ name }) => name === followUps.name)) {
-          await conversation.configure({ extensions: { add: [followUps] }, compaction: { enabled: false } }, context);
-        }
-      } else if (kind !== "briefing") {
-        const agent = await conversation.agent(context);
-        const add = (drafting ? [drafting, skillInvoking] : [skillInvoking])
-          .filter((extension) => !agent.extensions.some(({ name }) => name === extension.name));
-        if (add.length) await conversation.configure({ extensions: { add } }, context);
+      const agent = await conversation.agent(context);
+      const extensions = new Map(agent.extensions.map((extension) => [extension.name, extension]));
+      extensions.delete(ownerProfileExtension.name);
+      const enableFollowUps = Boolean(briefing) && !extensions.has(followUps.name);
+      if (enableFollowUps) extensions.set(followUps.name, followUps);
+      if (!briefing && kind !== "briefing") {
+        if (drafting) extensions.set(drafting.name, drafting);
+        extensions.set(skillInvoking.name, skillInvoking);
+      }
+      const add = [ownerProfileExtension, ...extensions.values()];
+      if (add.length !== agent.extensions.length || add.some((extension, i) => extension !== agent.extensions[i])) {
+        await conversation.configure({
+          extensions: { add },
+          ...(enableFollowUps && { compaction: { enabled: false } }),
+        }, context);
       }
       return conversation.submit({
         type: "input", content, requestId, whenBusy: "reject",
@@ -168,6 +174,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     const registry = createRegistry();
     const followUps = briefingFollowUps(readBriefing);
     registry.install(followUps);
+    registry.install(ownerProfileExtension);
     const drafting = routineTimeZone && routineDrafting(routineTimeZone, web);
     if (drafting) registry.install(drafting);
     const routineWake = createRoutineWakeExtension(onRoutineWake);
@@ -267,6 +274,16 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         },
         createThread(requestId: string) {
           return allocateThread(`chat:${requestId}`);
+        },
+        async readOwnerProfile() {
+          return await harness.snapshot(OwnerProfileDoc, context) ?? { profile: "" };
+        },
+        saveOwnerProfile(profile: string) {
+          return harness.commit(async (tx) => {
+            const doc = await tx.doc(OwnerProfileDoc);
+            doc.profile = profile;
+            return { profile };
+          }, context);
         },
         summarizeBriefing,
         routineThread(routine: { id: string; name: string }) {

@@ -1,4 +1,6 @@
 import { defineEntry, GenerationTask, hook, type Extension } from "@earendil-works/pi-durable";
+import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
+import { ownerProfileSection } from "./owner-profile.ts";
 import type { BriefingReference, BriefingRun } from "../shared/contracts/briefing.ts";
 import { maxWebExcerptChars, type WebBriefingPage, type WebBriefingSource } from "../shared/contracts/routine-web.ts";
 
@@ -102,7 +104,7 @@ export function briefingFollowUps(readBriefing: ReadBriefing): Extension {
   return {
     name: "66.briefing-follow-ups",
     hooks: [hook(GenerationTask, {
-      async beforeRequest(_, api, context) {
+      async beforeRequest({ messages }, api, context) {
         const { items } = await api.entries({}, 32, undefined, context);
         const question = items.find(BriefingQuestion.is);
         if (!question) throw new Error("Briefing question is missing");
@@ -125,7 +127,9 @@ export function briefingFollowUps(readBriefing: ReadBriefing): Extension {
             }
           }
         }
+        const profile = getCurrentSystemMessage(messages)?.sections?.[ownerProfileSection];
         return { messages: [
+          ...(profile ? [{ role: "system" as const, content: profile, timestamp: api.now() }] : []),
           { role: "system", content: followUpInstructions, timestamp: api.now() },
           { role: "user", content: JSON.stringify({
             question: question.data.text,

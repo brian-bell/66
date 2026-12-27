@@ -7,6 +7,7 @@ import { setTimeout } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import { openPiSession, type PiSession } from "../src/pi-session.ts";
 import type { SkillWeb } from "../src/skills/abilities.ts";
 import { skillOffer } from "../src/skills/invoking.ts";
@@ -234,4 +235,35 @@ test("approved skills plan: read_page keeps at most 1,200 characters of a model 
   const report = await reportIn(session, card.run.conversationId);
   assert.equal(report.partial, false);
   assert.equal(report.sources[0]?.url, scheduleUrl);
+});
+
+test("the approved owner profile stays in chat and out of a skill run and its follow-up", async (t) => {
+  const { faux, session } = await setup(t, { search: async () => [], read: schedulePage });
+  const profile = "Keep Friday afternoons open for my writing group.";
+  await session.saveOwnerProfile(profile);
+  const prompts: string[] = [];
+  faux.setResponses([
+    ({ messages }) => { prompts.push(getCurrentSystemPrompt(messages)); return offer(); },
+    ({ messages }) => { prompts.push(getCurrentSystemPrompt(messages)); return useTools(read(scheduleUrl)); },
+    fauxAssistantMessage(researchNote),
+    fauxAssistantMessage(researchReport),
+    ({ messages }) => { prompts.push(getCurrentSystemPrompt(messages)); return fauxAssistantMessage(followupReport); },
+  ]);
+  const entryId = await makeOffer(session);
+  const started = await session.skills.start(session.conversationId, entryId);
+  assert.ok(started?.run);
+  const id = started.run.conversationId;
+  await reportIn(session, id);
+  const thread = await session.getThread(id);
+  assert.ok(thread);
+  await thread.submit(researchFollowup, crypto.randomUUID());
+  await reportIn(session, id, false);
+
+  assert.equal(prompts.length, 3);
+  assert.ok(prompts[0]?.startsWith("<owner_profile>"));
+  assert.ok(prompts[0]?.includes(profile));
+  for (const prompt of prompts.slice(1)) {
+    assert.match(prompt, /<instructions>/);
+    assert.doesNotMatch(prompt, /owner_profile|Friday afternoons/);
+  }
 });
