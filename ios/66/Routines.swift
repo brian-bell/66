@@ -361,6 +361,7 @@ private struct SourceControls: View {
 }
 
 private struct ScheduleControls: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     @Binding var schedule: Schedule
     var timeZone: String? = nil
     private let days = Calendar.current.weekdaySymbols
@@ -376,14 +377,17 @@ private struct ScheduleControls: View {
     }
     var body: some View {
         Section("Schedule") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 75), alignment: .leading)], alignment: .leading) {
+            LazyVGrid(columns: [GridItem(textSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 75),
+                                        alignment: .leading)], alignment: .leading) {
                 ForEach([1, 2, 3, 4, 5, 6, 7], id: \.self) { day in
                     let selected = schedule.weekdays.contains(day)
                     Button {
                         if selected { schedule.weekdays.removeAll { $0 == day } }
                         else { schedule.weekdays.append(day); schedule.weekdays.sort() }
                     } label: {
-                        Label(String(days[day % 7].prefix(3)), systemImage: selected ? "checkmark.circle.fill" : "circle")
+                        let dayName = days[day % 7]
+                        Label(textSize.isAccessibilitySize ? dayName : String(dayName.prefix(3)),
+                              systemImage: selected ? "checkmark.circle.fill" : "circle")
                             .font(.subheadline).frame(minHeight: 44)
                     }.buttonStyle(.borderless).foregroundStyle(selected ? Color.gold : Color.secondary)
                         .accessibilityLabel(days[day % 7]).accessibilityAddTraits(selected ? .isSelected : [])

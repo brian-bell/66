@@ -3,6 +3,7 @@ import SwiftUI
 struct Activity: View {
     let api: API
     let open: (Int, String?) -> Void
+    @ScaledMetric(relativeTo: .body) private var periodWidth = 94.0
     @State private var period = Period.week
     @State private var usage: Usage?
     @State private var usageError: String?
@@ -24,7 +25,7 @@ struct Activity: View {
     var body: some View {
         List {
             Section {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 8)]) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: periodWidth), spacing: 8)]) {
                     ForEach(Period.allCases, id: \.self) { item in
                         Button {
                             if item != period { usage = nil; usageError = nil; period = item }
