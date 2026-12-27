@@ -80,7 +80,8 @@ function progress(view: ConversationView): Progress {
   return { status, partial: status === "running" ? partial : "" };
 }
 
-function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin, briefings }: ChatOptions, origin: string) {
+function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin, briefings }: ChatOptions,
+  localOrigin: string, httpsOrigin?: URL) {
   const expected = digest(ownerToken);
   const activeStreams = new Set<() => void>();
   app.addHook("preClose", async () => {
@@ -97,8 +98,10 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   app.addHook("onRequest", async (request, reply) => {
     if (!request.routeOptions.url?.startsWith("/api/")) return;
     const header = request.headers.origin;
+    const isProxied = httpsOrigin !== undefined && request.headers.host === httpsOrigin.host;
+    const origin = isProxied ? httpsOrigin.origin : localOrigin;
     if ((header !== undefined || request.method === "POST") && header !== origin
-      && (developmentOrigin === undefined || header !== developmentOrigin)) {
+      && (isProxied || developmentOrigin === undefined || header !== developmentOrigin)) {
       return reply.code(403).send({ error: "Unexpected request origin" });
     }
     const match = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(request.headers.authorization ?? "");
@@ -356,7 +359,7 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
   });
 }
 
-export function buildApp(port: number, logger = false, chat?: ChatOptions) {
+export function buildApp(port: number, logger = false, chat?: ChatOptions, httpsOrigin?: URL) {
   const app = Fastify({
     logger,
     logController: new LogController({ disableRequestLogging: true }),
@@ -370,7 +373,9 @@ export function buildApp(port: number, logger = false, chat?: ChatOptions) {
       .header("X-Content-Type-Options", "nosniff")
       .header("Referrer-Policy", "no-referrer")
       .header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-    if (request.headers.host !== authority && !(port === 80 && request.headers.host === `${host}:80`)) {
+    const requestHost = request.headers.host;
+    if (requestHost !== authority && !(port === 80 && requestHost === `${host}:80`)
+      && !(httpsOrigin && requestHost === httpsOrigin.host)) {
       return reply.code(400).send({ error: "Unexpected Host header" });
     }
   });
@@ -383,7 +388,7 @@ export function buildApp(port: number, logger = false, chat?: ChatOptions) {
     return reply.code(500).send({ error: "Request failed" });
   });
   app.get("/healthz", async () => ({ status: "ok" }));
-  if (chat) registerChat(app, chat, `http://${authority}`);
+  if (chat) registerChat(app, chat, `http://${authority}`, httpsOrigin);
 
   return app;
 }

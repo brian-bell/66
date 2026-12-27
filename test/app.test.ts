@@ -18,3 +18,15 @@ test("health is read-only and accepts only the configured loopback authority", a
   const mutation = await app.inject({ method: "POST", url: "/healthz", headers });
   assert.equal(mutation.statusCode, 404);
 });
+
+test("health accepts the configured HTTPS authority including its port", async (t) => {
+  const origin = new URL("https://example.test:8443");
+  const app = buildApp(3066, false, undefined, origin);
+  t.after(() => app.close());
+
+  const health = await app.inject({ url: "/healthz", headers: { host: origin.host } });
+  assert.equal(health.statusCode, 200);
+
+  const wrongPort = await app.inject({ url: "/healthz", headers: { host: origin.hostname } });
+  assert.equal(wrongPort.statusCode, 400);
+});

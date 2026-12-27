@@ -20,6 +20,12 @@ if (!/^\d+$/.test(rawPort) || port < 1 || port > 65535) {
   throw new Error("PORT must be an integer from 1 to 65535");
 }
 
+const rawHttpsOrigin = process.env.HTTPS_ORIGIN;
+const httpsOrigin = rawHttpsOrigin ? URL.parse(rawHttpsOrigin) : undefined;
+if (rawHttpsOrigin && (!httpsOrigin || httpsOrigin.protocol !== "https:" || httpsOrigin.origin !== rawHttpsOrigin)) {
+  throw new Error("HTTPS_ORIGIN must be an HTTPS origin without a trailing slash");
+}
+
 const rawCatchUpMinutes = process.env.BRIEFING_CATCH_UP_MINUTES;
 const catchUpMs = rawCatchUpMinutes === undefined ? undefined : Number(rawCatchUpMinutes) * 60_000;
 if (rawCatchUpMinutes !== undefined && (!/^\d+$/.test(rawCatchUpMinutes) || !Number.isSafeInteger(catchUpMs) || catchUpMs! <= 0)) {
@@ -69,7 +75,7 @@ briefings = openBriefings({
   onScheduleError: () => app.log.error("Could not process the briefing schedule"),
   onError: () => app.log.error("Could not persist briefing result"),
 });
-const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings });
+const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings }, httpsOrigin ?? undefined);
 
 async function shutdown() {
   try {
