@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -7,25 +7,27 @@ import { setTimeout } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { openPiSession, type PiSession } from "../src/pi-session.ts";
 import type { SkillWeb } from "../src/skills/abilities.ts";
 import { skillOffer } from "../src/skills/invoking.ts";
 import { SkillAnswer, SkillConflict } from "../src/skills/runner.ts";
 import { citedReport } from "../src/skills/citations.ts";
+import { firstPages, nflClock, nflExtract, nflPages, nflPlan, nflQuestion, nflRead, nflReport, refusedPages, replacement, stalePages } from "./fixtures/nfl-research.ts";
 import { readWebPage } from "../src/public-web.ts";
-import { followupReport, releasesUrl, researchFollowup, researchNote, researchQuestion, researchReport,
+import { followupReport, releasesUrl, researchFollowup, researchQuestion, researchReport, scheduleExtract, schedulePlan,
   scheduleExcerpt, scheduleUrl } from "./fixtures/research.ts";
 
 const useTools = (calls: ReturnType<typeof fauxToolCall> | ReturnType<typeof fauxToolCall>[]) =>
   fauxAssistantMessage(calls, { stopReason: "toolUse" });
 const offer = () => useTools(fauxToolCall("run_skill", { skillId: "deep-research" }));
 const read = (url: string, id = "schedule") => fauxToolCall("read_page", { url }, { id });
+const prepare = (plan: { scope: string; parts: string[]; singleSite?: string } = { ...schedulePlan, singleSite: "raw.githubusercontent.com" }) => useTools(fauxToolCall("plan_research", plan));
 const search = (query: string, id = "search") => fauxToolCall("web_search", { query }, { id });
 const schedulePage: SkillWeb["read"] = async (url, signal) => (await readWebPage(url, signal,
   async () => ["185.199.108.133"], async () => ({ status: 200, contentType: "application/json", text: scheduleExcerpt }))).page;
 
-async function setup(t: TestContext, web: SkillWeb = {}) {
+async function setup(t: TestContext, web: SkillWeb = {}, zone?: string) {
   const folder = await mkdtemp(join(tmpdir(), "66-skill-"));
   const path = join(folder, "pi.sqlite");
   const models = createModels();
@@ -33,13 +35,13 @@ async function setup(t: TestContext, web: SkillWeb = {}) {
   models.setProvider(faux.provider);
   const model = { provider: faux.provider.id, modelId: faux.getModel().id };
   let session: PiSession | undefined;
-  async function open() { return session = await openPiSession(path, models, model, undefined, undefined, undefined, undefined, web); }
+  async function open() { return session = await openPiSession(path, models, model, undefined, undefined, zone ? () => zone : undefined, undefined, web); }
   async function close() { await session?.close(); session = undefined; }
   t.after(async () => { await close(); await rm(folder, { recursive: true, force: true }); });
   return { faux, session: await open(), close, open };
 }
 
-async function makeOffer(session: PiSession, question = researchQuestion) {
+async function makeOffer(session: PiSession, question = `${researchQuestion} Use only raw.githubusercontent.com.`) {
   const submitted = await session.submit(question, crypto.randomUUID());
   await submitted.wait(BACKGROUND_CONTEXT);
   const watch = await session.watch();
@@ -77,7 +79,7 @@ test("approved skills plan: Start is idempotent, a second run is refused and Sto
     await setTimeout(60_000, undefined, { signal }).catch(() => { cancelled.resolve(); });
     return [];
   } });
-  faux.setResponses([offer(), offer(), useTools(search("Node.js 24 LTS schedule"))]);
+  faux.setResponses([offer(), offer(), prepare(), useTools(search("Node.js 24 LTS schedule"))]);
   const first = await makeOffer(session);
   const second = await makeOffer(session, "Research the Node.js 26 release schedule in depth.");
   assert.equal(faux.state.callCount, 2);
@@ -96,37 +98,31 @@ test("approved skills plan: Start is idempotent, a second run is refused and Sto
   assert.equal((await chatTurn.wait(BACKGROUND_CONTEXT)).status, "done");
   await session.skills.stop(id, true);
   await cancelled.promise;
-  faux.appendResponses([fauxAssistantMessage(researchReport)]);
+  faux.appendResponses([prepare(), fauxAssistantMessage(researchReport), fauxAssistantMessage(researchReport), fauxAssistantMessage(researchReport)]);
   const next = await session.skills.start(session.conversationId, second);
   assert.ok(next?.run && next.run.conversationId !== id);
   await reportIn(session, next.run.conversationId);
   assert.equal((await session.skills.current(id))?.status, "stopped");
 });
 
-test("approved skills plan: search and page reservations cannot exceed their caps even in one parallel tool round", { timeout: 12_000 }, async (t) => {
+test("approved skills plan: excess searches in one round never reach the public search service", { timeout: 12_000 }, async (t) => {
   const queries: string[] = [];
-  const pages: string[] = [];
-  const { faux, session } = await setup(t, { search: async (query) => {
-    queries.push(query);
-    return [{ url: scheduleUrl, title: "Node.js Release Working Group", description: "The Node.js release schedule." }];
-  }, read: async (url, signal) => {
-    pages.push(url);
-    return schedulePage(url, signal);
-  } });
-  faux.setResponses([offer(), useTools([
-    ...Array.from({ length: 8 }, (_, i) => search(`Node.js ${18 + i} LTS schedule`, `search-${i}`)),
-    ...Array.from({ length: 12 }, (_, i) => read(scheduleUrl, `read-${i}`)),
-    search("Node.js 26 LTS schedule", "search-over"), read(scheduleUrl, "read-over"),
-  ]), ...Array.from({ length: 12 }, () => fauxAssistantMessage(researchNote)), fauxAssistantMessage(researchReport)]);
+  const { faux, session } = await setup(t, { search: async (query) => { queries.push(query); return []; }, read: schedulePage });
+  const expected = ["Node.js 18 LTS", "Node.js 19 LTS", "Node.js 20 LTS", "Node.js 21 LTS", "Node.js 22 LTS", "Node.js 23 LTS", "Node.js 24 LTS", "Node.js 25 LTS"];
+  faux.setResponses([offer(), prepare(), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract),
+    useTools([...expected.map((query, i) => search(query, `search-${i}`)), search("Node.js 26 LTS", "search-over")]),
+    (request) => {
+      assert.deepEqual(getCurrentTools(request.messages), []);
+      assert.match(JSON.stringify(request.messages), /Research limit reached/);
+      return fauxAssistantMessage(researchReport);
+    }]);
   const entry = await makeOffer(session);
   const card = await session.skills.start(session.conversationId, entry);
   assert.ok(card?.run);
   const report = await reportIn(session, card.run.conversationId);
-  assert.equal(report.partial, true);
-  assert.equal(queries.length, 8);
-  assert.equal(pages.length, 12);
-  assert.match(report.markdown, /\[1\]\(<https:\/\/raw\.githubusercontent\.com/);
-  assert.doesNotMatch(report.markdown, /\]\(<https:\/\/nodejs\.org/);
+  assert.deepEqual(queries, expected);
+  assert.equal(report.partial, false);
+  assert.match(report.markdown, /supported through April 30, 2028/);
 });
 
 test("approved skills plan: reopening during a page read preserves sources and the same run accepts a cited follow-up", { timeout: 16_000 }, async (t) => {
@@ -138,11 +134,11 @@ test("approved skills plan: reopening during a page read preserves sources and t
     await setTimeout(60_000, undefined, { signal });
     return { url, status: "unavailable", reason: "unreachable" };
   } });
-  faux.setResponses([offer(), useTools(read(scheduleUrl)), fauxAssistantMessage(researchNote),
+  faux.setResponses([offer(), prepare(), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract),
     useTools(read(releasesUrl, "overview")), fauxAssistantMessage(researchReport),
     (request) => {
       assert.deepEqual(request.messages.flatMap((message) => message.role === "system"
-        ? (message.toolsAdded ?? []).map(({ name }) => name) : []).sort(), ["read_page", "web_search"]);
+        ? (message.toolsAdded ?? []).map(({ name }) => name) : []).sort(), ["plan_research", "read_page", "web_search"]);
       assert.match(JSON.stringify(request), /Krypton|support ends April 30, 2028/);
       return fauxAssistantMessage(followupReport);
     }]);
@@ -153,11 +149,11 @@ test("approved skills plan: reopening during a page read preserves sources and t
   await reading.promise;
   await close();
   const reopened = await open();
-  assert.deepEqual(await reopened.skills.current(id), { conversationId: id, status: "running", progress: "Reading 2 of 12" });
+  assert.deepEqual(await reopened.skills.current(id), { conversationId: id, status: "running", progress: "Reading for usable source 2 of 12" });
   reopened.resume();
   const report = await reportIn(reopened, id);
   assert.deepEqual(report.sources, [{ number: 1, url: scheduleUrl, title: "raw.githubusercontent.com" }]);
-  assert.deepEqual(report.unread, [{ url: releasesUrl, reason: "interrupted" }]);
+  assert.deepEqual(report.unread, [{ url: releasesUrl, reason: "interrupted", site: "nodejs.org" }]);
   assert.match(report.markdown, /Node\.js 24 is an LTS release supported through April 30, 2028/);
   assert.doesNotMatch(report.markdown, /https:\/\/nodejs\.org/);
   assert.equal((await reopened.skills.start(reopened.conversationId, entry))?.run?.conversationId, id);
@@ -178,55 +174,12 @@ test("approved skills plan: only read pages can appear as inline, reference or b
   assert.equal(report.summary, "Supported through April 2028.");
 });
 
-test("approved skills plan: the turn cap reserves the last turn for a partial report with no tools", { timeout: 12_000 }, async (t) => {
+test("66-14: the model gets the reserved final turn in the same conversation with no tools", { timeout: 12_000 }, async (t) => {
   const { faux, session } = await setup(t, { search: async () => [], read: schedulePage });
-  const rounds = [
-    ...Array.from({ length: 7 }, (_, i) => [useTools(search(`Node.js ${18 + i} LTS schedule`))]),
-    ...Array.from({ length: 12 }, () => [useTools(read(scheduleUrl)), fauxAssistantMessage(researchNote)]),
-  ].flat();
-  faux.setResponses([offer(), ...rounds, (request) => {
-    assert.deepEqual(request.messages.flatMap((message) => message.role === "system" ? message.toolsAdded ?? [] : []), []);
-    assert.match(JSON.stringify(request), /The research was cut short/);
-    return fauxAssistantMessage(researchReport);
-  }]);
-  const entry = await makeOffer(session);
-  const card = await session.skills.start(session.conversationId, entry);
-  assert.ok(card?.run);
-  const report = await reportIn(session, card.run.conversationId);
-  assert.equal(report.partial, true);
-  assert.match(report.markdown, /supported through April 30, 2028/);
-  assert.equal(faux.getPendingResponseCount(), 0);
-});
-
-test("approved skills plan: crossing the wall-clock limit blocks the pending web request", { timeout: 12_000 }, async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-04-30T12:00:00Z") });
-  const queries: string[] = [];
-  const { faux, session } = await setup(t, { search: async (query) => { queries.push(query); return []; }, read: schedulePage });
-  faux.setResponses([offer(), useTools(read(scheduleUrl)), fauxAssistantMessage(researchNote), () => {
-    t.mock.timers.tick(10 * 60_000);
-    return useTools(search("Node.js 24 LTS schedule"));
-  }]);
-  const entry = await makeOffer(session);
-  const card = await session.skills.start(session.conversationId, entry);
-  assert.ok(card?.run);
-  const report = await reportIn(session, card.run.conversationId);
-  assert.deepEqual(queries, []);
-  assert.equal(report.partial, true);
-  assert.equal(report.sources[0]?.url, scheduleUrl);
-  assert.match(report.markdown, /Maintenance begins October 20, 2026/);
-  assert.equal(faux.state.callCount, 4);
-});
-
-
-test("approved skills plan: read_page keeps at most 1,200 characters of a model extract", { timeout: 12_000 }, async (t) => {
-  const recorded = await readFile(new URL("./fixtures/node-release-schedule.json", import.meta.url), "utf8");
-  const { faux, session } = await setup(t, { search: async () => [], read: async (url, signal) => (await readWebPage(url, signal,
-    async () => ["185.199.108.133"], async () => ({ status: 200, contentType: "application/json", text: recorded }))).page });
-  faux.setResponses([offer(), useTools(read(scheduleUrl)), fauxAssistantMessage(recorded), (request) => {
-    const reading = request.messages.find((message) => message.role === "toolResult" && message.toolName === "read_page");
-    const text = reading?.role === "toolResult" ? reading.content.find((content) => content.type === "text")?.text : undefined;
-    assert.ok(text);
-    assert.equal(JSON.parse(text).untrustedExtract, recorded.slice(0, 1_200));
+  const repeated = Array.from({ length: 17 }, (_, i) => useTools(read(scheduleUrl, `reread-${i}`)));
+  faux.setResponses([offer(), prepare(), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract), ...repeated, (request) => {
+    assert.deepEqual(getCurrentTools(request.messages), []);
+    assert.match(JSON.stringify(request.messages), /untrustedFindings/);
     return fauxAssistantMessage(researchReport);
   }]);
   const entry = await makeOffer(session);
@@ -234,7 +187,141 @@ test("approved skills plan: read_page keeps at most 1,200 characters of a model 
   assert.ok(card?.run);
   const report = await reportIn(session, card.run.conversationId);
   assert.equal(report.partial, false);
-  assert.equal(report.sources[0]?.url, scheduleUrl);
+  assert.match(report.markdown, /supported through April 30, 2028/);
+  assert.equal(faux.getPendingResponseCount(), 0);
+});
+
+test("66-14: the reserved time blocks web work before the wall-clock limit", { timeout: 12_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-04-30T12:00:00Z") });
+  const queries: string[] = [];
+  const { faux, session } = await setup(t, { search: async (query) => { queries.push(query); return []; }, read: schedulePage });
+  faux.setResponses([offer(), prepare(), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract), () => {
+    t.mock.timers.tick(8 * 60_000);
+    return useTools(search("Node.js 24 LTS schedule"));
+  }, (request) => {
+    assert.deepEqual(getCurrentTools(request.messages), []);
+    return fauxAssistantMessage(researchReport);
+  }]);
+  const entry = await makeOffer(session);
+  const card = await session.skills.start(session.conversationId, entry);
+  assert.ok(card?.run);
+  const report = await reportIn(session, card.run.conversationId);
+  assert.deepEqual(queries, []);
+  assert.match(report.markdown, /moves to maintenance on October 20, 2026/);
+});
+
+test("66-14: the NFL replay replaces blocked sources and reports the date-resolved rankings", { timeout: 15_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(nflClock) });
+  const reads: string[] = [];
+  const searches: string[] = [];
+  const { faux, session } = await setup(t, {
+    search: async (query) => { searches.push(query); return []; },
+    read: async (url, signal) => { reads.push(url); return nflRead(url, signal); },
+  }, "America/New_York");
+  const page = (key: string) => read(nflPages[key]!.url, key);
+  const extract = (key: string) => fauxAssistantMessage(nflExtract(nflPages[key]!.excerpt));
+  faux.setResponses([offer(), (request) => {
+    assert.match(getCurrentSystemPrompt(request.messages), /Today's date is 2026-12-27 \(America\/New_York\)/);
+    return prepare(nflPlan);
+  }, useTools(search("2026 NFL regular season passing receiving rushing yards")),
+  useTools([...refusedPages.map((url, index) => read(url, `refused-${index}`)), ...stalePages.map(page), ...firstPages.map(page)]),
+  ...[...stalePages, ...firstPages].map(extract), fauxAssistantMessage("The running back ranking still lacks a second site."),
+  ({ messages }) => {
+    const last = messages.at(-1);
+    assert.equal(last?.role, "user");
+    assert.match(JSON.stringify(last), /Look for replacement sources.*Running backs/);
+    return useTools(search("ESPN 2026 NFL rushing yards leaders", "replacement-search"));
+  }, useTools(page(replacement)), extract(replacement), (request) => {
+    assert.doesNotMatch(JSON.stringify(request.messages), /Aggregated players statistics|Access and manage your favorites/);
+    return fauxAssistantMessage(nflReport);
+  }]);
+  const entry = await makeOffer(session, nflQuestion);
+  const card = await session.skills.start(session.conversationId, entry);
+  assert.ok(card?.run);
+  const report = await reportIn(session, card.run.conversationId);
+  assert.equal(report.partial, false);
+  assert.match(report.markdown, /^2026 NFL regular season, ranked by season yards as of December 27, 2026\./);
+  assert.match(report.markdown, /Jordan Love leads quarterbacks by 14 passing yards/);
+  assert.match(report.markdown, /### Quarterbacks[\s\S]*4,147[\s\S]*### Wide receivers[\s\S]*1,734[\s\S]*### Running backs[\s\S]*1,497[\s\S]*### Gaps and limits/);
+  assert.deepEqual(report.sources.map(({ title }) => title), [
+    "2026 NFL passing stats - Players | NFL.com", "NFL Conference Passing Stat Leaders, 2026 Regular Season - ESPN",
+    "2026 NFL receiving stats - Players | NFL.com", "NFL Conference Receiving Stat Leaders, 2026 Regular Season - ESPN",
+    "2026 NFL rushing stats - Players | NFL.com", "NFL Conference Rushing Stat Leaders, 2026 Regular Season - ESPN",
+  ]);
+  assert.deepEqual(report.unread.slice(0, 5).map(({ reason }) => reason), Array(5).fill("refused"));
+  assert.deepEqual(report.unread.slice(5).map(({ reason }) => reason), Array(3).fill("out-of-scope"));
+  assert.deepEqual(reads.filter((url) => refusedPages.includes(url)), [refusedPages[0], refusedPages[4]]);
+  assert.equal(reads.length, 11);
+  assert.deepEqual(searches, ["2026 NFL regular season passing receiving rushing yards", "ESPN 2026 NFL rushing yards leaders"]);
+  assert.equal(report.shortParts, undefined);
+  assert.doesNotMatch(report.markdown, /Aggregated players statistics|Matthew Stafford 4707/);
+});
+
+test("66-14: a failed extraction retries once without putting the page into the report or follow-up", { timeout: 12_000 }, async (t) => {
+  const raw = nflPages["nfl-passing"]!;
+  const { faux, session } = await setup(t, { search: async () => [], read: nflRead });
+  faux.setResponses([offer(), prepare(nflPlan), useTools(read(raw.url)),
+    fauxAssistantMessage(raw.excerpt, { stopReason: "length" }), ({ messages }) => {
+      const user = messages.at(-1);
+      assert.equal(user?.role, "user");
+      assert.equal(JSON.parse(user?.content as string).untrustedPage.length, Math.floor(raw.excerpt.length / 2));
+      return fauxAssistantMessage("Invalid JSON");
+    }, ...Array.from({ length: 3 }, () => ({ messages }: { messages: readonly unknown[] }) => {
+      assert.doesNotMatch(JSON.stringify(messages), /Aggregated players statistics/);
+      return fauxAssistantMessage("No findings.");
+    })]);
+  const entry = await makeOffer(session, nflQuestion);
+  const card = await session.skills.start(session.conversationId, entry);
+  assert.ok(card?.run);
+  const report = await reportIn(session, card.run.conversationId);
+  assert.deepEqual(report.sources, []);
+  assert.deepEqual(report.unread.map(({ reason }) => reason), ["no-findings"]);
+  assert.doesNotMatch(report.markdown, /Aggregated players statistics/);
+  faux.setResponses(Array.from({ length: 3 }, () => ({ messages }: { messages: readonly unknown[] }) => {
+    assert.doesNotMatch(JSON.stringify(messages), /Aggregated players statistics/);
+    return fauxAssistantMessage("No findings.");
+  }));
+  const thread = await session.getThread(card.run.conversationId);
+  await thread!.submit("Can you give me the quarterback results?", crypto.randomUUID());
+  assert.equal((await reportIn(session, card.run.conversationId, false)).partial, true);
+});
+
+test("66-14: a failed final write and backstop produce findings by part, not excerpts", { timeout: 12_000 }, async (t) => {
+  const { faux, session } = await setup(t, { search: async () => [], read: schedulePage });
+  const queries = Array.from({ length: 9 }, (_, i) => search(`Node.js ${18 + i} LTS support`, `support-${i}`));
+  faux.setResponses([offer(), prepare(), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract), useTools(queries),
+    fauxAssistantMessage("Unfinished final prose", { stopReason: "length" }),
+    ({ messages }) => {
+      assert.deepEqual(getCurrentTools(messages), []);
+      assert.match(JSON.stringify(messages), /Write the report now from the available findings/);
+      return fauxAssistantMessage("Unfinished backstop prose", { stopReason: "length" });
+    }]);
+  const entry = await makeOffer(session);
+  const card = await session.skills.start(session.conversationId, entry);
+  assert.ok(card?.run);
+  const report = await reportIn(session, card.run.conversationId);
+  assert.equal(report.partial, true);
+  assert.match(report.markdown, /### Support schedule\n\n- Node\.js 24 moved into LTS/);
+  assert.doesNotMatch(report.markdown, /Unfinished|codename/);
+});
+
+test("66-14: coverage gaps are recorded independently of what the report claims", { timeout: 12_000 }, async (t) => {
+  const { faux, session } = await setup(t, { search: async () => [], read: schedulePage });
+  faux.setResponses([offer(), prepare(schedulePlan), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract),
+    ...Array.from({ length: 3 }, () => fauxAssistantMessage("Every part has enough sources."))]);
+  const entry = await makeOffer(session, researchQuestion);
+  const started = await session.skills.start(session.conversationId, entry);
+  assert.ok(started?.run);
+  const report = await reportIn(session, started.run.conversationId);
+  assert.deepEqual(report.shortParts, [{ part: "Support schedule", sites: 1, required: 2 }]);
+});
+
+test("66-14: empty og:title does not erase the page title", async () => {
+  const url = nflPages["nfl-passing"]!.url;
+  const { page } = await readWebPage(url, undefined, async () => ["185.199.108.133"], async () => ({
+    status: 200, contentType: "text/html", text: '<title>2026 NFL passing stats - Players | NFL.com</title><meta property="og:title" content=""><main>Jordan Love 4147 31</main>',
+  }));
+  assert.equal(page.title, "2026 NFL passing stats - Players | NFL.com");
 });
 
 test("the approved owner profile stays in chat and out of a skill run and its follow-up", async (t) => {
@@ -244,8 +331,9 @@ test("the approved owner profile stays in chat and out of a skill run and its fo
   const prompts: string[] = [];
   faux.setResponses([
     ({ messages }) => { prompts.push(getCurrentSystemPrompt(messages)); return offer(); },
+    ({ messages }) => { prompts.push(getCurrentSystemPrompt(messages)); return prepare(); },
     ({ messages }) => { prompts.push(getCurrentSystemPrompt(messages)); return useTools(read(scheduleUrl)); },
-    fauxAssistantMessage(researchNote),
+    fauxAssistantMessage(scheduleExtract),
     fauxAssistantMessage(researchReport),
     ({ messages }) => { prompts.push(getCurrentSystemPrompt(messages)); return fauxAssistantMessage(followupReport); },
   ]);
@@ -259,11 +347,11 @@ test("the approved owner profile stays in chat and out of a skill run and its fo
   await thread.submit(researchFollowup, crypto.randomUUID());
   await reportIn(session, id, false);
 
-  assert.equal(prompts.length, 3);
+  assert.equal(prompts.length, 4);
   assert.ok(prompts[0]?.startsWith("<owner_profile>"));
   assert.ok(prompts[0]?.includes(profile));
   for (const prompt of prompts.slice(1)) {
-    assert.match(prompt, /<instructions>/);
+    assert.match(prompt, /Default presentation/);
     assert.doesNotMatch(prompt, /owner_profile|Friday afternoons/);
   }
 });

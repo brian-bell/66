@@ -21,7 +21,7 @@ const fieldProperties = {
 export const skillDraftSaveSchema = {
   type: "object", additionalProperties: false,
   properties: { fields: { type: "object", additionalProperties: false, required: fieldKeys,
-    properties: { ...fieldProperties, limits: { ...limitsSchema, required: skillLimitKeys } } } },
+    properties: { ...fieldProperties, limits: { ...limitsSchema, required: skillLimitKeys.filter((key) => key !== "failedReads") } } } },
 };
 
 type DraftInput = {
@@ -108,7 +108,7 @@ function checkedFields(draft: StoredDraft, { fields }: SkillDraftSave) {
     throw new InvalidSkillDraft("Enter a name, description and instructions.");
   }
   for (const key of skillLimitKeys) {
-    const reason = skillLimitError(key, checked.limits[key]);
+    const reason = skillLimitError(key, checked.limits[key] ?? skillCaps[key]);
     if (reason) throw new InvalidSkillDraft(reason);
   }
   return checked;

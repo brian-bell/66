@@ -25,6 +25,7 @@ import { registerRoutineRoutes } from "./routine-routes.ts";
 import { registerWeb } from "./web.ts";
 import { skillDraftResult } from "./skills/drafting.ts";
 import { skillOffer } from "./skills/invoking.ts";
+import { researchContinuationText } from "./skills/research.ts";
 import { SkillAnswer, SkillConflict } from "./skills/runner.ts";
 import { registerSkillRoutes } from "./skills/routes.ts";
 import { usageRange, type ModelUsageStore } from "./model-usage.ts";
@@ -66,6 +67,7 @@ function transcript(view: ConversationView, isSkill: boolean): Transcript {
     return (entry.model ?? []).flatMap((message) => {
       if (entry.kind !== "pi.user" && entry.kind !== "pi.assistant") return [];
       if (message.role !== "user" && message.role !== "assistant") return [];
+      if (isSkill && researchContinuationText(message) !== undefined) return [];
       const text = typeof message.content === "string"
         ? message.content
         : message.content.map((block) => block.type === "text" ? block.text : "").join("");

@@ -3,6 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { deepResearch, originalDeepResearch } from "../src/skills/deep-research.ts";
+import { readSkill, saveSkill, seedSkills } from "../src/skills/store.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -58,3 +62,25 @@ test("approved skills plan: a reopened chat lists the single seed and offers an 
   assert.equal((await reply.wait(BACKGROUND_CONTEXT)).status, "done");
   assert.deepEqual((await session.listThreads()).conversations.map(({ kind }) => kind), ["briefing", undefined]);
 });
+
+for (const edited of [false, true]) {
+  test(`66-14: seeding ${edited ? "preserves an edited" : "upgrades an unchanged"} revision-one Deep research skill`, async () => {
+    const storage = await openNodeSqliteStorage(":memory:");
+    const harness = await Harness.open(storage, { models: createModels(), registry: createRegistry() }, BACKGROUND_CONTEXT);
+    try {
+      await seedSkills(harness);
+      const previous = { ...originalDeepResearch, instructions: edited
+        ? `${originalDeepResearch.instructions} Compare only sources that cover regular-season games.` : originalDeepResearch.instructions };
+      await harness.commit((tx) => saveSkill(tx, previous), BACKGROUND_CONTEXT);
+      await seedSkills(harness);
+      const actual = await harness.commit(async (tx) => {
+        const skill = await readSkill(tx, previous.id);
+        return { instructions: skill?.instructions, revision: skill?.revision };
+      }, BACKGROUND_CONTEXT);
+      assert.equal(actual?.instructions, edited ? previous.instructions : deepResearch.instructions);
+      if (!edited) assert.equal(actual?.revision, 2);
+    } finally {
+      await harness.close(BACKGROUND_CONTEXT);
+    }
+  });
+}

@@ -22,7 +22,7 @@ const abilities = Object.keys(skillAbilityCatalog) as SkillAbility[];
 function DraftForm({ data, saving, save }: { data: SkillDraftCardData; saving: boolean; save: (body: SkillDraftSave) => void }) {
   const [fields, setFields] = useState(data.fields);
   const limitGroupId = useId();
-  const problems = skillLimitKeys.map((key) => skillLimitError(key, fields.limits[key]));
+  const problems = skillLimitKeys.map((key) => skillLimitError(key, fields.limits[key] ?? skillCaps[key]));
   const valid = !problems.some(Boolean) && fields.name.trim() && fields.description.trim() && fields.instructions.trim();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -49,7 +49,7 @@ function DraftForm({ data, saving, save }: { data: SkillDraftCardData; saving: b
         <legend>Limits per run</legend>
         {skillLimitKeys.map((key, index) => {
           const { label, unit } = skillLimitFields[key];
-          const value = fields.limits[key];
+          const value = fields.limits[key] ?? skillCaps[key];
           const id = `${limitGroupId}-${key}`;
           return <div key={key} className="skill-draft-limit">
             <label htmlFor={id}>{label}</label>
