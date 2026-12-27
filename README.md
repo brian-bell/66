@@ -15,4 +15,4 @@ Run `npm run check` and `npm test`. For browser tests, run `npx playwright insta
 Run the standalone UI prototype with `npm ci --prefix mock` and `npm run mock`. It uses simulated data stored in the browser.
 
 [66 for iPhone](docs/ios.md): native build, simulator tests, and TestFlight installation.
-Archive and upload `main` to internal TestFlight with `DEVELOPMENT_TEAM=YOUR_TEAM_ID ios/testflight.sh` (add `--organizer` for setup in Xcode Organizer).
+Archive and upload `main` to internal TestFlight with `DEVELOPMENT_TEAM=YOUR_TEAM_ID ios/testflight.sh` (use `--provision` before creating the first app record).

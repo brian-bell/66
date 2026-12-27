@@ -2,9 +2,10 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: DEVELOPMENT_TEAM=<Apple team ID> ios/testflight.sh [--organizer]'
-  echo 'Archives origin/main using the Apple Account signed in to Xcode.'
-  echo 'Uploads to internal TestFlight, or opens the signed archive in Xcode Organizer.'
+  echo 'Usage: DEVELOPMENT_TEAM=<Apple team ID> ios/testflight.sh [--provision | --organizer]'
+  echo 'Archives origin/main and uploads to internal TestFlight using the Apple Account in Xcode.'
+  echo 'Use --provision for a local-only distribution export before creating the first app record.'
+  echo 'Use --organizer to open the archive in Xcode Organizer instead of uploading.'
 }
 
 mode=${1:---upload}
@@ -14,7 +15,7 @@ if [[ $# -gt 1 ]]; then
 fi
 case "$mode" in
   --help|-h) usage; exit 0 ;;
-  --upload|--organizer) ;;
+  --upload|--provision|--organizer) ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -44,19 +45,24 @@ mkdir "$work/source"
 git -C "$repo" archive "$revision" -- 'ios' | tar -xf - -C "$work/source"
 printf 'Archiving 66 from main at %s\n' "$revision"
 archive="$work/66.xcarchive"
+# Distribution export signs without requiring a development-device profile at archive time.
 xcodebuild -project "$work/source/ios/SixtySix.xcodeproj" -scheme SixtySix \
   -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath "$work/DerivedData" -archivePath "$archive" \
-  -allowProvisioningUpdates "DEVELOPMENT_TEAM=$team" CODE_SIGN_STYLE=Automatic archive
+  "DEVELOPMENT_TEAM=$team" CODE_SIGNING_ALLOWED=NO archive
 
 if [[ "$mode" == --organizer ]]; then
   keep_archive=true
-  printf 'Signed archive: %s\n' "$archive"
+  printf 'Archive: %s\n' "$archive"
   open -a Xcode "$archive"
   echo 'In Organizer, choose Distribute App, then TestFlight Internal Only.'
   exit 0
 fi
 
+destination=upload
+if [[ "$mode" == --provision ]]; then
+  destination='export'
+fi
 options="$work/ExportOptions.plist"
 cat > "$options" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -64,7 +70,7 @@ cat > "$options" <<EOF
 <plist version="1.0">
 <dict>
   <key>method</key><string>app-store-connect</string>
-  <key>destination</key><string>upload</string>
+  <key>destination</key><string>$destination</string>
   <key>signingStyle</key><string>automatic</string>
   <key>teamID</key><string>$team</string>
   <key>testFlightInternalTestingOnly</key><true/>
@@ -74,3 +80,6 @@ EOF
 
 xcodebuild -exportArchive -archivePath "$archive" -exportPath "$work/export" \
   -exportOptionsPlist "$options" -allowProvisioningUpdates
+if [[ "$mode" == --provision ]]; then
+  echo 'Local distribution export succeeded. Now create the matching App Store Connect record.'
+fi
