@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useMatch, useRouterState } from "@tanstack/react-router";
 import {
   Activity, CalendarClock, CalendarDays, ChevronDown, ChevronRight, Download, Ellipsis, LogOut, Menu, MessageCircle, PanelLeftClose, PanelLeftOpen,
-  Settings, SquarePen,
+  Settings, SquarePen, Telescope,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ConversationSummary } from "../../../../shared/contracts/chat.ts";
@@ -41,9 +41,10 @@ function Navigation({ className, onNavigate }: { className: string; onNavigate?:
 
 function ConversationLinks({ conversations, onNavigate }: { conversations: ConversationSummary[]; onNavigate?: () => void }) {
   return conversations.map(({ id, title, kind }) => (
-    <Link key={id} to="/chat/$threadId" params={{ threadId: String(id) }} className="conversation-link"
+    <Link key={id} to="/chat/$threadId" params={{ threadId: String(id) }} className={`conversation-link${kind === "skill" ? " skill-conversation" : ""}`}
       activeOptions={{ exact: true }} activeProps={{ className: "selected" }} onClick={onNavigate}>
-      {kind === "briefing" ? <CalendarDays /> : <MessageCircle />}<span title={title}>{title}</span>
+      {kind === "briefing" ? <CalendarDays aria-hidden="true" /> : kind === "skill" ? <Telescope aria-hidden="true" />
+        : <MessageCircle aria-hidden="true" />}<span title={title}>{title}</span>
     </Link>
   ));
 }

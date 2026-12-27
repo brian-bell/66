@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isPublicSourceAddress, openRoutineWeb, readRoutineWebSource, verifyRoutineWebSource } from "../src/routine-web.ts";
+import { isPublicSourceAddress } from "../src/public-web.ts";
+import { openRoutineWeb, readRoutineWebSource, verifyRoutineWebSource } from "../src/routine-web.ts";
 import { normalizeRoutineDraft, verifyDraftSources } from "../src/routine-draft.ts";
 import { openBriefings } from "../src/briefings.ts";
 import { maxWebExcerptChars } from "../shared/contracts/routine-web.ts";

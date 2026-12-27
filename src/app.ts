@@ -22,6 +22,9 @@ import { routineDraftResult } from "./routine-draft.ts";
 import { registerRoutineDraftRoutes } from "./routine-draft-routes.ts";
 import { registerRoutineRoutes } from "./routine-routes.ts";
 import { registerWeb } from "./web.ts";
+import { skillOffer } from "./skills/invoking.ts";
+import { SkillAnswer, SkillConflict } from "./skills/runner.ts";
+import { registerSkillRoutes } from "./skills/routes.ts";
 
 export const host = "127.0.0.1";
 
@@ -38,11 +41,16 @@ function digest(value: string) {
   return createHash("sha256").update(value).digest();
 }
 
-function transcript(view: ConversationView): Transcript {
+function transcript(view: ConversationView, isSkill: boolean): Transcript {
   const messages = view.entries.flatMap((entry): Transcript["messages"] => {
     if (BriefingQuestion.is(entry)) {
       return [{ id: entry.id, role: "user", text: entry.data.text, incomplete: false, briefing: entry.data.briefing }];
     }
+    if (SkillAnswer.is(entry)) {
+      return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillReport: entry.data }];
+    }
+    if (isSkill && entry.kind === "pi.assistant") return [];
+    if (skillOffer(entry)) return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillOffer: true }];
     const routine = routineDraftResult(entry);
     if (routine && "draft" in routine && routine.draft) {
       return [{ id: entry.id, role: "assistant", text: "", incomplete: false, routineDraft: true }];
@@ -141,6 +149,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
 
   registerThreadRoutes(app, "/api/chat", "/api/chat", () => session, activeStreams);
   registerThreadRoutes(app, "/api/conversations/:threadId", "/api/conversations/:threadId/turns", findThread, activeStreams, briefings);
+  registerSkillRoutes(app, session.skills, findThread);
   if (briefings) registerBriefings(app, briefings, findThread);
 }
 
@@ -284,6 +293,7 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
       const { entry } = await submission.status(BACKGROUND_CONTEXT);
       return reply.code(202).send({ submissionId: submission.id, entryId: entry } satisfies TurnAccepted);
     } catch (error) {
+      if (error instanceof SkillConflict) return reply.code(409).send({ error: error.message });
       if (error instanceof ConversationBusy) {
         return reply.code(409).send({ error: "The previous turn is still running." });
       }
@@ -302,6 +312,7 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
   app.get<{ Params: ThreadParams }>(`${path}/events`, { exposeHeadRoute: false }, async (request, reply) => {
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
+    const isSkill = (await thread.describe()).kind === "skill";
     const controller = new AbortController();
     const raw = reply.raw;
     const close = () => {
@@ -331,10 +342,10 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     async function send(view: ConversationView) {
       let frame = "";
       if (view.entries !== lastEntries) {
-        frame += `event: transcript\ndata: ${JSON.stringify(transcript(view))}\n\n`;
+        frame += `event: transcript\ndata: ${JSON.stringify(transcript(view, isSkill))}\n\n`;
         lastEntries = view.entries;
       }
-      const next = JSON.stringify(progress(view));
+      const next = JSON.stringify(isSkill ? { status: "idle", partial: "" } satisfies Progress : progress(view));
       if (frame || next !== lastProgress) {
         frame += `event: progress\ndata: ${next}\n\n`;
         lastProgress = next;

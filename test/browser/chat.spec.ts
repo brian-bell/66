@@ -8,11 +8,13 @@ import { setTimeout } from "node:timers/promises";
 import type { Turn } from "../../shared/contracts/chat.ts";
 import { freePort } from "../fixtures/free-port.ts";
 import { gmailFixtureReply } from "../fixtures/gmail.ts";
+import { releasesUrl, researchFollowup, researchQuestion, scheduleUrl } from "../fixtures/research.ts";
 
 type ChatService = {
   url: string;
   questions: string[];
   releaseReply: () => void;
+  releaseResearch: () => void;
   setBriefingTime: (instant: string) => void;
   restart: () => Promise<void>;
 };
@@ -59,6 +61,7 @@ const test = base.extend<{ service: ChatService; saveTestKey: boolean }>({
         url,
         questions,
         releaseReply: () => child?.send({ finish: true }),
+        releaseResearch: () => child?.send({ finishResearch: true }),
         setBriefingTime: (briefingTime) => child?.send({ briefingTime }),
         restart: async () => {
           await stop();
@@ -784,4 +787,52 @@ test("confirms one Chat draft and schedules only its approved web sources after 
   await page.locator(".briefing-source > summary").filter({ hasText: "Web sources" }).click();
   await expect(page.getByRole("link", { name: "https://nodejs.org/en/about/previous-releases" })).toBeVisible();
   await expect(page.getByText("Couldn’t reach this source")).toBeVisible();
+});
+
+
+test("approved skills plan: offer, start, and follow up on public research from chat", async ({ page, service }, testInfo) => {
+  const phone = testInfo.project.name === "phone";
+  await page.goto(service.url);
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  const send = page.getByRole("button", { name: "Send message" });
+  await input.fill(researchQuestion);
+  await send.click();
+  const card = page.getByRole("region", { name: "Deep research" });
+  await expect(card.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: `Deep research: ${researchQuestion}` })).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: testInfo.outputPath("offer.png") });
+  await card.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(card.getByRole("status")).toHaveText("Reading 1 of 12");
+  await expect(card.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
+  await input.fill("While that runs, what did I ask you to research?");
+  await expect(send).toBeEnabled();
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await page.reload();
+  await expect(card.getByRole("status")).toHaveText("Reading 1 of 12");
+  await expect(card.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: testInfo.outputPath("running.png") });
+  if (phone) await page.getByRole("button", { name: "Open navigation" }).click();
+  const recent = phone ? page.getByRole("dialog", { name: "Navigation" }).getByRole("navigation", { name: "Recent chats" })
+    : page.getByRole("complementary", { name: "Sidebar" }).getByRole("navigation", { name: "Recent chats" });
+  await expect(recent.getByRole("link", { name: `Deep research: ${researchQuestion}` })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("recent.png") });
+  if (phone) await page.getByRole("button", { name: "Close navigation" }).click();
+  service.releaseResearch();
+  await expect(card).toContainText("Node.js 24 is an LTS release supported through April 30, 2028.");
+  await page.screenshot({ path: testInfo.outputPath("result.png") });
+  await card.getByRole("link", { name: "Open report" }).click();
+  const report = page.getByRole("region", { name: "Research report", exact: true });
+  await expect(report.getByRole("link", { name: "1", exact: true })).toHaveAttribute("href", scheduleUrl);
+  await expect(report.getByRole("link", { name: "Node.js release schedule" })).toHaveAttribute("href", scheduleUrl);
+  await expect(report.getByText(releasesUrl)).toBeVisible();
+  await expect(report.locator(`a[href="${releasesUrl}"]`)).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("report.png") });
+  await input.fill(researchFollowup);
+  await send.click();
+  const answer = page.getByRole("region", { name: "Research follow-up", exact: true });
+  await expect(answer).toContainText("Maintenance support begins on October 20, 2026.");
+  await expect(answer.getByRole("link", { name: "1", exact: true })).toHaveAttribute("href", scheduleUrl);
+  await page.screenshot({ path: testInfo.outputPath("follow-up.png") });
 });

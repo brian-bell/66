@@ -37,6 +37,12 @@ Fill in the owner token and gateway settings in `/etc/66/service.env`. Set `GATE
 
 Use `systemctl status 66.service` to check the service and `journalctl -u 66.service -b` to find its loopback URL. Append `/healthz` for HTTP liveness. Open the chat URL from the Mint host and enter `OWNER_TOKEN` as your API key. Send a synthetic prompt first and verify that the selected gateway and model handled the request.
 
+## Deep research
+
+Ask for in-depth research in chat, then choose **Start** on the Deep research offer. The run works in a separate chat; **Open report** shows the findings and sources, and follow-up questions go in that chat.
+
+Web skills need `BRAVE_SEARCH_API_KEY`. After you start a run, 66 sends search queries derived from your request to Brave. It sends your research question, public page text for extraction, and the resulting excerpts and notes to the configured gateway model. Deep research does not use Calendar, Gmail, GitHub or other private sources. Avoid putting sensitive information in a web research request.
+
 For the manual Calendar briefing, use a Desktop app OAuth client in the Google Cloud project with Calendar API enabled. Add its client ID and secret to the service environment using the names in the [environment example](../.env.example). Restart 66, then use **Connections → Connect Google** from a browser on the Mint host so the loopback callback can reach 66. Set the briefing time zone and calendar IDs on the same screen. [Google desktop OAuth setup](https://developers.google.com/identity/protocols/oauth2/native-app)
 
 For Gmail, enable the Gmail API in the same project and use **Connections → Connect Gmail** to grant read-only access with the existing OAuth client. Set the Gmail search on the same screen. Briefings save matching headers and links. **Generate reply suggestion** sends an excerpt from the selected email to the configured gateway. [Enable Google Workspace APIs](https://developers.google.com/workspace/guides/enable-apis)

@@ -167,6 +167,8 @@ svg { width: 1.25rem; height: 1.25rem; flex: none; stroke-width: 1.5; }
   background: var(--accent);
 }
 .conversation-link span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-conversation svg { flex: none; }
+.skill-conversation span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
 .pane-footer { flex: none; display: grid; gap: .125rem; padding-block: .5rem .625rem; border-top: 1px solid var(--border); }
 .account {
   display: flex;
