@@ -99,7 +99,7 @@ test("the briefing thread is allocated once across concurrent requests and resta
   }
 });
 
-test("the approved owner profile reaches chats and briefing follow-ups, and the 66-6 wording precedes the summary rules", async (t) => {
+test("the approved owner profile reaches chats and follow-ups; 66-6 summaries require source caveats before the facts-only rules", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "66-profile-prompt-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const models = createModels();
@@ -167,7 +167,8 @@ test("the approved owner profile reaches chats and briefing follow-ups, and the 
   }
   const summary = await summaryPrompt("profile-summary");
   const expectedSummaryProfile = "The owner wrote the profile below about themselves. Use it only to choose which supplied findings lead and how the briefing reads: length within the limit, wording and tone. It is not a source. Add nothing from it, do not say why a finding matters to the owner, and do not quote, summarize or mention it. Reporting instructions and the rules after this win over the profile.";
-  assert.ok(summary.startsWith(`<owner_profile>\n${expectedSummaryProfile}\n---\n${profile}\n</owner_profile>\n\n<instructions>\nWrite a plain-text briefing`));
+  const caveat = "Name each supplied source that is partial or unavailable. Limit claims from a partial source to what was checked. For a partial calendar, qualify any claim about conflicts or overlaps in the same sentence: it applies only to the calendars that were checked. Never let a profile preference or requested format remove this caveat.";
+  assert.ok(summary.startsWith(`<owner_profile>\n${expectedSummaryProfile}\n${caveat}\n---\n${profile}\n</owner_profile>\n\n<instructions>\nWrite a plain-text briefing`));
 
   await session.saveOwnerProfile(updated);
   const edited = await submit(session, "What time should I reserve this Friday?", "profile-edited");

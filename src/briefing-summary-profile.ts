@@ -5,6 +5,7 @@ import { OwnerProfileDoc, ownerProfileSection } from "./owner-profile.ts";
 
 export type SummaryProfilePolicy = { use: "form" | "relevance"; scope: "all" | "morning" };
 const guidance = "The owner wrote the profile below about themselves. Use it only to choose which supplied findings lead and how the briefing reads: length within the limit, wording and tone. It is not a source. Add nothing from it, do not say why a finding matters to the owner, and do not quote, summarize or mention it. Reporting instructions and the rules after this win over the profile.";
+const sourceCaveat = "Name each supplied source that is partial or unavailable. Limit claims from a partial source to what was checked. For a partial calendar, qualify any claim about conflicts or overlaps in the same sentence: it applies only to the calendars that were checked. Never let a profile preference or requested format remove this caveat.";
 const goalLinks = "You may say that a supplied finding relates to a goal the profile names. Say it relates; never state it as fact.";
 const outputReserveTokens = 4_096;
 
@@ -41,7 +42,7 @@ export function briefingSummaryProfile(use: SummaryProfilePolicy["use"],
         if (!model) return;
         const report = messages.find((message) => message.role === "user");
         if (typeof report?.content !== "string") return;
-        const section = `<${ownerProfileSection}>\n${guidance}${use === "relevance" ? ` ${goalLinks}` : ""}\n---\n${profile}\n</${ownerProfileSection}>`;
+        const section = `<${ownerProfileSection}>\n${guidance}${use === "relevance" ? ` ${goalLinks}` : ""}\n${sourceCaveat}\n---\n${profile}\n</${ownerProfileSection}>`;
         const withProfile = [{ role: "system" as const, content: section, timestamp: api.now() }, ...messages];
         const characters = getCurrentSystemPrompt(withProfile).length + report.content.length;
         if (Math.ceil(characters / 4) + outputReserveTokens > model.contextWindow) return;
