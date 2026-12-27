@@ -37,6 +37,16 @@ Fill in the owner token and gateway settings in `/etc/66/service.env`. Set `GATE
 
 Use `systemctl status 66.service` to check the service and `journalctl -u 66.service -b` to find its loopback URL. Append `/healthz` for HTTP liveness. Open the chat URL from the Mint host and enter `OWNER_TOKEN` as your API key. Send a synthetic prompt first and verify that the selected gateway and model handled the request.
 
+## Model usage and billing
+
+**Activity → Model usage** shows request counts, reported tokens, and Cloudflare’s estimated cost by model and purpose. For a custom interval, the authenticated `GET /api/model-usage` accepts `from` and `to` as ISO timestamps with offsets (`from` inclusive, `to` exclusive). Activity’s preset dates follow the briefing time zone.
+
+For cost and billing, optionally set `CLOUDFLARE_AI_GATEWAY_READ_TOKEN` in the service environment. Use a separate token restricted to the existing Cloudflare account. Cloudflare documents AI Gateway Metadata Read for the Logs and Billing APIs; use AI Gateway Read only if needed and approved. The broader permission can run inference and read other gateways’ settings, provider key details, and retained payloads on the account. Without a working read token, 66 still records reported usage, but cannot confirm estimated costs or actual charges.
+
+The request ledger stores model identifiers, purposes, counts, outcomes and log IDs, not prompts or replies. 66 explicitly skips the gateway cache and turns off payload logging on each request. Recording starts at release; it does not import earlier requests. Missing counts, including on interrupted streams, are not zero.
+
+Actual charges are in US dollars for **every app on the Cloudflare account**. They cover only reported, completed billing hours; 66 re-reads the latest two days for late charges. Standard Workers AI billing is outside AI Gateway billing. Invoice previews, when readable, are kept as daily account-wide snapshots. The API only breaks them down when Cloudflare identifies models and there are comparable snapshots in the range. Activity never assigns shared account charges to 66’s model rows.
+
 ## Chat skills
 
 Ask for in-depth research in chat, then choose **Start** on the Deep research offer. The run works in a separate chat; **Open report** shows the findings and sources, and follow-up questions go in that chat.

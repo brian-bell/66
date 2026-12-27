@@ -1,3 +1,4 @@
+import { withUsagePurpose } from "../gateway-purpose.ts";
 import { defineTool } from "@earendil-works/pi-durable";
 import { type ModelRef } from "@earendil-works/pi-durable";
 import { type Models } from "@earendil-works/pi-ai/models";
@@ -20,9 +21,9 @@ export async function skillCompletion(models: Models, model: ModelRef, systemPro
   signal: AbortSignal, maxTokens: number) {
   const selected = models.getModel(model.provider, model.modelId);
   if (!selected) return;
-  const response = await models.completeSimple(selected, {
+  const response = await withUsagePurpose("skill", () => models.completeSimple(selected, {
     systemPrompt, messages: [{ role: "user", content: JSON.stringify(input), timestamp: Date.now() }],
-  }, { cacheRetention: "none", maxTokens, signal });
+  }, { cacheRetention: "none", maxTokens, signal }));
   if (response.stopReason !== "stop") return;
   return response.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("").trim() || undefined;
 }

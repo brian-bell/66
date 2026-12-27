@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import type { BriefingActivity } from "../../../../shared/contracts/activity.ts";
 import { morningBriefingId, morningBriefingName } from "../../../../shared/contracts/routine.ts";
 import { briefingActivity } from "../../api/briefing.ts";
+import { ModelUsage } from "./ModelUsage.tsx";
 import "./activity.css";
 
 export const briefingStatusLabels: Record<BriefingActivity["status"], string> = {
@@ -95,8 +96,9 @@ export function Activity() {
       <section className="chat-content activity-page" aria-labelledby="activity-heading">
         <header className="activity-header">
           <h2 id="activity-heading">Activity</h2>
-          <p>Briefing history</p>
+          <p>Briefing history and model usage</p>
         </header>
+        <ModelUsage />
         {isError && (
           <div className="activity-surface activity-error" role="alert">
             <AlertCircle aria-hidden="true" />
