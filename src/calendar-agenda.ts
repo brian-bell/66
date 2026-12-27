@@ -1,9 +1,12 @@
+import { setTimeout } from "node:timers/promises";
 import { Temporal } from "@js-temporal/polyfill";
 import type { CalendarCoverage, CalendarEvent, CalendarPreferences, CalendarResult } from "../shared/contracts/briefing.ts";
 import { GoogleConnectionRequired, type GoogleReader } from "./google.ts";
 
 const maxPages = 3;
 const pageSize = 100;
+const defaultRetryDelayMs = 300;
+const maxRetryDelayMs = 1_500;
 
 type GoogleEvent = {
   id?: string;
@@ -19,6 +22,7 @@ type GoogleEvent = {
 
 type AgendaEvent = { event: CalendarEvent; key: string; busy: boolean };
 type CalendarPage = { items?: GoogleEvent[]; nextPageToken?: string };
+type CalendarError = { error?: { errors?: { reason?: string }[] } };
 
 export function briefingDate(requestedAt: string, timeZone: string) {
   return Temporal.Instant.from(requestedAt).toZonedDateTimeISO(timeZone).toPlainDate().toString();
@@ -71,6 +75,34 @@ function agendaEvent(item: GoogleEvent, calendarId: string, date: string, min: s
   };
 }
 
+async function retryDelay(response: Response) {
+  if (response.status === 403) {
+    const failure = await response.json().catch(() => undefined) as CalendarError | undefined;
+    const errors = failure?.error?.errors;
+    if (!Array.isArray(errors) || !errors.some((error) =>
+      error?.reason === "rateLimitExceeded" || error?.reason === "userRateLimitExceeded")) return;
+  } else if (response.status !== 429 && response.status < 500) {
+    return;
+  }
+  const retryAfter = response.headers.get("retry-after");
+  if (!retryAfter) return defaultRetryDelayMs;
+  if (/^\d+$/.test(retryAfter)) return Number(retryAfter) * 1_000;
+  const date = Date.parse(retryAfter);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : defaultRetryDelayMs;
+}
+
+async function readCalendarPage(google: GoogleReader, url: URL, signal: AbortSignal): Promise<CalendarPage | undefined> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal.throwIfAborted();
+    const response = await google.get(url, signal);
+    if (response.ok) return await response.json() as CalendarPage;
+    const delay = attempt === 0 ? await retryDelay(response) : undefined;
+    if (!response.bodyUsed) await response.body?.cancel();
+    if (delay === undefined || delay > maxRetryDelayMs) return;
+    await setTimeout(delay, undefined, { signal });
+  }
+}
+
 async function readCalendar(google: GoogleReader, calendarId: string, timeZone: string, date: string,
   min: string, max: string, signal: AbortSignal) {
   const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`);
@@ -83,13 +115,8 @@ async function readCalendar(google: GoogleReader, calendarId: string, timeZone: 
   let reason: CalendarResult["reason"];
   try {
     for (let page = 0; page < maxPages; page++) {
-      const response = await google.get(url, signal);
-      if (!response.ok) {
-        await response.body?.cancel();
-        break;
-      }
-      const result = await response.json() as CalendarPage;
-      if (!Array.isArray(result.items ?? [])) break;
+      const result = await readCalendarPage(google, url, signal);
+      if (!result || !Array.isArray(result.items ?? [])) break;
       for (const item of result.items ?? []) {
         const event = agendaEvent(item, calendarId, date, min, max);
         if (event) events.push(event);
