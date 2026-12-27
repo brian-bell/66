@@ -1,17 +1,39 @@
 export const skillCaps = { searches: 8, pages: 12, turns: 20, milliseconds: 600_000 } as const;
 
-export type SkillAbility = "web_search" | "read_page";
+export const skillAbilityCatalog = { web_search: "Search the public web", read_page: "Read public pages" } as const;
+export type SkillAbility = keyof typeof skillAbilityCatalog;
 export type SkillLimits = { [Key in keyof typeof skillCaps]: number };
-export type Skill = {
-  id: string;
+export type SkillFields = {
   name: string;
   description: string;
   instructions: string;
   abilities: SkillAbility[];
   limits: SkillLimits;
-  status: "on" | "off";
-  revision: number;
 };
+export type Skill = SkillFields & { id: string; status: "on" | "off"; revision: number };
+
+export const skillFieldLengths = { name: 80, description: 400, instructions: 4_000 } as const;
+export const skillLimitFields = {
+  searches: { label: "Searches", unit: 1 },
+  pages: { label: "Pages", unit: 1 },
+  turns: { label: "Model turns", unit: 1 },
+  milliseconds: { label: "Time (minutes)", unit: 60_000 },
+} as const satisfies Record<keyof SkillLimits, { label: string; unit: number }>;
+export const skillLimitKeys = Object.keys(skillLimitFields) as (keyof SkillLimits)[];
+
+export function skillLimitError(key: keyof SkillLimits, value: number) {
+  const { label, unit } = skillLimitFields[key];
+  if (value > skillCaps[key]) return `${label} can’t exceed ${skillCaps[key] / unit} per run.`;
+  if (!Number.isFinite(value) || value < 1) return `${label} must be greater than zero.`;
+  if (!Number.isSafeInteger(value)) return key === "milliseconds" ? "Enter a time to the nearest millisecond." : `${label} must be a whole number.`;
+}
+
+export const skillDraftActions = ["create", "update", "disable", "enable", "remove"] as const;
+export type SkillDraftAction = typeof skillDraftActions[number];
+export type SkillDraftSave = { fields?: SkillFields };
+export type SkillDraftCardData = { action: SkillDraftAction; fields: SkillFields } & (
+  { state: "ready" | "stale" } | { state: "saved"; saved: { name: string; revision: number } }
+);
 
 export type SkillSource = { number: number; url: string; title: string; date?: string };
 export type UnreadSkillPage = { url: string; reason: string };

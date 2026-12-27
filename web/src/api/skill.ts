@@ -1,9 +1,34 @@
 import { queryOptions } from "@tanstack/react-query";
-import type { SkillCard, SkillRun } from "../../../shared/contracts/skill.ts";
+import type { SkillCard, SkillDraftCardData, SkillDraftSave, SkillRun } from "../../../shared/contracts/skill.ts";
 import { apiFetch } from "./auth.ts";
 
 const offerPath = (threadId: number, entryId: number) => `/api/conversations/${threadId}/skill-offers/${entryId}`;
 const runPath = (threadId: number) => `/api/conversations/${threadId}/skill`;
+const draftPath = (threadId: number, entryId: number) => `/api/conversations/${threadId}/skill-drafts/${entryId}`;
+
+export const skillDraftQuery = (threadId: number, entryId: number) => queryOptions({
+  queryKey: ["skill-draft", threadId, entryId],
+  queryFn: async ({ signal }): Promise<SkillDraftCardData> => {
+    const response = await apiFetch(draftPath(threadId, entryId), { signal });
+    if (!response.ok) throw new Error("Couldn’t load this skill draft.");
+    return response.json();
+  },
+});
+
+export class SkillDraftReload extends Error {}
+
+export async function saveSkillDraft(threadId: number, entryId: number, draft: SkillDraftSave): Promise<SkillDraftCardData> {
+  const response = await apiFetch(draftPath(threadId, entryId), {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => undefined);
+    if (response.status === 409) throw new SkillDraftReload(body?.error ?? "Reload the draft before continuing.");
+    throw new Error(response.status === 400 && typeof body?.error === "string" ? body.error : "Couldn’t save this skill draft. Try again.");
+  }
+  return response.json();
+}
 
 async function read<T>(path: string, method: "GET" | "POST", signal?: AbortSignal): Promise<T> {
   const response = await apiFetch(path, { method, signal });

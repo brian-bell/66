@@ -34,7 +34,7 @@ export function SkillRunCard({ threadId, entryId }: { threadId: number; entryId:
       {skillWorking(run) && <button className="routine-secondary" type="button"
         disabled={action.isPending || run.status === "stopping"} onClick={() => action.mutate("stop")}>Stop</button>}
     </> : offer.unavailable ? <p role="status">{offer.unavailable}</p> : <>
-      <p>Research this request using public sources.</p>
+      <p>Run this skill on your request.</p>
       <button className="briefing-button" type="button" disabled={action.isPending} onClick={() => action.mutate("start")}>
         {action.isPending ? "Starting…" : "Start"}
       </button>

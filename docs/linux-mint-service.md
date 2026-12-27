@@ -37,11 +37,15 @@ Fill in the owner token and gateway settings in `/etc/66/service.env`. Set `GATE
 
 Use `systemctl status 66.service` to check the service and `journalctl -u 66.service -b` to find its loopback URL. Append `/healthz` for HTTP liveness. Open the chat URL from the Mint host and enter `OWNER_TOKEN` as your API key. Send a synthetic prompt first and verify that the selected gateway and model handled the request.
 
-## Deep research
+## Chat skills
 
 Ask for in-depth research in chat, then choose **Start** on the Deep research offer. The run works in a separate chat; **Open report** shows the findings and sources, and follow-up questions go in that chat.
 
-Web skills need `BRAVE_SEARCH_API_KEY`. After you start a run, 66 sends search queries derived from your request to Brave. It sends your research question, public page text for extraction, and the resulting excerpts and notes to the configured gateway model. Deep research does not use Calendar, Gmail, GitHub or other private sources. Avoid putting sensitive information in a web research request.
+Ask 66 in chat to make, change, turn off, turn back on, or remove a skill. Review the draft and choose **Save** before it takes effect. You can change Deep research the same way. The card shows the code-enforced limits for each run. If a draft is out of date, reload it and ask for a fresh draft rather than overwriting the newer revision.
+
+66 sends skill names and descriptions to the gateway model in ordinary chats so it can offer a match. It also sends settings when the model reads a skill you are managing, and instructions when you start a run. Keep secrets out of skill settings.
+
+Skills that search the web need `BRAVE_SEARCH_API_KEY`. After you start a run with that ability, 66 sends search queries derived from your request to Brave. It sends your question, public page text for extraction, and the resulting excerpts and notes to the configured gateway model. Skills do not use Calendar, Gmail, GitHub or other private sources. Avoid putting sensitive information in a web skill request.
 
 For the manual Calendar briefing, use a Desktop app OAuth client in the Google Cloud project with Calendar API enabled. Add its client ID and secret to the service environment using the names in the [environment example](../.env.example). Restart 66, then use **Connections → Connect Google** from a browser on the Mint host so the loopback callback can reach 66. Set the briefing time zone and calendar IDs on the same screen. [Google desktop OAuth setup](https://developers.google.com/identity/protocols/oauth2/native-app)
 

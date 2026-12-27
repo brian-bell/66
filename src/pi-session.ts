@@ -20,12 +20,14 @@ import { morningBriefingId, type RoutineDraft } from "../shared/contracts/routin
 import { requestTimeoutMs } from "./gateway.ts";
 import { OwnerProfileDoc, ownerProfileExtension } from "./owner-profile.ts";
 import type { SkillWeb } from "./skills/abilities.ts";
+import { skillDrafting, skillDrafts } from "./skills/drafting.ts";
 import { invoking } from "./skills/invoking.ts";
 import { skillRunner } from "./skills/runner.ts";
 import { seedSkills } from "./skills/store.ts";
 
 const context = BACKGROUND_CONTEXT;
 const maxTurns = 1;
+const skillDraftTurns = 2;
 const webDraftTurns = 5;
 const ConversationTitle = defineEntry<{ title: string; kind?: "briefing" | "skill"; routineId?: string }>("66.conversation-title");
 const InternalBriefing = defineDoc<{ hidden: boolean }>({
@@ -94,19 +96,23 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
 
   return {
     conversationId: conversation.id,
+    ...skillDrafts(conversation),
     describe: () => describe(conversation),
     async submit(content: string, requestId: string, briefing?: BriefingReference) {
       const kind = (await describe(conversation)).kind;
       if (kind === "skill") return skills.followUp(conversation, content, requestId);
-      await configureModel(conversation, model, !briefing && drafting && web.search ? webDraftTurns : maxTurns);
+      const isChat = !briefing && kind !== "briefing";
+      const turns = !briefing && drafting && web.search ? webDraftTurns : isChat ? skillDraftTurns : maxTurns;
+      await configureModel(conversation, model, turns);
       const agent = await conversation.agent(context);
       const extensions = new Map(agent.extensions.map((extension) => [extension.name, extension]));
       extensions.delete(ownerProfileExtension.name);
       const enableFollowUps = Boolean(briefing) && !extensions.has(followUps.name);
       if (enableFollowUps) extensions.set(followUps.name, followUps);
-      if (!briefing && kind !== "briefing") {
+      if (isChat) {
         if (drafting) extensions.set(drafting.name, drafting);
         extensions.set(skillInvoking.name, skillInvoking);
+        extensions.set(skillDrafting.name, skillDrafting);
       }
       const add = [ownerProfileExtension, ...extensions.values()];
       if (add.length !== agent.extensions.length || add.some((extension, i) => extension !== agent.extensions[i])) {
@@ -185,6 +191,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     const skillInvoking = invoking(skills.unavailable);
     registry.install(skills.extension);
     registry.install(skillInvoking);
+    registry.install(skillDrafting);
     harness = await Harness.open(storage, {
       models,
       registry,
@@ -197,8 +204,8 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     }, context);
 
     try {
-      const root = await harness.root(context, { agent: { model, maxTurns } });
-      await configureModel(root, model, drafting && web.search ? webDraftTurns : maxTurns);
+      const root = await harness.root(context, { agent: { model, maxTurns: skillDraftTurns } });
+      await configureModel(root, model, drafting && web.search ? webDraftTurns : skillDraftTurns);
       await seedSkills(harness);
 
       async function allocateThread(key: string, purpose?: "briefing" | "summary", routine?: { id: string; name: string }) {

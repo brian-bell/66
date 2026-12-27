@@ -10,6 +10,36 @@
 .skill-card h3 { display: flex; align-items: center; gap: .625rem; font-size: 1.125rem; font-weight: 650; }
 .skill-card h3 svg { width: 1.25rem; height: 1.25rem; color: var(--accent); flex: none; }
 .skill-card .briefing-button { text-decoration: none; }
+.skill-draft-card { min-width: 0; overflow-wrap: anywhere; }
+.skill-draft-form, .skill-draft-fields, .skill-draft-fields label, .skill-draft-limit { display: grid; gap: .375rem; }
+.skill-draft-form { justify-self: stretch; gap: .875rem; }
+.skill-draft-fields { gap: .75rem; }
+.skill-draft-form :is(input:not([type="checkbox"]), textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: .375rem .625rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--background);
+}
+.skill-draft-form textarea { resize: vertical; }
+.skill-draft-form > button { justify-self: start; }
+.skill-draft-options summary { cursor: pointer; }
+.skill-draft-options fieldset { margin-block-start: .75rem; }
+.skill-draft-options legend { margin-block-end: .375rem; }
+.skill-draft-abilities { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.skill-draft-abilities label { display: flex; align-items: center; gap: .375rem; }
+.skill-draft-abilities input { accent-color: var(--accent); }
+.skill-draft-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr)); gap: .625rem; }
+.skill-draft-form input[aria-invalid="true"] { border-color: #ffaaa5; }
+.skill-draft-errors { color: #ffaaa5; }
+@media (max-width: 36rem) {
+  .skill-draft-card { gap: .625rem; padding-block: .75rem; }
+  .skill-draft-form, .skill-draft-fields { gap: .625rem; }
+  .skill-draft-fields label, .skill-draft-form textarea { line-height: 1.375; }
+  .skill-draft-fields label { gap: .25rem; }
+}
 .skill-report { display: grid; gap: .875rem; }
 .skill-report h2 { font-size: 1.25rem; font-weight: 680; }
 .skill-sources h3 { font-weight: 650; }

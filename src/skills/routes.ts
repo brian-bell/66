@@ -1,12 +1,35 @@
 import type { FastifyInstance } from "fastify";
 import { parseConversationId } from "../../shared/contracts/chat.ts";
+import type { SkillDraftSave } from "../../shared/contracts/skill.ts";
 import type { ResolveThread } from "../app.ts";
+import { InvalidSkillDraft, SkillDraftConflict, skillDraftSaveSchema } from "./drafting.ts";
 import { SkillConflict, type skillRunner } from "./runner.ts";
 
 type Params = { threadId: string; entryId: string };
 
 export function registerSkillRoutes(app: FastifyInstance, skills: ReturnType<typeof skillRunner>, findThread: ResolveThread) {
   const base = "/api/conversations/:threadId";
+  const draftPath = `${base}/skill-drafts/:entryId`;
+  app.get<{ Params: Params }>(draftPath, async (request, reply) => {
+    const thread = await findThread(request);
+    const entryId = parseConversationId(request.params.entryId);
+    if (!thread || entryId === undefined) return reply.callNotFound();
+    return await thread.readSkillDraft(entryId) ?? reply.callNotFound();
+  });
+  app.post<{ Params: Params; Body: SkillDraftSave }>(draftPath, {
+    bodyLimit: 32 * 1024, schema: { body: skillDraftSaveSchema },
+  }, async (request, reply) => {
+    const thread = await findThread(request);
+    const entryId = parseConversationId(request.params.entryId);
+    if (!thread || entryId === undefined) return reply.callNotFound();
+    try {
+      return await thread.saveSkillDraft(entryId, request.body) ?? reply.callNotFound();
+    } catch (error) {
+      if (error instanceof InvalidSkillDraft) return reply.code(400).send({ error: error.message });
+      if (error instanceof SkillDraftConflict) return reply.code(409).send({ error: error.message });
+      throw error;
+    }
+  });
   const offerPath = `${base}/skill-offers/:entryId`;
   app.get<{ Params: Params }>(offerPath, async (request, reply) => {
     const thread = await findThread(request);

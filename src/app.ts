@@ -23,6 +23,7 @@ import { routineDraftResult } from "./routine-draft.ts";
 import { registerRoutineDraftRoutes } from "./routine-draft-routes.ts";
 import { registerRoutineRoutes } from "./routine-routes.ts";
 import { registerWeb } from "./web.ts";
+import { skillDraftResult } from "./skills/drafting.ts";
 import { skillOffer } from "./skills/invoking.ts";
 import { SkillAnswer, SkillConflict } from "./skills/runner.ts";
 import { registerSkillRoutes } from "./skills/routes.ts";
@@ -52,6 +53,7 @@ function transcript(view: ConversationView, isSkill: boolean): Transcript {
     }
     if (isSkill && entry.kind === "pi.assistant") return [];
     if (skillOffer(entry)) return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillOffer: true }];
+    if (skillDraftResult(entry)) return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillDraft: true }];
     const routine = routineDraftResult(entry);
     if (routine && "draft" in routine && routine.draft) {
       return [{ id: entry.id, role: "assistant", text: "", incomplete: false, routineDraft: true }];
