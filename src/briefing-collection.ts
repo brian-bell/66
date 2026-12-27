@@ -8,7 +8,7 @@ import type { GoogleReader } from "./google.ts";
 import type { readRoutineWebSource } from "./routine-web.ts";
 
 export const githubCollectionTimeoutMs = 5 * 60_000;
-const sourceTimeoutMs = 35_000;
+export const sourceCollectionTimeoutMs = 35_000;
 
 export type RunPreferences = CalendarPreferences & {
   gmailQuery?: string;
@@ -27,7 +27,7 @@ type SourceReaders = {
 export async function collectBriefingSources(run: BriefingRun, preferences: RunPreferences,
   { google, github, readWebSource }: SourceReaders, stop: AbortSignal,
   saveProgress: (run: BriefingRun, gmailGrant?: string | null) => void): Promise<CollectedSources> {
-  const signal = AbortSignal.any([stop, AbortSignal.timeout(sourceTimeoutMs)]);
+  const signal = AbortSignal.any([stop, AbortSignal.timeout(sourceCollectionTimeoutMs)]);
   let current: BriefingRun = { ...run, status: "running" };
   const includes = (source: BriefingSourceId) => preferences.sourceIds?.includes(source) ?? true;
 

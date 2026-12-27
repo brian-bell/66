@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type { GoogleStatus } from "../shared/contracts/briefing.ts";
@@ -146,7 +147,8 @@ function openGoogleReader(service: keyof typeof services, database: DatabaseSync
     }
   }
 
-  async function accessToken(rejected?: string) {
+  async function accessToken(signal: AbortSignal, rejected?: string) {
+    signal.throwIfAborted();
     if (access && access.value !== rejected && access.expiresAt > Date.now() + 30_000) return access.value;
     if (!refreshing) {
       const pending = refresh(connectionVersion);
@@ -154,7 +156,13 @@ function openGoogleReader(service: keyof typeof services, database: DatabaseSync
       const clear = () => { if (refreshing === pending) refreshing = undefined; };
       void pending.then(clear, clear);
     }
-    return (await refreshing).value;
+    const aborted = Promise.withResolvers<never>();
+    const listener = addAbortListener(signal, () => aborted.reject(signal.reason));
+    try {
+      return (await Promise.race([refreshing, aborted.promise])).value;
+    } finally {
+      listener[Symbol.dispose]();
+    }
   }
 
   return {
@@ -213,11 +221,11 @@ function openGoogleReader(service: keyof typeof services, database: DatabaseSync
         redirect: "error",
         signal: AbortSignal.any([shutdown.signal, signal, AbortSignal.timeout(8_000)]),
       });
-      const token = await accessToken();
+      const token = await accessToken(signal);
       const response = await get(token);
       if (response.status !== 401) return response;
       await response.body?.cancel();
-      const renewed = await accessToken(token);
+      const renewed = await accessToken(signal, token);
       const retry = await get(renewed);
       if (retry.status !== 401) return retry;
       await retry.body?.cancel();

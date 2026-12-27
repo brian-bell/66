@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { sourceCollectionTimeoutMs } from "../src/briefing-collection.ts";
 import { openBriefings, validCalendarPreferences, type Briefings } from "../src/briefings.ts";
 import { calendarFixture, calendarNow, fixtureRefreshToken, googleCredentials } from "./fixtures/google-calendar.ts";
 import { gmailFixtureExcerpt, googleFixture } from "./fixtures/gmail.ts";
@@ -134,6 +135,88 @@ test("Calendar briefing uses read-only OAuth and saves paginated, partial, and e
     assert.equal(restored.settings().google, "reconnect");
   } finally {
     await restored.close();
+  }
+});
+
+test("Calendar retries transient pages once and stops at the briefing deadline", { timeout: 5_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "66-calendar-retry-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const redirectUri = "http://127.0.0.1:3066";
+  const fixture = calendarFixture(redirectUri);
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms: number) =>
+    ms === sourceCollectionTimeoutMs ? deadline.signal : timeout(ms));
+  const refreshing = Promise.withResolvers<void>();
+  const primaryComplete = Promise.withResolvers<void>();
+  const counts = new Map<string, number>();
+  const retryNow = { headers: { "Retry-After": "0" } };
+
+  const service = openBriefings({
+    path: join(directory, "host.sqlite"), keyPath: join(directory, "oauth.key"),
+    redirectUri, google: googleCredentials, now: calendarNow,
+    async fetch(input, options) {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") {
+        if (new URLSearchParams(String(options?.body)).get("grant_type") === "refresh_token") {
+          refreshing.resolve();
+          await setTimeout(30_000, undefined, { signal: options?.signal ?? undefined });
+        }
+        return fixture(input, options);
+      }
+      const calendarId = url.pathname.split("/").at(-2);
+      const page = url.searchParams.get("pageToken") ?? "first";
+      const key = `${calendarId}:${page}`;
+      const count = (counts.get(key) ?? 0) + 1;
+      counts.set(key, count);
+      if (calendarId === "primary") {
+        if (count === 1) return page === "first" ? Response.json({}, { status: 503, ...retryNow })
+          : Response.json({ error: { errors: [{ reason: "rateLimitExceeded" }] } }, { status: 403, ...retryNow });
+        if (page === "next") primaryComplete.resolve();
+      }
+      if (calendarId === "waiting") {
+        if (page === "next") return Response.json({}, { status: 429, headers: { "Retry-After": "1" } });
+        return Response.json({ nextPageToken: "next", items: [{
+          id: "saved", summary: "Saved before timeout",
+          start: { date: "2026-03-08" }, end: { date: "2026-03-09" },
+        }] });
+      }
+      if (calendarId === "refreshing") return Response.json({}, { status: count === 1 ? 429 : 401, ...retryNow });
+      if (calendarId === "busy") return Response.json({}, { status: 503, ...retryNow });
+      return fixture(input, options);
+    },
+  });
+  try {
+    const calendarIds = ["primary", "waiting", "refreshing", "busy", "missing"];
+    service.saveSettings({ calendarIds, timeZone: "America/New_York" });
+    const consent = new URL(service.google.calendar.connect(redirectUri));
+    await service.google.callback(consent.searchParams.get("state"), "fixture-code", undefined);
+    const { requestId, conversationId } = service.start(randomUUID(), 42);
+    await Promise.all([primaryComplete.promise, refreshing.promise]);
+    assert.equal(service.getRun(conversationId, requestId)?.status, "running");
+    assert.equal(counts.get("waiting:next"), 1);
+    deadline.abort(new DOMException("Briefing timed out", "TimeoutError"));
+
+    const calendar = await result(service, conversationId, requestId);
+    assert.equal(calendar.status, "partial");
+    assert.deepEqual(calendar.coverage, [
+      { calendarId: "primary", status: "available" },
+      { calendarId: "waiting", status: "incomplete" },
+      { calendarId: "refreshing", status: "unavailable" },
+      { calendarId: "busy", status: "unavailable" },
+      { calendarId: "missing", status: "unavailable" },
+    ]);
+    assert.deepEqual(calendar.events.map(({ title }) => title), [
+      "Team offsite", "Saved before timeout", "Daily sync", "Design review",
+    ]);
+    assert.equal(counts.get("primary:first"), 2);
+    assert.equal(counts.get("primary:next"), 2);
+    assert.equal(counts.get("refreshing:first"), 2);
+    assert.equal(counts.get("waiting:next"), 1);
+    assert.equal(counts.get("busy:first"), 2);
+    assert.equal(counts.get("missing:first"), 1);
+  } finally {
+    await service.close();
   }
 });
 
