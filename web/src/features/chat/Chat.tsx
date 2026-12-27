@@ -7,7 +7,7 @@ import remarkGfm from "remark-gfm";
 import { maxMessageLength, type ChatMessage, type ConversationSummary, type Turn } from "../../../../shared/contracts/chat.ts";
 import type { BriefingReference } from "../../../../shared/contracts/briefing.ts";
 import { briefingRun, briefingRuns } from "../../api/briefing.ts";
-import { ChatRequestError, conversationsQuery, rememberThread, submitTurn } from "../../api/chat.ts";
+import { ChatRequestError, conversationsQuery, rememberThread, retryTurn, submitTurn } from "../../api/chat.ts";
 import { skillRunQuery, skillWorking } from "../../api/skill.ts";
 import { Banner } from "../../components/ui/Banner.tsx";
 import { blackAndGold } from "../../themes/black-and-gold/theme.ts";
@@ -56,7 +56,7 @@ function Message({ message, threadId }: { message: ChatMessage; threadId?: numbe
 const progressLabels = {
   idle: "",
   running: "66 is replying…",
-  interrupted: "The reply was interrupted by a restart. Send a message to continue.",
+  interrupted: "Reply interrupted by a restart.",
   failed: "66 couldn’t finish the reply. Send a message to try again.",
 };
 
@@ -97,6 +97,11 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
       if (isSkill && threadId !== undefined) void client.invalidateQueries({ queryKey: skillRunQuery(threadId).queryKey });
     },
   });
+  const retry = useMutation({
+    mutationFn: ({ id, submissionId }: { id: number; submissionId: number }) => retryTurn(id, { submissionId }),
+    networkMode: "always",
+    retry: false,
+  });
   const scroll = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const pinned = useRef(!linkedBriefingId);
@@ -113,15 +118,23 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   const activeBriefing = selectedBriefing ?? (activeBriefingId === linked.data?.requestId
     ? linked.data : runs.data?.find(({ requestId }) => requestId === activeBriefingId));
   const blocked = (threadId !== undefined && connection !== "connected") ||
-    submit.isPending || busy || (isBriefing && !activeBriefingId) || (isSkill && skill.isPending);
+    submit.isPending || retry.isPending || busy || (isBriefing && !activeBriefingId) || (isSkill && skill.isPending);
+  const retryId = progress.retrySubmissionId;
+  const retryError = retry.isError && retry.variables?.submissionId === retryId ? retry.error : null;
+  const retryUnavailable = retryError instanceof ChatRequestError && retryError.status === 409;
+  const showRetry = retryId !== undefined && connection === "connected" && !retryUnavailable
+    && !(retry.isSuccess && retry.variables.submissionId === retryId);
   const connecting = threadId !== undefined && connection === "connecting";
   const reconnecting = threadId !== undefined && connection === "reconnecting";
   const status = connecting ? "Connecting to chat…"
     : reconnecting ? "Connection lost. Reconnecting…"
     : submit.isPending ? "Sending…"
+    : retry.isPending ? "Retrying…"
+    : retryUnavailable ? "That reply can no longer be retried."
+    : retryError ? "Couldn’t confirm the retry."
     : notice || (acknowledged ? "Message accepted…" : progressLabels[progress.status]);
-  const statusTone = reconnecting || notice || progress.status === "interrupted" || progress.status === "failed"
-    ? "attention" : connecting || submit.isPending || busy ? "working" : undefined;
+  const statusTone = reconnecting || notice || (!retry.isPending && (progress.status === "interrupted" || progress.status === "failed"))
+    ? "attention" : connecting || submit.isPending || retry.isPending || busy ? "working" : undefined;
   const empty = !isBriefing && !isSkill && !progress.partial && (threadId === undefined || transcript?.messages.length === 0);
   const hasMessages = Boolean(transcript?.messages.length || progress.partial);
   const showJump = awayFromLatest && hasMessages;
@@ -252,7 +265,12 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
             </div>}
             <div className="composer-meta">
               <p role="status" data-tone={statusTone}>{status}</p>
-              {draft.text && <button type="button" className="clear-draft muted" disabled={submit.isPending}
+              {showRetry && threadId !== undefined && <button type="button" className="composer-action retry-turn" disabled={blocked}
+                onClick={() => {
+                  setNotice("");
+                  retry.mutate({ id: threadId, submissionId: retryId });
+                }}>Retry</button>}
+              {draft.text && <button type="button" className="composer-action muted" disabled={submit.isPending}
                 onClick={() => {
                   setDraft({ text: "" });
                   setNotice("");
@@ -284,7 +302,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
                 }}
               />
               <button className="send" type="submit" aria-label="Send message"
-                aria-busy={submit.isPending || busy} disabled={blocked || !text}>
+                aria-busy={submit.isPending || retry.isPending || busy} disabled={blocked || !text}>
                 <ArrowUp className="send-arrow" aria-hidden="true" />
                 <Ellipsis className="send-progress" aria-hidden="true" />
               </button>

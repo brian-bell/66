@@ -100,7 +100,9 @@ const gateway = createGateway(settings, async (url, options) => {
   }
   const webQuestion = question === "Find official Node.js release notes for a Friday briefing at 8 AM.";
   const routineCall = question === "Draft a weekday briefing called Review queue at 8 AM with GitHub only.";
-  const text = question === meteredQuestion ? "2, 3, 5"
+  const starterQuestion = question === "Could you explain how sourdough starter works?";
+  const text = starterQuestion ? hold === "true" ? "Starter ferments flour and water." : "Wild yeast and bacteria feed on flour, producing bubbles and acidity."
+    : question === meteredQuestion ? "2, 3, 5"
     : extraction ? structured.question === nflQuestion ? nflExtract(structured.untrustedPage) : scheduleExtract
     : nflRun && inResearch ? nflReport
     : inResearch && (structured?.question === researchFollowup || replacement && body.messages.some((message: { content?: string }) => message.content?.includes(researchFollowup))) ? followupReport
@@ -155,7 +157,7 @@ const gateway = createGateway(settings, async (url, options) => {
       };
       if (question === "Show streamed reply") {
         process.once("message", finish);
-      } else if (question !== "Second question" || hold !== "true") {
+      } else if (hold !== "true" || (question !== "Second question" && !starterQuestion)) {
         finish();
       }
     },

@@ -16,6 +16,7 @@ export function parseConversationId(value: string) {
 
 export type Turn = { text: string; requestId: string; briefingRequestId?: string };
 export type TurnAccepted = { submissionId: number; entryId?: number };
+export type RetryTurn = { submissionId: number };
 
 export type ChatMessage = {
   id: number;
@@ -33,4 +34,5 @@ export type Transcript = { messages: ChatMessage[]; earlier: boolean };
 export type Progress = {
   status: "idle" | "running" | "interrupted" | "failed";
   partial: string;
+  retrySubmissionId?: number;
 };

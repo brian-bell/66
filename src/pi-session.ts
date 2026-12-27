@@ -2,8 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { type Models } from "@earendil-works/pi-ai/models";
 import {
-  configure, createRegistry, defineDoc, defineDocFamily, defineEntry, Harness, ROOT_CONVERSATION_ID, UserEntry,
-  type Conversation, type ConversationId, type Cursor, type EntryId, type ModelRef,
+  configure, createRegistry, defineDoc, defineDocFamily, defineEntry, Harness, LiveDoc, ROOT_CONVERSATION_ID, UserEntry,
+  type Conversation, type ConversationId, type Cursor, type EntryId, type LiveState, type ModelRef, type Tx,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { type ConversationList, type ConversationSummary } from "../shared/contracts/chat.ts";
@@ -80,6 +80,22 @@ async function configureModel(conversation: Conversation, model: ModelRef, turns
   }
 }
 
+export function chatInterrupted(live: LiveState | undefined) {
+  const reason = live?.runFailure?.reason;
+  return reason === "interrupted" || reason === "restart_limit";
+}
+
+async function interruptedInput(tx: Tx, live: LiveState | undefined) {
+  if (live?.run || !chatInterrupted(live)) return;
+  const inputs = live?.runFailure?.inputs;
+  const id = inputs?.at(0);
+  if (id === undefined || inputs?.length !== 1) return;
+  const submission = await tx.submission(id);
+  if (submission?.type === "input" && submission.status === "unanswered" && submission.entry !== undefined) {
+    return submission.id;
+  }
+}
+
 function openThread(harness: Harness, conversation: Conversation, model: ModelRef,
   followUps: ReturnType<typeof briefingFollowUps>, web: RoutineWeb, skills: ReturnType<typeof skillRunner>,
   skillInvoking: ReturnType<typeof invoking>, drafting?: ReturnType<typeof routineDrafting>) {
@@ -100,6 +116,18 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
     conversationId: conversation.id,
     ...skillDrafts(conversation),
     describe: () => describe(conversation),
+    retryableSubmission(live: LiveState | undefined) {
+      return conversation.commit((tx) => interruptedInput(tx, live), context);
+    },
+    async retry(submissionId: number) {
+      if ((await describe(conversation)).kind) return;
+      return conversation.commit(async (tx) => {
+        const live = await tx.doc(LiveDoc, conversation.id);
+        if (await interruptedInput(tx, live) !== submissionId) return;
+        // Admission replaces the failure atomically. If the retry is cut off, its input is a continue, not a new turn.
+        return conversation.admit(tx, { type: "continue", requestId: `66.chat-retry:${submissionId}` });
+      }, context);
+    },
     async submit(content: string, requestId: string, briefing?: BriefingReference) {
       const kind = (await describe(conversation)).kind;
       if (kind === "skill") return skills.followUp(conversation, content, requestId);
