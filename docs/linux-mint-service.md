@@ -37,6 +37,8 @@ Fill in the owner token and gateway settings in `/etc/66/service.env`. Set `GATE
 
 Use `systemctl status 66.service` to check the service and `journalctl -u 66.service -b` to find its loopback URL. Append `/healthz` for HTTP liveness. Open the chat URL from the Mint host and enter `OWNER_TOKEN` as your API key. Send a synthetic prompt first and verify that the selected gateway and model handled the request.
 
+Look for `Pi harness report` in the service journal when investigating runtime faults. These lines include only the report kind and, when available, the reason, task kind, and extension. They omit error text and provider content.
+
 ## Model usage and billing
 
 **Activity → Model usage** shows request counts, reported tokens, and Cloudflare’s estimated cost by model and purpose. For a custom interval, the authenticated `GET /api/model-usage` accepts `from` and `to` as ISO timestamps with offsets (`from` inclusive, `to` exclusive). Activity’s preset dates follow the briefing time zone.
