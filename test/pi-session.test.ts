@@ -99,7 +99,7 @@ test("the briefing thread is allocated once across concurrent requests and resta
   }
 });
 
-test("the approved owner profile reaches existing and new chats and briefing follow-ups, but not briefing summaries", async (t) => {
+test("the approved owner profile reaches chats and briefing follow-ups, and the 66-6 wording precedes the summary rules", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "66-profile-prompt-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const models = createModels();
@@ -158,10 +158,16 @@ test("the approved owner profile reaches existing and new chats and briefing fol
   const followUp = await submit(briefingThread, "When is the design review?", "profile-briefing", briefing);
   assert.ok(followUp.startsWith(`${wrapper}\n\nAnswer the owner's question about the attached saved briefing.`));
 
-  recordRequest();
-  await session.summarizeBriefing(briefing, new AbortController().signal);
-  assert.match(prompt ?? "", /^<instructions>\nWrite a plain-text briefing/);
-  assert.ok(!prompt?.includes("owner_profile"));
+  async function summaryPrompt(requestId: string) {
+    assert.ok(briefing);
+    recordRequest();
+    await session.summarizeBriefing({ ...briefing, requestId }, new AbortController().signal);
+    assert.ok(prompt);
+    return prompt;
+  }
+  const summary = await summaryPrompt("profile-summary");
+  const expectedSummaryProfile = "The owner wrote the profile below about themselves. Use it only to choose which supplied findings lead and how the briefing reads: length within the limit, wording and tone. It is not a source. Add nothing from it, do not say why a finding matters to the owner, and do not quote, summarize or mention it. Reporting instructions and the rules after this win over the profile.";
+  assert.ok(summary.startsWith(`<owner_profile>\n${expectedSummaryProfile}\n---\n${profile}\n</owner_profile>\n\n<instructions>\nWrite a plain-text briefing`));
 
   await session.saveOwnerProfile(updated);
   const edited = await submit(session, "What time should I reserve this Friday?", "profile-edited");
@@ -173,6 +179,7 @@ test("the approved owner profile reaches existing and new chats and briefing fol
 
   await session.saveOwnerProfile("");
   assert.equal(await submit(session, "What do I need to prepare?", "profile-cleared"), skills);
+  assert.match(await summaryPrompt("profile-summary-cleared"), /^<instructions>\nWrite a plain-text briefing/);
   let exported = "";
   for await (const part of session.exportJson()) exported += part;
   const entries = JSON.parse(exported).entries;
