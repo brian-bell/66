@@ -836,3 +836,31 @@ test("approved skills plan: offer, start, and follow up on public research from 
   await expect(answer.getByRole("link", { name: "1", exact: true })).toHaveAttribute("href", scheduleUrl);
   await page.screenshot({ path: testInfo.outputPath("follow-up.png") });
 });
+
+test("Settings saves About you across reloads and leaves Connections one click away", async ({ page, service }, testInfo) => {
+  const phone = testInfo.project.name === "phone";
+  const navigation = phone ? page.getByRole("dialog", { name: "Navigation" }) : page.getByRole("complementary", { name: "Sidebar" });
+  const openNavigation = page.getByRole("button", { name: "Open navigation" });
+  await page.goto(service.url);
+  await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
+  if (phone) await openNavigation.click();
+  const settings = navigation.getByRole("link", { name: "Settings" });
+  await expect(settings).toHaveAttribute("href", "/settings");
+  await settings.click();
+  await expect(page).toHaveURL(/\/settings\/profile$/);
+  await expect(page.getByRole("heading", { name: "About you" })).toBeVisible();
+  const profile = page.getByRole("textbox", { name: "Your profile" });
+  await expect(profile).toHaveValue("");
+  await expect(page.getByText("0 / 4,000 characters")).toBeVisible();
+  await profile.fill("Write short notes.");
+  await expect(page.getByText("18 / 4,000 characters")).toBeVisible();
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Profile saved." })).toBeVisible();
+  await page.reload();
+  await expect(profile).toHaveValue("Write short notes.");
+  if (phone) await openNavigation.click();
+  await expect(settings).toHaveAttribute("aria-current", "page");
+  await navigation.getByRole("link", { name: "Connections" }).click();
+  await expect(page).toHaveURL(/\/settings\/connections$/);
+  await expect(page.getByRole("heading", { name: "Connections" })).toBeVisible();
+});

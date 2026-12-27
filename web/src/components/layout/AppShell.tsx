@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useMatch, useRouterState } from "@tanstack/react-router";
 import {
   Activity, CalendarClock, CalendarDays, ChevronDown, ChevronRight, Download, Ellipsis, LogOut, Menu, MessageCircle, PanelLeftClose, PanelLeftOpen,
-  Settings, SquarePen, Telescope,
+  Settings, SlidersHorizontal, SquarePen, Telescope,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ConversationSummary } from "../../../../shared/contracts/chat.ts";
@@ -67,6 +67,7 @@ function ConnectionsLink({ onNavigate }: { onNavigate?: () => void }) {
 
 function NavigationPane({ onNavigate }: { onNavigate?: () => void }) {
   const { data, isError, refetch } = useQuery(conversationsQuery);
+  const profileRoute = useMatch({ from: "/settings/profile", shouldThrow: false });
   const conversations = data?.conversations ?? [];
   return (
     <>
@@ -88,7 +89,10 @@ function NavigationPane({ onNavigate }: { onNavigate?: () => void }) {
       </nav>
       <div className="pane-footer">
         <ConnectionsLink onNavigate={onNavigate} />
-        <div className="account"><span className="avatar" aria-hidden="true">O</span>Owner</div>
+        <Link to="/settings" className={profileRoute ? "conversation-link selected" : "conversation-link"}
+          activeOptions={{ exact: true }} aria-current={profileRoute ? "page" : undefined} onClick={onNavigate}>
+          <SlidersHorizontal /><span>Settings</span>
+        </Link>
       </div>
     </>
   );

@@ -8,6 +8,7 @@ import {
   maxMessageLength, parseConversationId, requestIdPattern, type CreateConversation, type Progress, type Transcript,
   type Turn, type TurnAccepted,
 } from "../shared/contracts/chat.ts";
+import { maxOwnerProfileLength, ownerProfileLength, ownerProfileLengthError, type OwnerProfile } from "../shared/contracts/owner-profile.ts";
 import { type PiSession, type PiThread } from "./pi-session.ts";
 import { BriefingQuestion } from "./briefing-context.ts";
 import {
@@ -125,6 +126,26 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
     const id = parseConversationId(params.threadId);
     return id === undefined ? undefined : session.getThread(id);
   };
+
+  app.get("/api/settings/profile", () => session.readOwnerProfile());
+  app.post<{ Body: OwnerProfile }>("/api/settings/profile", {
+    bodyLimit: 64 * 1024,
+    schema: {
+      body: {
+        type: "object",
+        additionalProperties: false,
+        required: ["profile"],
+        properties: { profile: { type: "string" } },
+      },
+    },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const { profile } = request.body;
+    if (ownerProfileLength(profile) > maxOwnerProfileLength) {
+      return reply.code(400).send({ error: ownerProfileLengthError });
+    }
+    return session.saveOwnerProfile(profile);
+  });
 
   app.get("/api/conversations", () => session.listThreads());
   app.post<{ Body: CreateConversation }>("/api/conversations", {

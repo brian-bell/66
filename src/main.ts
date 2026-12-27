@@ -48,7 +48,7 @@ const { models, model, draftReply } = createGateway({
   token: required("CLOUDFLARE_API_TOKEN", /^[\x21-\x7e]+$/),
   modelId: required("GATEWAY_MODEL", /^(?:@cf\/)?[a-z\d._-]+\/[a-z\d._:-]+$/i),
   contextWindow,
-});
+}, undefined, async (): Promise<string> => (await session.readOwnerProfile()).profile);
 
 process.umask(0o077);
 const stateDirectory = resolve(process.env.STATE_DIRECTORY ?? "data");

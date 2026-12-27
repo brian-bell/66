@@ -75,7 +75,13 @@ const thread = createRoute({
 const settings = createRoute({
   getParentRoute: () => root,
   path: "/settings",
-  beforeLoad: () => { throw redirect({ to: "/settings/connections", replace: true }); },
+  beforeLoad: () => { throw redirect({ to: "/settings/profile", replace: true }); },
+});
+
+const profile = createRoute({
+  getParentRoute: () => root,
+  path: "/settings/profile",
+  component: lazyRouteComponent(() => import("../features/settings/OwnerProfile.tsx"), "OwnerProfile"),
 });
 
 const connections = createRoute({
@@ -102,7 +108,7 @@ const routine = createRoute({
   component: lazyRouteComponent(() => import("../features/routines/Routines.tsx"), "RoutineDetail"),
 });
 
-const routeTree = root.addChildren([index, chat, newChat, thread, settings, connections, activity, routines, routine]);
+const routeTree = root.addChildren([index, chat, newChat, thread, settings, profile, connections, activity, routines, routine]);
 export const createAppRouter = () => createRouter({ routeTree });
 
 declare module "@tanstack/react-router" {
