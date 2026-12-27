@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, type DocumentReader, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { skillCaps, type Skill, type SkillLimits } from "../../shared/contracts/skill.ts";
-import { deepResearch } from "./deep-research.ts";
+import { deepResearch, originalDeepResearch } from "./deep-research.ts";
 
 const SkillIndex = defineDoc<{ ids: string[]; seeded: boolean }>({
   kind: "66.skills", scope: "session", version: 1,
@@ -15,9 +15,9 @@ const SkillRecord = defineDocFamily<{ skill: Skill | null; removedRevision?: num
 export function boundedLimits(limits: SkillLimits): SkillLimits {
   const cap = (key: keyof SkillLimits) => {
     const value = limits[key];
-    return Number.isSafeInteger(value) ? Math.max(1, Math.min(value, skillCaps[key])) : skillCaps[key];
+    return value !== undefined && Number.isSafeInteger(value) ? Math.max(1, Math.min(value, skillCaps[key])) : skillCaps[key];
   };
-  return { searches: cap("searches"), pages: cap("pages"), turns: cap("turns"), milliseconds: cap("milliseconds") };
+  return { searches: cap("searches"), pages: cap("pages"), failedReads: cap("failedReads"), turns: cap("turns"), milliseconds: cap("milliseconds") };
 }
 
 export async function saveSkill(tx: Tx, skill: Skill) {
@@ -38,7 +38,18 @@ export async function removeSkill(tx: Tx, id: string, revision: number) {
 export async function seedSkills(harness: Harness) {
   await harness.commit(async (tx) => {
     const index = await tx.doc(SkillIndex);
-    if (index.seeded) return;
+    if (index.seeded) {
+      const saved = await readSkill(tx, deepResearch.id);
+      if (saved && saved.revision === originalDeepResearch.revision && saved.status === originalDeepResearch.status &&
+        saved.name === originalDeepResearch.name && saved.description === originalDeepResearch.description &&
+        saved.instructions === originalDeepResearch.instructions &&
+        saved.abilities.join() === originalDeepResearch.abilities.join() &&
+        Object.entries(originalDeepResearch.limits).every(([key, value]) => saved.limits[key as keyof SkillLimits] === value) &&
+        (saved.limits.failedReads === undefined || saved.limits.failedReads === skillCaps.failedReads)) {
+        await saveSkill(tx, deepResearch);
+      }
+      return;
+    }
     await saveSkill(tx, deepResearch);
     index.seeded = true;
   }, BACKGROUND_CONTEXT);

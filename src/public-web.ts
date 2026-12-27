@@ -217,7 +217,7 @@ function pageDetails(text: string, contentType: string, finalUrl: string, findAr
       if (name === "nav" || name === "footer") navigationDepth++;
       if (name === "meta") {
         const key = (attrs.property ?? attrs.name ?? attrs.itemprop)?.toLowerCase();
-        if (key === "og:title" || key === "citation_title") title = attrs.content ?? title;
+        if (key === "og:title" || key === "citation_title") title = attrs.content?.trim() || title;
         if (key === "og:type" && attrs.content === "article") isArticle = true;
         if (key === "article:published_time" || key === "datepublished" || key === "citation_publication_date" || key === "citation_date" || key === "dc.date") {
           publishedAt ??= date(attrs.content?.replaceAll("/", "-"));
@@ -260,12 +260,12 @@ function pageDetails(text: string, contentType: string, finalUrl: string, findAr
 }
 
 export async function readWebPage(url: string, signal?: AbortSignal, resolveHost = resolvePublicHost,
-  request = readResponse, findArticles = false): Promise<{ page: WebBriefingPage; links?: string[] }> {
+  request = readResponse, findArticles = false): Promise<{ page: WebBriefingPage; links?: string[]; httpStatus?: number; finalUrl?: string }> {
   const timeout = AbortSignal.timeout(deadlineMs);
   const response = await readPublicSource(url, signal ? AbortSignal.any([signal, timeout]) : timeout, resolveHost, request);
   const unavailable = (reason: WebBriefingPage["reason"]) => ({ page: { url, status: "unavailable" as const, reason } });
   if (typeof response === "string") return unavailable(response);
-  if (response.status < 200 || response.status >= 300) return unavailable("unreachable");
+  if (response.status < 200 || response.status >= 300) return { ...unavailable("unreachable"), httpStatus: response.status, finalUrl: response.finalUrl };
   if (response.text === undefined || !supportedContent(response.contentType)) return unavailable("unsupported");
   const excerpt = extractExcerpt(response.text, response.contentType!);
   if (!excerpt) return unavailable("empty");
@@ -273,7 +273,7 @@ export async function readWebPage(url: string, signal?: AbortSignal, resolveHost
   return { page: { url, status: "available", excerpt: excerpt.slice(0, maxWebExcerptChars),
     ...(response.truncated || excerpt.length > maxWebExcerptChars ? { excerptTruncated: true } : {}),
     ...(title && { title }), ...(publishedAt && { publishedAt }), ...(updatedAt && { updatedAt }),
-  }, links };
+  }, links, finalUrl: response.finalUrl };
 }
 
 function plainText(value: unknown, limit?: number) {

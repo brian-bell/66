@@ -8,6 +8,7 @@ import { setTimeout } from "node:timers/promises";
 import type { Turn } from "../../shared/contracts/chat.ts";
 import { freePort } from "../fixtures/free-port.ts";
 import { gmailFixtureReply } from "../fixtures/gmail.ts";
+import { nflQuestion, refusedPages } from "../fixtures/nfl-research.ts";
 import { releasesUrl, researchFollowup, researchQuestion, scheduleUrl } from "../fixtures/research.ts";
 import { changeResearch, disableResearch, enableResearch, makeNodeSkill, matchNodeSkill, nodeSkill, nodeSkillName, removeResearch } from "../fixtures/skill-draft.ts";
 
@@ -804,13 +805,13 @@ test("approved skills plan: offer, start, and follow up on public research from 
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: testInfo.outputPath("offer.png") });
   await card.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(card.getByRole("status")).toHaveText("Reading 1 of 12");
+  await expect(card.getByRole("status")).toHaveText("Reading for usable source 1 of 12");
   await expect(card.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
   await input.fill("While that runs, what did I ask you to research?");
   await expect(send).toBeEnabled();
   await page.getByRole("button", { name: "Discard draft" }).click();
   await page.reload();
-  await expect(card.getByRole("status")).toHaveText("Reading 1 of 12");
+  await expect(card.getByRole("status")).toHaveText("Reading for usable source 1 of 12");
   await expect(card.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: testInfo.outputPath("running.png") });
@@ -827,7 +828,11 @@ test("approved skills plan: offer, start, and follow up on public research from 
   const report = page.getByRole("region", { name: "Research report", exact: true });
   await expect(report.getByRole("link", { name: "1", exact: true })).toHaveAttribute("href", scheduleUrl);
   await expect(report.getByRole("link", { name: "Node.js release schedule" })).toHaveAttribute("href", scheduleUrl);
+  await expect(report.getByText(releasesUrl)).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath("report-folded.png") });
+  await report.getByText("1 unread page across 1 site", { exact: true }).click();
   await expect(report.getByText(releasesUrl)).toBeVisible();
+  await expect(report.getByText("Could not reach the page", { exact: true })).toBeVisible();
   await expect(report.locator(`a[href="${releasesUrl}"]`)).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("report.png") });
   await input.fill(researchFollowup);
@@ -836,6 +841,40 @@ test("approved skills plan: offer, start, and follow up on public research from 
   await expect(answer).toContainText("Maintenance support begins on October 20, 2026.");
   await expect(answer.getByRole("link", { name: "1", exact: true })).toHaveAttribute("href", scheduleUrl);
   await page.screenshot({ path: testInfo.outputPath("follow-up.png") });
+});
+
+test("66-14: NFL rankings render as three tables with titled sources and one folded list by site", async ({ page, service }, testInfo) => {
+  await page.goto(service.url);
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill(nflQuestion);
+  await page.getByRole("button", { name: "Send message" }).click();
+  const card = page.getByRole("region", { name: "Deep research" });
+  await card.getByRole("button", { name: "Start", exact: true }).click();
+  await card.getByRole("link", { name: "Open report" }).click();
+  const report = page.getByRole("region", { name: "Research report", exact: true });
+  await expect(report.getByText(/2026 NFL regular season, ranked by season yards as of December 27/)).toBeVisible();
+  await expect(report.getByRole("table")).toHaveCount(3);
+  await expect(report.getByRole("row", { name: /Jordan Love 4,147/ })).toBeVisible();
+  await expect(report.getByRole("row", { name: /Jaxon Smith-Njigba 1,734/ })).toBeVisible();
+  await expect(report.getByRole("row", { name: /James Cook 1,497/ })).toBeVisible();
+  await expect(report.getByRole("heading", { name: "Gaps and limits" })).toBeVisible();
+  await expect(report.getByRole("link", { name: "2026 NFL passing stats - Players | NFL.com" })).toBeVisible();
+  const coverage = report.getByRole("region", { name: "What 66 couldn’t cover" });
+  await expect(coverage.getByText(refusedPages[0]!, { exact: false })).toBeHidden();
+  await page.evaluate(() => document.fonts.ready);
+  await report.getByRole("heading", { name: "Research report", exact: true }).evaluate((heading) => heading.scrollIntoView({ block: "start" }));
+  await page.screenshot({ path: testInfo.outputPath("nfl-report.png") });
+  await report.getByRole("heading", { name: "Running backs", exact: true }).evaluate((heading) => heading.scrollIntoView({ block: "start" }));
+  await page.screenshot({ path: testInfo.outputPath("nfl-rushing-and-sources.png") });
+  await coverage.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("nfl-unread-folded.png") });
+  await coverage.getByText("5 unread pages across 2 sites", { exact: true }).click();
+  await expect(coverage.getByText("pro-football-reference.com", { exact: true })).toBeVisible();
+  await expect(coverage.getByText("apnews.com", { exact: true })).toBeVisible();
+  await expect(coverage.getByText("Site blocks automated reading", { exact: true })).toHaveCount(2);
+  await coverage.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("nfl-unread.png") });
+  await coverage.getByText("5 unread pages across 2 sites", { exact: true }).click();
+  await expect(coverage.getByText(refusedPages[0]!, { exact: false })).toBeHidden();
 });
 
 test("Settings saves About you across reloads and leaves Connections one click away", async ({ page, service }, testInfo) => {
@@ -866,7 +905,7 @@ test("Settings saves About you across reloads and leaves Connections one click a
   await expect(page.getByRole("heading", { name: "Connections" })).toBeVisible();
 });
 
-test("approved skills plan: edit and save a chat draft, then get an offer on the next message", async ({ page, service }) => {
+test("approved skills plan: edit and save a chat draft, then get an offer on the next message", async ({ page, service }, testInfo) => {
   await page.goto(service.url);
   const input = page.getByRole("textbox", { name: "Message", exact: true });
   const send = page.getByRole("button", { name: "Send message" });
@@ -880,10 +919,12 @@ test("approved skills plan: edit and save a chat draft, then get an offer on the
   await card.getByText("Abilities and limits", { exact: true }).click();
   await expect(card.getByRole("checkbox", { name: "Read public pages" })).toBeChecked();
   await card.getByRole("checkbox", { name: "Search the public web" }).check();
-  const pages = card.getByRole("spinbutton", { name: /^Pages/ });
+  const pages = card.getByRole("spinbutton", { name: /^Usable pages/ });
+  await card.getByText("Limits per run", { exact: true }).evaluate((legend) => legend.scrollIntoView({ block: "start" }));
+  await page.screenshot({ path: testInfo.outputPath("skill-limits.png") });
   const save = card.getByRole("button", { name: "Save", exact: true });
   await pages.fill("13");
-  await expect(card.getByRole("alert")).toHaveText("Pages can’t exceed 12 per run.");
+  await expect(card.getByRole("alert")).toHaveText("Usable pages can’t exceed 12 per run.");
   await expect(save).toBeDisabled();
   await pages.fill("5");
   await save.click();
@@ -911,7 +952,7 @@ test("approved skills plan: a stale chat draft reloads without overwriting a new
   await ask(changeResearch);
   const update = cards.filter({ has: page.getByRole("heading", { name: "Change skill" }) });
   await update.getByText("Abilities and limits", { exact: true }).click();
-  await expect(update.getByRole("spinbutton", { name: /^Pages/ })).toHaveValue("5");
+  await expect(update.getByRole("spinbutton", { name: /^Usable pages/ })).toHaveValue("5");
   await update.getByRole("button", { name: "Save", exact: true }).click();
   await expect(cards.getByText("Changes saved.")).toBeVisible();
   await old.getByRole("button", { name: "Save", exact: true }).click();

@@ -1,3 +1,4 @@
+import { deepResearch } from "../src/skills/deep-research.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -91,7 +92,7 @@ test("approved skills plan: creation is explicit, and one save makes revision on
   }]);
   const pending = await api.get(address);
   assert.equal(pending.state, "ready");
-  assert.deepEqual(pending.fields, { ...restOfDraft, limits: { searches: 8, pages: 12, turns: 20, milliseconds: 600_000 } });
+  assert.deepEqual(pending.fields, { ...restOfDraft, limits: { searches: 8, pages: 12, failedReads: 6, turns: 20, milliseconds: 600_000 } });
   const otherId = await api.session().createThread("other-thread");
   const other = await api.session().getThread(otherId);
   assert.ok(other);
@@ -133,9 +134,10 @@ test("approved skills plan: saving rejects each over-cap limit rather than clipp
   const address = await api.showDraft(makeNodeSkill, [draft({ action: "create", changes: { ...restOfDraft, limits: { searches: 9 } } })]);
   const proposed = await api.get(address);
   assert.equal(proposed.fields.limits.searches, 9);
-  const caps = { searches: 8, pages: 12, turns: 20, milliseconds: 600_000 };
+  const caps = { searches: 8, pages: 12, failedReads: 6, turns: 20, milliseconds: 600_000 };
   const cases: [keyof SkillLimits, string][] = [
-    ["searches", "Searches can’t exceed 8 per run."], ["pages", "Pages can’t exceed 12 per run."],
+    ["searches", "Searches can’t exceed 8 per run."], ["pages", "Usable pages can’t exceed 12 per run."],
+    ["failedReads", "Failed reads can’t exceed 6 per run."],
     ["turns", "Model turns can’t exceed 20 per run."], ["milliseconds", "Time (minutes) can’t exceed 10 per run."],
   ];
   for (const [key, error] of cases) {
@@ -165,25 +167,25 @@ test("approved skills plan: Deep research can change, turn off and be removed; o
   ]);
   const updated = await api.get(edit);
   assert.ok(updated.fields.instructions.endsWith(sentence));
-  assert.deepEqual(await api.save(edit), { name: "Deep research", revision: 2 });
+  assert.deepEqual(await api.save(edit), { name: "Deep research", revision: deepResearch.revision + 1 });
   const stale = await api.inject(first, {});
   assert.equal(stale.statusCode, 409);
   assert.match(stale.json().error, /skill changed.*Reload/);
   assert.equal((await api.get(first)).state, "stale");
   const off = await api.showDraft("Turn off Deep research now.", [draft({ ...target, action: "disable" })]);
-  assert.deepEqual(await api.save(off), { name: "Deep research", revision: 3 });
+  assert.deepEqual(await api.save(off), { name: "Deep research", revision: deepResearch.revision + 2 });
   const on = await api.showDraft(enableResearch, [(request) => {
     assert.match(skillPrompt(request), /There are no enabled skills/);
     assert.match(skillPrompt(request), /Turned off.*"id":"deep-research"/);
     return draft({ ...target, action: "enable" });
   }]);
-  assert.deepEqual(await api.save(on), { name: "Deep research", revision: 4 });
+  assert.deepEqual(await api.save(on), { name: "Deep research", revision: deepResearch.revision + 3 });
   const remove = await api.showDraft("Remove Deep research from my skills.", [(request) => {
     assert.match(skillPrompt(request), /\n\[.*"id":"deep-research"/);
     assert.doesNotMatch(skillPrompt(request), /There are no enabled skills/);
     return draft({ ...target, action: "remove" });
   }]);
-  assert.deepEqual(await api.save(remove), { name: "Deep research", revision: 5 });
+  assert.deepEqual(await api.save(remove), { name: "Deep research", revision: deepResearch.revision + 4 });
   await api.restart();
   await api.ask("What skills do I have?", [(request) => {
     assert.match(skillPrompt(request), /There are no enabled skills/);

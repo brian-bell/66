@@ -1,8 +1,8 @@
-export const skillCaps = { searches: 8, pages: 12, turns: 20, milliseconds: 600_000 } as const;
+export const skillCaps = { searches: 8, pages: 12, failedReads: 6, turns: 20, milliseconds: 600_000 } as const;
 
 export const skillAbilityCatalog = { web_search: "Search the public web", read_page: "Read public pages" } as const;
 export type SkillAbility = keyof typeof skillAbilityCatalog;
-export type SkillLimits = { [Key in keyof typeof skillCaps]: number };
+export type SkillLimits = { [Key in Exclude<keyof typeof skillCaps, "failedReads">]: number } & { failedReads?: number };
 export type SkillFields = {
   name: string;
   description: string;
@@ -15,7 +15,8 @@ export type Skill = SkillFields & { id: string; status: "on" | "off"; revision: 
 export const skillFieldLengths = { name: 80, description: 400, instructions: 4_000 } as const;
 export const skillLimitFields = {
   searches: { label: "Searches", unit: 1 },
-  pages: { label: "Pages", unit: 1 },
+  pages: { label: "Usable pages", unit: 1 },
+  failedReads: { label: "Failed reads", unit: 1 },
   turns: { label: "Model turns", unit: 1 },
   milliseconds: { label: "Time (minutes)", unit: 60_000 },
 } as const satisfies Record<keyof SkillLimits, { label: string; unit: number }>;
@@ -36,13 +37,14 @@ export type SkillDraftCardData = { action: SkillDraftAction; fields: SkillFields
 );
 
 export type SkillSource = { number: number; url: string; title: string; date?: string };
-export type UnreadSkillPage = { url: string; reason: string };
+export type UnreadSkillPage = { url: string; reason: string; site?: string };
 export type SkillReport = {
   markdown: string;
   summary: string;
   sources: SkillSource[];
   unread: UnreadSkillPage[];
   partial: boolean;
+  shortParts?: { part: string; sites: number; required: number }[];
 };
 
 export type SkillOffer = { name: string; question: string; unavailable?: string };

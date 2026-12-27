@@ -194,7 +194,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     }, scoped));
     registry.install(summaryExtension);
     const skills = skillRunner(skillWeb, model, () => harness, (tx, id, title) =>
-      tx.appendEntry(ConversationTitle, id, { data: { title, kind: "skill" } }));
+      tx.appendEntry(ConversationTitle, id, { data: { title, kind: "skill" } }), routineTimeZone);
     const skillInvoking = invoking(skills.unavailable);
     registry.install(skills.extension);
     registry.install(skillInvoking);
