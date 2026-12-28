@@ -1,8 +1,10 @@
 import { Memories } from "./Memories.tsx";
+import { Projects } from "./Projects.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { maxOwnerProfileLength, ownerProfileLength, ownerProfileLengthError } from "../../../../shared/contracts/owner-profile.ts";
 import { ownerProfileQuery, saveOwnerProfile } from "../../api/owner-profile.ts";
+import { capabilitiesQuery } from "../../api/chat.ts";
 
 const starter = `## Who I am
 (work, home, daily life)
@@ -20,6 +22,7 @@ const formatCount = new Intl.NumberFormat("en-US");
 export function OwnerProfile() {
   const client = useQueryClient();
   const { data, isError, refetch } = useQuery(ownerProfileQuery);
+  const { data: capabilities } = useQuery(capabilitiesQuery);
   const [draft, setDraft] = useState<string>();
   const save = useMutation({
     mutationFn: saveOwnerProfile,
@@ -68,6 +71,7 @@ export function OwnerProfile() {
           </form>
         )}
         <Memories />
+        {capabilities?.privateContext && <Projects />}
       </div>
     </main>
   );

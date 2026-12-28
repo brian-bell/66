@@ -38,13 +38,24 @@ export type SkillDraftCardData = { action: SkillDraftAction; fields: SkillFields
 
 export type SkillSource = { number: number; url: string; title: string; date?: string };
 export type UnreadSkillPage = { url: string; reason: string; site?: string };
+export type ResearchFinding = { id: string; part: string; text: string; source: number };
+export type ResearchPassage = { id: string; passage: string; source: SkillSource };
+export type ResearchEvidence = {
+  scope: string;
+  reportRevision: number;
+  reportLink: string;
+  findings: ResearchFinding[];
+  sources: SkillSource[];
+  shortParts: { part: string; sites: number; required: number }[];
+  unreadCount: number;
+};
 export type SkillReport = {
   markdown: string;
   summary: string;
   sources: SkillSource[];
   unread: UnreadSkillPage[];
   partial: boolean;
-  shortParts?: { part: string; sites: number; required: number }[];
+  shortParts?: ResearchEvidence["shortParts"];
 };
 
 export const researchPreviewLimits = { question: 2000, query: 300, queries: skillCaps.searches, urls: skillCaps.pages + skillCaps.failedReads } as const;
@@ -55,6 +66,6 @@ export type SkillRun = {
   conversationId: number;
   status: "running" | "stopping" | "stopped" | "completed" | "failed";
   progress: string;
-  result?: { summary: string; partial: boolean };
+  result?: { summary: string; partial: boolean; evidence?: ResearchEvidence };
 };
 export type SkillCard = { offer: SkillOffer; run?: SkillRun };

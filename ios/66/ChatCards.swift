@@ -94,6 +94,82 @@ private struct LinkedResearch: View {
     }
 }
 
+private struct ResearchFindings: View {
+    let api: API
+    let path: String
+    let evidence: ResearchEvidence
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Research scope").font(.subheadline.weight(.semibold))
+            Text(evidence.scope).font(.subheadline)
+            if !evidence.findings.isEmpty {
+                Text("Findings").font(.subheadline.weight(.semibold))
+            }
+            ForEach(evidence.findings) { finding in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(finding.part).font(.caption).foregroundStyle(.secondary)
+                    Text(finding.text)
+                    NavigationLink {
+                        ResearchPassage(api: api, path: "\(path)/evidence/\(finding.id)", finding: finding)
+                    } label: {
+                        Label("View passage", systemImage: "quote.opening")
+                    }.accessibilityIdentifier("research-passage-\(finding.id)")
+                    if let source = evidence.sources.first(where: { $0.number == finding.source }) {
+                        Text(source.title).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if !evidence.shortParts.isEmpty || evidence.unreadCount > 0 {
+                Text("Coverage gaps").font(.subheadline.weight(.semibold))
+                ForEach(evidence.shortParts, id: \.part) { part in
+                    Text("\(part.part) · \(part.sites) of \(part.required) sites")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if evidence.unreadCount > 0 {
+                    Text("Unavailable pages (\(evidence.unreadCount))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct ResearchPassage: View {
+    let api: API
+    let path: String
+    let finding: ResearchEvidence.Finding
+    @State private var passage: ResearchEvidence.Passage?
+    @State private var failed = false
+    @State private var reload = UUID()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(finding.text).font(.headline)
+                if let passage {
+                    Text(passage.passage).textSelection(.enabled).accessibilityIdentifier("research-source-excerpt")
+                    if let url = externalURL(passage.source.url) { Link(passage.source.title, destination: url) }
+                    else { Text(passage.source.title).foregroundStyle(.secondary) }
+                } else if failed {
+                    InlineFailure(text: "Couldn’t load this source passage.") { reload = UUID() }
+                } else {
+                    ProgressView("Loading passage…")
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding()
+        }.background(Color.ink).navigationTitle("Source passage").navigationBarTitleDisplayMode(.inline)
+            .task(id: reload) {
+                failed = false
+                do {
+                    let value: ResearchEvidence.Passage = try await api.get(path)
+                    try Task.checkCancellation()
+                    guard value.id == finding.id else { throw APIError.response }
+                    passage = value
+                } catch { if !Task.isCancelled { failed = true } }
+            }
+    }
+}
+
 struct SkillOfferCard: View {
     @Environment(Session.self) private var session
     let api: API
@@ -117,6 +193,9 @@ struct SkillOfferCard: View {
                         Divider()
                         MarkdownText(text: result.summary)
                         if result.partial { Text("Partial coverage").font(.footnote).foregroundStyle(.secondary) }
+                        if let evidence = result.evidence {
+                            ResearchFindings(api: api, path: path, evidence: evidence)
+                        }
                         NavigationLink("Open report") { LinkedResearch(api: api, conversation: run.conversationId) }
                     } else if !run.progress.isEmpty { Text(run.progress).foregroundStyle(.secondary) }
                     if run.working { Button("Stop", role: .destructive) { act("stop") }.disabled(acting || run.status == "stopping") }

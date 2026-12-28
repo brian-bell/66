@@ -7,6 +7,7 @@ import {
 import type { ChatRevision, ChatRevisionAccepted } from "../shared/contracts/chat.ts";
 import { ChatControlConflict } from "./chat-controls.ts";
 import { chatEffort } from "./chat-effort.ts";
+import { ChatScope, InternalBriefing } from "./chat-scope.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -90,6 +91,11 @@ export async function reviseChat(harness: Harness, conversation: Conversation, r
       ? await tx.forkConversation(conversationId, at, { ownership: { kind: "ownerless" } })
       : await tx.createConversation({ ownership: { kind: "ownerless" } });
     (await tx.doc(ChatBranch, created.id)).source = conversationId;
+    const scope = await tx.doc(ChatScope, conversationId);
+    if (scope.mode) {
+      Object.assign(await tx.doc(ChatScope, created.id), scope);
+      await tx.doc(InternalBriefing, created.id);
+    }
     receipt.conversationId = created.id;
     receipt.fingerprint = fingerprint;
     return created.id;

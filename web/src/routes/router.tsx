@@ -50,15 +50,20 @@ const chat = createRoute({
 const newChat = createRoute({
   getParentRoute: () => root,
   path: "/chat/new",
+  validateSearch: (search: Record<string, unknown>): { mode?: "temporary"; project?: string } => {
+    if (search.mode === "temporary") return { mode: "temporary" };
+    return typeof search.project === "string" && new RegExp(requestIdPattern).test(search.project) ? { project: search.project } : {};
+  },
   component: lazyRouteComponent(() => import("../features/chat/Chat.tsx"), "NewChat"),
 });
 
 const thread = createRoute({
   getParentRoute: () => root,
   path: "/chat/$threadId",
-  validateSearch: (search: Record<string, unknown>): { briefing?: string } =>
-    typeof search.briefing === "string" && new RegExp(requestIdPattern).test(search.briefing)
-      ? { briefing: search.briefing } : {},
+  validateSearch: (search: Record<string, unknown>): { briefing?: string; entry?: number } => ({
+    briefing: typeof search.briefing === "string" && new RegExp(requestIdPattern).test(search.briefing) ? search.briefing : undefined,
+    entry: parseConversationId(String(search.entry ?? "")),
+  }),
   loader: async ({ params, abortController }) => {
     const id = parseConversationId(params.threadId);
     if (id === undefined) throw notFound();

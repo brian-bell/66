@@ -21,7 +21,8 @@ struct Chats: View {
                     if conversations.isEmpty { Text("No chats yet.").foregroundStyle(.secondary) }
                     ForEach(conversations) { conversation in
                         Button { open(conversation.id, nil) } label: {
-                            Label(conversation.title, systemImage: "bubble.left")
+                            Label(conversation.title, systemImage: conversation.mode == .temporary ? "clock" :
+                                    conversation.mode == .project ? "folder" : "bubble.left")
                                 .foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
@@ -108,6 +109,10 @@ struct Chat: View {
     @State private var uploadTask: Task<Void, Never>?
     @State private var removingFile: String?
     @State private var savingMemory: MemoryDraft?
+    @State private var inspectingContext: Message?
+    @State private var choosingProject = false
+    @State private var draftMode: ChatContextMode?
+    @State private var draftProject: ChatProject?
     @State private var loadingEarlier = false
     @State private var historyError: String?
     @State private var stopping = false
@@ -135,7 +140,11 @@ struct Chat: View {
     @State private var position = ScrollPosition()
     @FocusState private var composerFocused: Bool
 
-    private struct MemoryDraft: Identifiable { let id = UUID(); let text: String }
+    private struct MemoryDraft: Identifiable {
+        let id = UUID()
+        let text: String
+        var source: MemorySource?
+    }
     private struct ArtifactDraft: Identifiable { let id = requestID(); let message: Message; let kind: String }
     private enum Connection { case connecting, connected, reconnecting }
     private struct StreamKey: Hashable { let id: Int?; let wake: Int; let reload: UUID }
@@ -154,6 +163,13 @@ struct Chat: View {
         }
     }
     private var ordinary: Bool { !isBriefing && conversation?.kind == nil }
+    private var mode: ChatContextMode? { conversation?.mode ?? draftMode }
+    private var isTemporary: Bool { mode == .temporary }
+    private var projectID: String? { conversation?.projectId ?? draftProject?.id }
+    private var contextSelectable: Bool {
+        id == nil && capabilities?.privateContext == true && !sending && pending == nil && !importing
+            && attachments.isEmpty && image == nil && pdfSelection == nil
+    }
     private var controlsEnabled: Bool { ordinary && capabilities?.conversationControls == true }
     private var queueing: Bool { controlsEnabled && (controlMode || progress.controls?.paused == true) }
     private var sendingControl: Bool {
@@ -196,7 +212,7 @@ struct Chat: View {
                         Card {
                             Skyline().clipShape(.rect(cornerRadius: 8))
                             Text("Start a conversation").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                            if recentBriefing {
+                            if recentBriefing && mode == nil {
                                 Button("What changed since my briefing?", systemImage: "sun.horizon") {
                                     draft = "What changed since my briefing?"
                                     composerFocused = true
@@ -221,7 +237,7 @@ struct Chat: View {
                                 Button { selectedArtifact = artifact } label: { Label(artifact.title, systemImage: "doc.text") }
                                     .buttonStyle(.bordered)
                             }
-                            if controlsEnabled, message.completion == "length", message.id == transcript?.messages.last?.id {
+                            if controlsEnabled, !isTemporary, message.completion == "length", message.id == transcript?.messages.last?.id {
                                 Button("Continue", systemImage: "arrow.turn.down.right") { revise("continue", message: message) }
                                     .buttonStyle(.bordered).disabled(sending || progress.status == .running)
                             }
@@ -274,7 +290,18 @@ struct Chat: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if id != nil { Button("New chat", systemImage: "square.and.pencil", action: newChat) }
+                    if id == nil, capabilities?.privateContext == true {
+                        Menu("Chat context", systemImage: "lock") {
+                            Button("Personal chat", systemImage: "bubble.left") { selectContext(nil) }
+                            Button("Temporary chat", systemImage: "clock") { selectContext(.temporary) }
+                            Button("Project chat", systemImage: "folder") { choosingProject = true }
+                        }.disabled(!contextSelectable)
+                    }
                     Button("Memories", systemImage: "bookmark") { savingMemory = MemoryDraft(text: "") }
+                    if ordinary, !isTemporary, capabilities?.privateContext == true,
+                       let reply = transcript?.messages.last(where: { $0.role == "assistant" }) {
+                        Button("Memories used for latest reply", systemImage: "text.magnifyingglass") { inspectingContext = reply }
+                    }
                     Button("Run briefing", systemImage: "sun.horizon", action: startBriefing)
                     if id != nil {
                         if controlsEnabled { Button("Search chat", systemImage: "magnifyingglass") { searching = true } }
@@ -291,12 +318,31 @@ struct Chat: View {
         }
         .sheet(item: $savingMemory) { memory in
             NavigationStack {
-                MemorySettings(api: api, draft: memory.text, fromChat: !memory.text.isEmpty)
+                MemorySettings(api: api, draft: memory.text, fromChat: !memory.text.isEmpty,
+                               privateContext: capabilities?.privateContext == true, source: memory.source,
+                               projectId: memory.source == nil ? nil : projectID)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button(memory.text.isEmpty ? "Done" : "Cancel") { savingMemory = nil }
                         }
                     }
+            }.tint(.gold)
+        }
+        .sheet(item: $inspectingContext) { message in
+            NavigationStack {
+                RetrievedMemorySettings(api: api, path: "\(path)/context?entryId=\(message.id)")
+            }.tint(.gold)
+        }
+        .sheet(isPresented: $choosingProject) {
+            NavigationStack {
+                ProjectSettings(api: api) { project in
+                    selectContext(.project, project: project)
+                    choosingProject = false
+                }.toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { choosingProject = false }
+                    }
+                }
             }.tint(.gold)
         }
         .photosPicker(isPresented: $pickerOpen, selection: $photo, matching: .images)
@@ -413,9 +459,15 @@ struct Chat: View {
     }
 
     private struct ArtifactRefresh: Hashable { let id, entry: Int?; let enabled: Bool; let wake: Int }
-    private var artifactEnabled: Bool { capabilities?.artifacts == true && conversation != nil && ordinary }
+    private var artifactEnabled: Bool { capabilities?.artifacts == true && conversation != nil && ordinary && !isTemporary }
 
     private var hasSkillReport: Bool { transcript?.messages.contains { $0.skillReport != nil } == true }
+    private func selectContext(_ mode: ChatContextMode?, project: ChatProject? = nil) {
+        guard contextSelectable else { return }
+        draftMode = mode
+        draftProject = project
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let activity = liveActivity {
@@ -430,6 +482,17 @@ struct Chat: View {
             if isBriefing, let target = briefingTarget, target.id == latestBriefing {
                 Label(target.status == "completed" ? "Briefing · \(target.date)" : "Briefing · \(target.status)",
                       systemImage: "calendar").font(.caption).foregroundStyle(.secondary)
+            }
+            if isTemporary {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Temporary chat", systemImage: "clock").font(.subheadline.weight(.semibold))
+                    if id == nil {
+                        Text("Only your current message is sent to the model. Temporary chats stay in your transcript and backups and are excluded from future retrieval.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            } else if mode == .project {
+                Label(draftProject?.name ?? "Project chat", systemImage: "folder").font(.subheadline.weight(.semibold))
             }
             if importing {
                 HStack {
@@ -473,16 +536,16 @@ struct Chat: View {
                 }.buttonStyle(.bordered).disabled(sending)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                if ordinary, let capabilities, capabilities.images || capabilities.reasoning || capabilities.files == true || sendingControl {
+                if ordinary, let capabilities, (!isTemporary && (capabilities.images || capabilities.files == true)) || capabilities.reasoning || sendingControl {
                     Menu {
-                        if capabilities.files == true && !sendingControl && attachmentCapacity > 0 {
+                        if !isTemporary && capabilities.files == true && !sendingControl && attachmentCapacity > 0 {
                             Button("Attach files", systemImage: "doc.badge.plus") { filePicker = true }
                             if capabilities.images {
                                 Button("Attach photos", systemImage: "photo.on.rectangle") { multiPhotoPicker = true }
                             }
                             PasteButton(supportedContentTypes: capabilities.images ? [.image, .plainText] : [.plainText], payloadAction: importPaste)
                                 .accessibilityLabel("Paste attachment")
-                        } else if capabilities.files != true && capabilities.images && !sendingControl {
+                        } else if !isTemporary && capabilities.files != true && capabilities.images && !sendingControl {
                             Button(image == nil ? "Attach photo" : "Replace photo", systemImage: "photo") { pickerOpen = true }
                         }
                         if capabilities.reasoning && !sendingControl {
@@ -615,9 +678,13 @@ struct Chat: View {
         let high = ordinary && effort ? "high" : nil
         let target = isBriefing ? latestBriefing : nil
         let parts = attachments.isEmpty ? nil : MessageParts(version: 1, items: attachments.map { .init(type: "file", id: $0.id) })
+        let firstMode = id == nil ? draftMode : nil
+        let firstProject = id == nil ? draftProject?.id : nil
         let turn = pending.flatMap {
-            $0.text == text && $0.briefingRequestId == target && $0.image == image && $0.effort == high && $0.parts == parts ? $0 : nil
-        } ?? Turn(text: text, requestId: requestID(), briefingRequestId: target, effort: high, image: image, parts: parts)
+            $0.text == text && $0.briefingRequestId == target && $0.image == image && $0.effort == high
+                && $0.parts == parts && $0.mode == firstMode && $0.projectId == firstProject ? $0 : nil
+        } ?? Turn(text: text, requestId: requestID(), briefingRequestId: target, effort: high, image: image, parts: parts,
+                  mode: firstMode, projectId: firstProject)
         echoEntryID = nil
         echoBaseline = transcript?.messages.last?.id
         echo = turn
@@ -650,7 +717,7 @@ struct Chat: View {
 
     private func submitTurn(_ turn: Turn) async throws -> Int? {
         let timeout: TimeInterval = turn.image == nil ? 15 : 60
-        if id == nil, capabilities == nil || capabilities?.conversationControls == true {
+        if id == nil, capabilities == nil || capabilities?.conversationControls == true || turn.mode != nil {
             do {
                 let result: FirstTurnAccepted = try await api.post("/api/conversations/first-turn", turn, timeout: timeout)
                 createdID = result.conversationId
@@ -660,11 +727,15 @@ struct Chat: View {
         let thread: Int
         if let id { thread = id }
         else {
-            let created: CreatedConversation = try await api.post("/api/conversations", RequestID(requestId: turn.requestId))
+            let created: CreatedConversation = try await api.post("/api/conversations", CreateConversation(requestId: turn.requestId,
+                                                                                                            mode: turn.mode, projectId: turn.projectId))
             thread = created.id
             createdID = thread
         }
-        let result: TurnAccepted = try await api.post("/api/conversations/\(thread)/turns", turn, timeout: timeout)
+        var submitted = turn
+        submitted.mode = nil
+        submitted.projectId = nil
+        let result: TurnAccepted = try await api.post("/api/conversations/\(thread)/turns", submitted, timeout: timeout)
         return result.entryId
     }
 
@@ -774,15 +845,23 @@ struct Chat: View {
     @ViewBuilder private func messageActions(_ message: Message) -> some View {
         if !message.text.isEmpty {
             Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
-            if ordinary {
-                Button("Save to memories", systemImage: "bookmark") { savingMemory = MemoryDraft(text: message.text) }
+            if ordinary, !isTemporary {
+                Button("Save to memories", systemImage: "bookmark") {
+                    let source = id.flatMap { value in
+                        capabilities?.privateContext == true ? MemorySource(conversationId: value, entryId: message.id) : nil
+                    }
+                    savingMemory = MemoryDraft(text: message.text, source: source)
+                }
             }
             Button("Quote", systemImage: "quote.bubble") {
                 draft += (draft.isEmpty ? "" : "\n") + "> " + message.text.replacingOccurrences(of: "\n", with: "\n> ") + "\n\n"
                 composerFocused = true
             }
         }
-        if controlsEnabled {
+        if ordinary, !isTemporary, capabilities?.privateContext == true, message.role == "assistant" {
+            Button("Why did 66 remember this?", systemImage: "bookmark") { inspectingContext = message }
+        }
+        if controlsEnabled, !isTemporary {
             Button("Branch here", systemImage: "arrow.triangle.branch") { revise("branch", message: message) }
                 .disabled(sending)
             if message.role == "user" {
@@ -791,7 +870,7 @@ struct Chat: View {
                 Button("Regenerate", systemImage: "arrow.clockwise") { revise("regenerate", message: message) }.disabled(sending)
             }
         }
-        if capabilities?.artifacts == true, ordinary, message.role == "assistant", !message.text.isEmpty,
+        if artifactEnabled, message.role == "assistant", !message.text.isEmpty,
            message.skillOffer != true, message.routineDraft != true, message.skillDraft != true {
             Button("Save as draft", systemImage: "doc.text") { makingArtifact = ArtifactDraft(message: message, kind: "draft") }
             Button("Save as comparison", systemImage: "tablecells") { makingArtifact = ArtifactDraft(message: message, kind: "comparison") }

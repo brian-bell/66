@@ -4,31 +4,87 @@ struct Conversation: Decodable, Identifiable, Hashable {
     let id: Int
     let title: String
     let kind: String?
+    let mode: ChatContextMode?
+    let projectId: String?
 }
+enum ChatContextMode: String, Codable { case temporary, project }
 struct Conversations: Decodable { let conversations: [Conversation] }
 struct CreatedConversation: Decodable { let id: Int }
 struct TurnAccepted: Decodable { let submissionId: Int; let entryId: Int? }
 struct FirstTurnAccepted: Decodable { let conversationId: Int; let submissionId: Int; let entryId: Int? }
-struct RequestID: Encodable { let requestId: String }
+struct CreateConversation: Encodable {
+    let requestId: String
+    let mode: ChatContextMode?
+    let projectId: String?
+}
 struct ChatCapabilities: Decodable {
     let images, reasoning, web: Bool
     let conversationControls, files, artifacts: Bool?
+    let privateContext: Bool?
 }
 struct ChatImage: Codable, Equatable {
     let mimeType: String
     let data: Data
 }
 struct Memories: Decodable {
-    struct Item: Decodable, Identifiable { let id, text: String }
+    struct Item: Decodable, Identifiable {
+        let id, text: String
+        let kind: MemoryKind?
+        let topic: String?
+        let source: MemoryOrigin?
+        let createdAt, updatedAt: Double?
+        let revision: Int?
+        let reason, scope: String?
+        let projectId: String?
+    }
     let memories: [Item]
 }
-struct SaveMemory: Encodable { let text: String }
+enum MemoryKind: String, Codable, CaseIterable {
+    case preference, decision
+    var title: String { rawValue.capitalized }
+}
+struct MemorySource: Encodable {
+    let conversationId, entryId: Int
+}
+struct MemoryOrigin: Decodable, Identifiable {
+    let conversationId, entryId: Int
+    let timestamp: Double
+    var id: String { "\(conversationId)/\(entryId)" }
+}
+struct SaveMemory: Encodable {
+    let text: String
+    var kind: MemoryKind?
+    var topic: String?
+    var source: MemorySource?
+    var projectId: String?
+}
+struct CorrectMemory: Encodable {
+    let text: String
+    let baseRevision: Int
+    var source: MemorySource?
+}
+struct ChatProject: Decodable, Identifiable {
+    let id, name: String
+    let conversationIds: [Int]
+    let memoryIds, fileIds: [String]
+    let revision: Int
+}
+struct ChatProjects: Decodable { let projects: [ChatProject] }
+struct ChatFiles: Decodable { let files: [ChatFile] }
+struct SaveProject: Encodable {
+    let name: String
+    let conversationIds: [Int]
+    let memoryIds, fileIds: [String]
+    var baseRevision: Int?
+}
 struct Turn: Encodable {
     let text, requestId: String
     let briefingRequestId: String?
     var effort: String?
     var image: ChatImage?
     var parts: MessageParts?
+    var mode: ChatContextMode?
+    var projectId: String?
 }
 struct RetryTurn: Encodable { let submissionId: Int }
 struct TurnControl: Encodable, Equatable {
@@ -197,9 +253,28 @@ struct ReviseArtifact: Encodable { let baseRevision: Int; let requestId: String;
 struct SkillRun: Decodable {
     let conversationId: Int
     let status, progress: String
-    struct Result: Decodable { let summary: String; let partial: Bool }
+    struct Result: Decodable {
+        let summary: String
+        let partial: Bool
+        let evidence: ResearchEvidence?
+    }
     let result: Result?
     var working: Bool { status == "running" || status == "stopping" }
+}
+struct ResearchEvidence: Decodable {
+    struct Finding: Decodable, Identifiable {
+        let id, part, text: String
+        let source: Int
+    }
+    struct Passage: Decodable {
+        let id, passage: String
+        let source: SkillReport.Source
+    }
+    let scope, reportLink: String
+    let reportRevision, unreadCount: Int
+    let findings: [Finding]
+    let sources: [SkillReport.Source]
+    let shortParts: [SkillReport.ShortPart]
 }
 struct SkillDraft: Decodable {
     struct Fields: Codable {

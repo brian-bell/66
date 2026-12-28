@@ -9,4 +9,4 @@ export const followupReport = `Maintenance support begins on October 20, 2026. [
 
 export const schedulePlan = { scope: "Node.js 24’s support schedule", parts: ["Support schedule"] };
 export const scheduleExtract = JSON.stringify({ inScope: "yes", parts: schedulePlan.parts,
-  findings: [{ part: schedulePlan.parts[0], text: researchNote }] });
+  findings: [{ part: schedulePlan.parts[0], text: researchNote, passage: scheduleExcerpt }] });

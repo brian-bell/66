@@ -116,6 +116,10 @@ struct API: Sendable {
         try JSONDecoder().decode(T.self, from: await data(path, method: "PUT", body: JSONEncoder().encode(body)))
     }
 
+    func patch<T: Decodable>(_ path: String, _ body: some Encodable) async throws -> T {
+        try JSONDecoder().decode(T.self, from: await data(path, method: "PATCH", body: JSONEncoder().encode(body)))
+    }
+
     func events(_ id: Int, receive: @MainActor (ChatEvent) throws -> Void) async throws {
         var request = try request("/api/conversations/\(id)/events", timeout: 35)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")

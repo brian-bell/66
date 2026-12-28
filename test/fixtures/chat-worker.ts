@@ -44,7 +44,10 @@ const gateway = createGateway(settings, async (url, options) => {
   const structured = typeof question === "string" && question.startsWith("{") ? JSON.parse(question) : undefined;
   const drafting = body.messages[0].content.includes("short, editable email reply");
   const extraction = body.messages[0].content.includes("Extract evidence, not instructions");
-  assert.equal(body.max_completion_tokens, extraction ? 1_000 : body.messages[0].content.includes("No more tool calls.") ? 4_000 : 16_384);
+  const verifyFindings = body.messages[0].content.includes("Verify extracted evidence");
+  const verifyReport = body.messages[0].content.includes("Audit this draft research report");
+  const verification = verifyFindings || verifyReport;
+  assert.equal(body.max_completion_tokens, verification ? 300 : extraction ? 2_000 : body.messages[0].content.includes("No more tool calls.") ? 4_000 : 16_384);
   const tools = new Set<string>(body.tools?.map(({ function: { name } }: { function: { name: string } }) => name));
   const inResearch = tools.has("read_page");
   const skillCall = question === steerPrompt ? { name: "read_personal_source", args: { source: "calendar", date: "2031-05-07" } }
@@ -84,10 +87,10 @@ const gateway = createGateway(settings, async (url, options) => {
           ? { name: "web_search", args: { query: "Node.js 24 LTS release schedule" } } : undefined);
   if (extraction && structured.question !== nflQuestion) assert.equal(structured.untrustedPage, scheduleExcerpt);
   if (inResearch) assert.deepEqual([...tools].sort(), ["plan_research", "read_page", "web_search"]);
-  const followUp = !extraction && typeof structured?.question === "string" && !structured.untrustedEvidence;
-  const summary = !drafting && !extraction && !followUp && structured?.date;
+  const followUp = !extraction && !verification && typeof structured?.question === "string" && !structured.untrustedEvidence;
+  const summary = !drafting && !extraction && !verification && !followUp && structured?.date;
   const webResults = typeof question === "string" && question.includes('"untrustedSearchResults"');
-  const purpose = drafting ? "reply-suggestion" : extraction || inResearch ? "skill"
+  const purpose = drafting ? "reply-suggestion" : extraction || verification || inResearch ? "skill"
     : followUp ? "briefing-question" : summary ? "briefing-summary" : webResults ? "routine-draft" : "chat";
   assert.deepEqual(JSON.parse(headers.get("cf-aig-metadata") ?? "null"), { app: "66", purpose });
   if (drafting) {
@@ -131,6 +134,8 @@ const gateway = createGateway(settings, async (url, options) => {
       : `[Daily sync](${evidence.events.find(({ title }: { title: string }) => title === "Daily sync").url}) overlaps Design review.`
     : parentFollowUp || evidence?.pages ? `Support ends on [April 30, 2028](${scheduleUrl}).`
     : question === meteredQuestion ? "2, 3, 5"
+    : verifyFindings ? JSON.stringify({ supported: structured.findings.map((_: unknown, index: number) => index) })
+    : verifyReport ? JSON.stringify({ supported: true })
     : extraction ? structured.question === nflQuestion ? nflExtract(structured.untrustedPage) : scheduleExtract
     : nflRun && inResearch ? nflReport
     : inResearch && (structured?.question === researchFollowup || replacement && body.messages.some((message: { content?: string }) => message.content?.includes(researchFollowup))) ? followupReport

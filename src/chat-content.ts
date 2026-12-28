@@ -4,6 +4,7 @@ import { Worker } from "node:worker_threads";
 import { defineExtension, defineTool, GenerationTask, hook, UserEntry, type Harness } from "@earendil-works/pi-durable";
 import type { ImageContent, TextContent, UserMessage } from "@earendil-works/pi-ai";
 import { imageSize } from "image-size";
+import type { TurnContext } from "../shared/contracts/chat.ts";
 import {
   isChatImage, maxChatFileSize, maxChatFileText, maxImageFileSize,
   type ChatFile, type ChatFilePreview, type ChatParts, type UploadChatFile, type UploadedChatFile,
@@ -147,6 +148,10 @@ export function openChatContent(path: string, runtime: () => Harness) {
         revision INTEGER NOT NULL, text TEXT NOT NULL, createdAt TEXT NOT NULL,
         requestKey TEXT NOT NULL, input TEXT NOT NULL, PRIMARY KEY(artifactId, revision), UNIQUE(artifactId, requestKey)
       );
+      CREATE TABLE IF NOT EXISTS chat_memory_context (
+        conversationId INTEGER NOT NULL, entryId INTEGER NOT NULL,
+        memories TEXT NOT NULL, PRIMARY KEY(conversationId, entryId)
+      );
     `);
   } catch (error) {
     db.close();
@@ -155,6 +160,9 @@ export function openChatContent(path: string, runtime: () => Harness) {
 
   const file = db.prepare("SELECT * FROM chat_files WHERE id = ?");
   const metadata = db.prepare("SELECT id, name, mimeType, size FROM chat_files WHERE id = ?");
+  const listFiles = db.prepare("SELECT id, name, mimeType, size FROM chat_files ORDER BY rowid DESC");
+  const contextByTurn = db.prepare("SELECT memories FROM chat_memory_context WHERE conversationId = ? AND entryId = ?");
+  const saveContext = db.prepare("INSERT OR REPLACE INTO chat_memory_context VALUES (?, ?, ?)");
   function getFile(id: string) {
     return file.get(id) as FileRow | undefined;
   }
@@ -245,6 +253,11 @@ export function openChatContent(path: string, runtime: () => Harness) {
   });
 
   let active = 0;
+  function memoryContext(conversationId: number, entryId: number): TurnContext {
+    const row = contextByTurn.get(conversationId, entryId) as { memories: string } | undefined;
+    return { memories: row ? JSON.parse(row.memories) as TurnContext["memories"] : [] };
+  }
+
   return {
     extension,
     close: () => db.close(),
@@ -269,6 +282,21 @@ export function openChatContent(path: string, runtime: () => Harness) {
       return { id, name, mimeType: input.mimeType, size: data.length, preview };
     },
     file: getFile,
+    files: () => (listFiles.all() as ChatFile[]),
+    fileMetadata: (id: string) => metadata.get(id) as ChatFile | undefined,
+    fileText(id: string) {
+      const row = getFile(id);
+      if (!row) return;
+      const preview = JSON.parse(row.preview) as ChatFilePreview;
+      if (preview.kind === "text") return { id, name: row.name, text: preview.text };
+    },
+    memoryContext,
+    recordMemoryContext(conversationId: number, entryId: number, current: TurnContext) {
+      const previous = memoryContext(conversationId, entryId);
+      const memories = new Map(previous.memories.map((item) => [item.id, item]));
+      for (const item of current.memories) memories.set(item.id, item);
+      if (memories.size) saveContext.run(conversationId, entryId, JSON.stringify([...memories.values()]));
+    },
     deleteFile: (id: string) => db.prepare("DELETE FROM chat_files WHERE id = ?").run(id).changes > 0,
     turnContent(text: string, parts: ChatParts, images: boolean): TextContent[] {
       if (new Set(parts.items.map(({ id }) => id)).size !== parts.items.length) {

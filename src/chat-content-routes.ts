@@ -26,10 +26,12 @@ export const partsSchema = {
   },
 };
 
-export function registerChatContentRoutes(app: FastifyInstance, content: ChatContent, resolveThread: ResolveThread, images: boolean) {
+export function registerChatContentRoutes(app: FastifyInstance, content: ChatContent, resolveThread: ResolveThread, images: boolean,
+  deleteFile: (id: string) => Promise<void>) {
   const filePath = "/api/chat/files";
   const artifactPath = "/api/conversations/:threadId/artifacts";
   const idParams = { type: "object", properties: { id: uuid } };
+  app.get(filePath, () => ({ files: content.files() }));
   app.post<{ Body: UploadChatFile }>(filePath, {
     bodyLimit: maxEncodedFile + 2048,
     schema: { body: { type: "object", additionalProperties: false, required: ["name", "mimeType", "data"], properties: {
@@ -60,8 +62,8 @@ export function registerChatContentRoutes(app: FastifyInstance, content: ChatCon
     return reply.type(file.mimeType).header("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()]/g,
       (character) => `%${character.charCodeAt(0).toString(16)}`)}`).send(Buffer.from(file.data));
   });
-  app.delete<{ Params: { id: string } }>(`${filePath}/:id`, { schema: { params: idParams } }, (request, reply) => {
-    content.deleteFile(request.params.id);
+  app.delete<{ Params: { id: string } }>(`${filePath}/:id`, { schema: { params: idParams } }, async (request, reply) => {
+    await deleteFile(request.params.id);
     return reply.code(204).send();
   });
   app.get<{ Params: { threadId: string } }>(artifactPath, async (request, reply) => {
@@ -79,7 +81,8 @@ export function registerChatContentRoutes(app: FastifyInstance, content: ChatCon
     } },
   }, async (request, reply) => {
     const thread = await resolveThread(request);
-    if (!thread || (await thread.describe()).kind || !await thread.ownsVisibleMessage(request.body.sourceTurnId)) {
+    const summary = await thread?.describe();
+    if (!thread || summary?.kind || summary?.mode === "temporary" || !await thread.ownsVisibleMessage(request.body.sourceTurnId)) {
       return reply.callNotFound();
     }
     return reply.code(201).send(content.createArtifact(thread.conversationId, request.body));

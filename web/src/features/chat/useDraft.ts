@@ -23,9 +23,9 @@ function restoreDraft(key: string, isRoot: boolean): Draft {
   return { text: "" };
 }
 
-export function useDraft(thread?: ConversationSummary) {
-  const key = `66:chat:${thread?.id ?? "new"}:draft`;
-  const [draft, setState] = useState(() => restoreDraft(key, thread?.isRoot ?? false));
+export function useDraft(thread?: ConversationSummary, temporary = false, projectId?: string) {
+  const key = `66:chat:${thread?.id ?? (projectId ? `new:${projectId}` : "new")}:draft`;
+  const [draft, setState] = useState(() => temporary ? { text: "" } as Draft : restoreDraft(key, thread?.isRoot ?? false));
   const current = useRef(draft);
   const storedImage = useRef(draft.image);
 
@@ -33,6 +33,7 @@ export function useDraft(thread?: ConversationSummary) {
     const next = typeof update === "function" ? update(current.current) : update;
     current.current = next;
     setState(next);
+    if (temporary) return;
     try {
       if (next.image !== storedImage.current) {
         if (next.image) sessionStorage.setItem(key + ":image", JSON.stringify(next.image));

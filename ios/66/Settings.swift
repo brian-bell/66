@@ -4,6 +4,7 @@ struct Settings: View {
     @Environment(Session.self) private var session
     let api: API
     @State private var status = "Checking…"
+    @State private var privateContext = false
 
     var body: some View {
         List {
@@ -12,9 +13,14 @@ struct Settings: View {
                     Label { VStack(alignment: .leading) { Text("About you"); Text("What 66 keeps in mind").font(.footnote).foregroundStyle(.secondary) } }
                     icon: { Image(systemName: "person.crop.circle").foregroundStyle(Color.gold) }
                 }
-                NavigationLink { MemorySettings(api: api) } label: {
+                NavigationLink { MemorySettings(api: api, privateContext: privateContext) } label: {
                     Label { Text("Memories") }
                     icon: { Image(systemName: "bookmark").foregroundStyle(Color.gold) }
+                }
+                if privateContext {
+                    NavigationLink { ProjectSettings(api: api) } label: {
+                        Label("Projects", systemImage: "folder")
+                    }
                 }
                 NavigationLink { Connections(api: api) } label: {
                     Label { VStack(alignment: .leading) { Text("Connections"); Text("Calendar, Gmail and GitHub").font(.footnote).foregroundStyle(.secondary) } }
@@ -32,6 +38,10 @@ struct Settings: View {
             .task(id: session.wake) {
                 do { try await api.validate(); try Task.checkCancellation(); status = "Connected" }
                 catch { if !Task.isCancelled { status = "Couldn’t reach 66" } }
+            }
+            .task(id: session.wake) {
+                let capabilities: ChatCapabilities? = try? await api.get("/api/chat/capabilities")
+                if !Task.isCancelled { privateContext = capabilities?.privateContext == true }
             }
     }
 }
@@ -193,26 +203,57 @@ struct MemorySettings: View {
     let api: API
     @State var draft = ""
     var fromChat = false
+    var privateContext = false
+    var source: MemorySource?
+    var projectId: String?
     @Environment(\.dismiss) private var dismiss
     @State private var saved: Memories?
     @State private var removal: Memories.Item?
+    @State private var correction: Memories.Item?
+    @State private var latestCorrection: Memories.Item?
+    @State private var kind = MemoryKind.decision
+    @State private var topic = ""
     @State private var busy = false
     @State private var failure: String?
     private let path = "/api/chat/memories"
     private var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var topicText: String { topic.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         Form {
             Section {
+                if privateContext, correction == nil {
+                    Picker("Kind", selection: $kind) {
+                        ForEach(MemoryKind.allCases, id: \.self) { item in Text(item.title).tag(item) }
+                    }
+                    TextField("Topic", text: $topic).accessibilityIdentifier("memory-topic").disabled(busy)
+                }
                 TextField("A decision, preference or project detail", text: $draft, axis: .vertical)
-                    .lineLimit(2...6).accessibilityLabel("New memory").disabled(busy)
+                    .lineLimit(2...6).accessibilityLabel(correction == nil ? "New memory" : "Corrected memory").disabled(busy)
+                if correction != nil, !draft.isEmpty {
+                    Button("Clear text") { draft = "" }.disabled(busy)
+                }
                 if text.unicodeScalars.count > 1_000 {
                     Text("Keep your memory to 1,000 characters or fewer.").font(.footnote).foregroundStyle(.secondary)
                 }
-                Button("Save memory") { Task { await update(.save(text)) } }
-                    .disabled(saved == nil || busy || text.isEmpty || text.unicodeScalars.count > 1_000)
+                if privateContext, correction == nil, topicText.unicodeScalars.count > 80 {
+                    Text("Keep the topic to 80 characters or fewer.").font(.footnote).foregroundStyle(.secondary)
+                }
+                Button(correction == nil ? "Save memory" : "Save correction") {
+                    Task { await update(.save(text)) }
+                }
+                    .disabled(saved == nil || busy || latestCorrection != nil || text.isEmpty || text.unicodeScalars.count > 1_000
+                              || (privateContext && correction == nil && (topicText.isEmpty || topicText.unicodeScalars.count > 80)))
+                if correction != nil { Button("Cancel correction") { clearEditor() }.disabled(busy) }
             } footer: {
-                Text("66 can share memories with the model in future chats. Recognized draft requests omit saved notes, but chat history can still contain personal details. Keep secrets out of memories.")
+                Text("66 can use relevant memories in future chats. Forgetting removes a memory from retrieval. Its original transcript and backups remain.")
+            }
+            if let latestCorrection {
+                Section("Latest saved memory") {
+                    Text(latestCorrection.text)
+                    Button("Use saved text") { use(latestCorrection, keepDraft: false) }
+                    Button("Keep my edit") { use(latestCorrection, keepDraft: true) }
+                }
             }
             if let failure { InlineFailure(text: failure) { Task { await update(.load) } } }
             if let saved {
@@ -220,9 +261,15 @@ struct MemorySettings: View {
                     if saved.memories.isEmpty { Text("No saved memories yet.").foregroundStyle(.secondary) }
                     ForEach(saved.memories) { memory in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(memory.text).textSelection(.enabled)
-                            Button("Forget", role: .destructive) { removal = memory }
-                                .buttonStyle(.borderless).disabled(busy)
+                            MemoryDetails(api: api, memory: memory)
+                            HStack {
+                                if privateContext {
+                                    Button("Correct") {
+                                        use(memory, keepDraft: false)
+                                    }.buttonStyle(.borderless)
+                                }
+                                Button("Forget", role: .destructive) { removal = memory }.buttonStyle(.borderless)
+                            }.disabled(busy)
                         }.padding(.vertical, 4)
                     }
                 } header: { Text("Saved memories") }
@@ -234,7 +281,7 @@ struct MemorySettings: View {
                presenting: removal) { memory in
             Button("Forget", role: .destructive) { Task { await update(.remove(memory.id)) } }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("Past conversations and exports will still contain any details you shared.") }
+        } message: { _ in Text("66 will stop retrieving this memory. Its original transcript and backups remain.") }
     }
 
     private enum Change { case load, save(String), remove(String) }
@@ -247,14 +294,301 @@ struct MemorySettings: View {
             switch change {
             case .load: saved = try await api.get(path)
             case .save(let text):
-                saved = try await api.post(path, SaveMemory(text: text))
+                if let correction {
+                    saved = try await api.patch("\(path)/\(correction.id)",
+                                                CorrectMemory(text: text, baseRevision: correction.revision ?? 0))
+                } else {
+                    saved = try await api.post(path, SaveMemory(text: text, kind: privateContext ? kind : nil,
+                                                               topic: privateContext && !topicText.isEmpty ? topicText : nil,
+                                                               source: source, projectId: projectId))
+                }
                 if fromChat { dismiss() }
-                draft = ""
+                clearEditor()
             case .remove(let id):
                 let data = try await api.data("\(path)/\(id)", method: "DELETE")
                 saved = try JSONDecoder().decode(Memories.self, from: data)
+                if correction?.id == id { clearEditor() }
             }
             failure = nil
+        } catch APIError.status(409, let detail) {
+            if let latest: Memories = try? await api.get(path) {
+                saved = latest
+                if let correction {
+                    latestCorrection = latest.memories.first { $0.id == correction.id && $0.revision != correction.revision }
+                }
+            }
+            failure = detail ?? "This memory changed on another device. Review the latest saved memory."
         } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+    }
+
+    private func clearEditor() {
+        correction = nil
+        latestCorrection = nil
+        draft = ""
+        topic = ""
+    }
+
+    private func use(_ memory: Memories.Item, keepDraft: Bool) {
+        correction = memory
+        latestCorrection = nil
+        failure = nil
+        if !keepDraft { draft = memory.text }
+    }
+}
+
+private struct MemoryDetails: View {
+    let api: API
+    let memory: Memories.Item
+
+    var body: some View {
+        Text(memory.text).textSelection(.enabled)
+        if let kind = memory.kind {
+            Text(memory.topic.map { "\(kind.title) · \($0)" } ?? kind.title)
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if memory.kind != nil || memory.reason != nil {
+            Text(memory.scope == "project" || memory.projectId != nil ? "Project scope" : "Personal scope")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let time = memory.source?.timestamp ?? memory.createdAt {
+            let date = Date(timeIntervalSince1970: time / 1_000).formatted(date: .abbreviated, time: .shortened)
+            Text(memory.source == nil ? "Saved \(date)" : "Source from \(date)").font(.caption).foregroundStyle(.secondary)
+        }
+        if let updated = memory.updatedAt, updated != memory.createdAt {
+            let date = Date(timeIntervalSince1970: updated / 1_000).formatted(date: .abbreviated, time: .shortened)
+            Text("Updated \(date)").font(.caption).foregroundStyle(.secondary)
+        }
+        if let reason = memory.reason { Text(reason).font(.footnote).foregroundStyle(.secondary) }
+        if let source = memory.source {
+            NavigationLink("View source message") { MemorySourceMessage(api: api, source: source) }
+                .buttonStyle(.borderless)
+        }
+    }
+}
+
+struct RetrievedMemorySettings: View {
+    @Environment(\.dismiss) private var dismiss
+    let api: API
+    let path: String
+    @State private var used: Memories?
+    @State private var failure: String?
+    @State private var reload = UUID()
+
+    var body: some View {
+        List {
+            if let used {
+                if used.memories.isEmpty { Text("No saved memories were used for this reply.").foregroundStyle(.secondary) }
+                ForEach(used.memories) { memory in
+                    VStack(alignment: .leading, spacing: 8) { MemoryDetails(api: api, memory: memory) }
+                }
+            } else if let failure { InlineFailure(text: failure) { reload = UUID() } }
+            else { ProgressView("Loading context…") }
+        }.navigationTitle("Memories used").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .task(id: reload) {
+                failure = nil
+                do { used = try await api.get(path) }
+                catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            }
+    }
+}
+
+private struct MemorySourceMessage: View {
+    let api: API
+    let source: MemoryOrigin
+    @State private var message: Message?
+    @State private var failure = false
+    @State private var reload = UUID()
+
+    var body: some View {
+        ScrollView {
+            Group {
+                if let message { MarkdownText(text: message.text) }
+                else if failure { InlineFailure(text: "Couldn’t load the source message.") { reload = UUID() } }
+                else { ProgressView("Loading source…") }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding()
+        }.background(Color.ink).navigationTitle("Source message").navigationBarTitleDisplayMode(.inline)
+            .task(id: reload) {
+                failure = false
+                do {
+                    let result: Transcript = try await api.get("/api/conversations/\(source.conversationId)/messages?around=\(source.entryId)")
+                    guard let entry = result.messages.first(where: { $0.id == source.entryId }) else { throw APIError.response }
+                    try Task.checkCancellation()
+                    message = entry
+                } catch { if !Task.isCancelled { failure = true } }
+            }
+    }
+}
+
+private let projectsPath = "/api/chat/projects"
+
+struct ProjectSettings: View {
+    let api: API
+    var choose: ((ChatProject) -> Void)? = nil
+    @State private var projects: ChatProjects?
+    @State private var failure: String?
+    @State private var reload = UUID()
+
+    var body: some View {
+        List {
+            if let projects {
+                if projects.projects.isEmpty { Text("No projects yet.").foregroundStyle(.secondary) }
+                ForEach(projects.projects) { project in
+                    if let choose {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button(project.name) { choose(project) }.buttonStyle(.borderless)
+                            NavigationLink("Edit scope") { editor(project) }
+                        }
+                    } else {
+                        NavigationLink(project.name) { editor(project) }
+                    }
+                }
+                NavigationLink("New project") { editor(nil) }
+            } else if let failure { InlineFailure(text: failure) { reload = UUID() } }
+            else { ProgressView("Loading projects…") }
+        }.navigationTitle("Projects").navigationBarTitleDisplayMode(.inline)
+            .task(id: reload) {
+                failure = nil
+                do { projects = try await api.get(projectsPath) }
+                catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            }
+    }
+
+    private func editor(_ project: ChatProject?) -> some View {
+        ProjectEditor(api: api, project: project) { projects = $0 }
+    }
+}
+
+private struct ProjectEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let api: API
+    let update: (ChatProjects) -> Void
+    @State private var project: ChatProject?
+    @State private var name: String
+    @State private var conversationIDs: Set<Int>
+    @State private var memoryIDs: Set<String>
+    @State private var fileIDs: Set<String>
+    @State private var conversations: [Conversation]?
+    @State private var memories: [Memories.Item]?
+    @State private var files: [ChatFile]?
+    @State private var failure: String?
+    @State private var conflict: ChatProject?
+    @State private var reload = UUID()
+    @State private var saving = false
+
+    init(api: API, project: ChatProject?, update: @escaping (ChatProjects) -> Void) {
+        self.api = api
+        self.update = update
+        _project = State(initialValue: project)
+        _name = State(initialValue: project?.name ?? "")
+        _conversationIDs = State(initialValue: Set(project?.conversationIds ?? []))
+        _memoryIDs = State(initialValue: Set(project?.memoryIds ?? []))
+        _fileIDs = State(initialValue: Set(project?.fileIds ?? []))
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Project name", text: $name)
+            } footer: {
+                Text("Project chats retrieve only relevant context from the chats, decisions and files selected here.")
+            }
+            if let conversations, let memories, let files {
+                Section("Chats") {
+                    if conversations.isEmpty { Text("No chats available.").foregroundStyle(.secondary) }
+                    ForEach(conversations) { chat in Toggle(chat.title, isOn: binding($conversationIDs, chat.id)) }
+                }
+                Section("Decisions") {
+                    if memories.isEmpty { Text("No saved decisions available.").foregroundStyle(.secondary) }
+                    ForEach(memories) { memory in Toggle(memory.text, isOn: binding($memoryIDs, memory.id)) }
+                }
+                Section("Files") {
+                    if files.isEmpty { Text("No files available.").foregroundStyle(.secondary) }
+                    ForEach(files) { file in Toggle(file.name, isOn: binding($fileIDs, file.id)) }
+                }
+                if let conflict {
+                    Section("Project changed on another device") {
+                        Button("Load saved scope") { use(conflict, keepChanges: false) }
+                        Button("Keep my changes") { use(conflict, keepChanges: true) }
+                    }
+                }
+                if let failure { Text(failure).font(.footnote).foregroundStyle(.secondary) }
+                Button("Save project") { save() }
+                    .disabled(saving || conflict != nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } else if let failure { InlineFailure(text: failure) { reload = UUID() } }
+            else { ProgressView("Loading project sources…") }
+        }.navigationTitle(project == nil ? "New project" : "Project scope").navigationBarTitleDisplayMode(.inline)
+            .disabled(saving)
+            .task(id: reload) { await load() }
+    }
+
+    private func binding<ID: Hashable>(_ selection: Binding<Set<ID>>, _ value: ID) -> Binding<Bool> {
+        Binding(get: { selection.wrappedValue.contains(value) }, set: { selected in
+            if selected { selection.wrappedValue.insert(value) }
+            else { selection.wrappedValue.remove(value) }
+        })
+    }
+
+    private func load() async {
+        failure = nil
+        do {
+            async let chatResponse: Conversations = api.get("/api/conversations")
+            async let memoryResponse: Memories = api.get("/api/chat/memories")
+            async let fileResponse: ChatFiles = api.get("/api/chat/files")
+            let (chats, notes, uploads) = try await (chatResponse, memoryResponse, fileResponse)
+            try Task.checkCancellation()
+            conversations = chats.conversations.filter {
+                $0.kind == nil && $0.mode != .temporary && ($0.projectId == nil || $0.projectId == project?.id)
+            }
+            memories = notes.memories.filter { note in
+                (note.kind == .decision || memoryIDs.contains(note.id)) &&
+                    (note.projectId == nil || note.projectId == project?.id)
+            }
+            files = uploads.files
+            discardUnavailable()
+        } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+    }
+
+    private func use(_ latest: ChatProject, keepChanges: Bool) {
+        project = latest
+        conflict = nil
+        failure = nil
+        if !keepChanges {
+            name = latest.name
+            conversationIDs = Set(latest.conversationIds)
+            memoryIDs = Set(latest.memoryIds)
+            fileIDs = Set(latest.fileIds)
+        }
+        discardUnavailable()
+    }
+
+    private func discardUnavailable() {
+        if let conversations { conversationIDs.formIntersection(conversations.map(\.id)) }
+        if let memories { memoryIDs.formIntersection(memories.map(\.id)) }
+        if let files { fileIDs.formIntersection(files.map(\.id)) }
+    }
+
+    private func save() {
+        let body = SaveProject(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                               conversationIds: conversationIDs.sorted(), memoryIds: memoryIDs.sorted(),
+                               fileIds: fileIDs.sorted(), baseRevision: project?.revision)
+        saving = true
+        failure = nil
+        Task {
+            defer { saving = false }
+            do {
+                let value: ChatProjects
+                if let project { value = try await api.patch("\(projectsPath)/\(project.id)", body) }
+                else { value = try await api.post(projectsPath, body) }
+                update(value)
+                dismiss()
+            } catch APIError.status(409, let detail) {
+                if let latest: ChatProjects = try? await api.get(projectsPath) {
+                    update(latest)
+                    conflict = latest.projects.first { $0.id == project?.id }
+                }
+                failure = detail ?? "Review the saved project scope before retrying."
+            } catch { failure = error.localizedDescription }
+        }
     }
 }

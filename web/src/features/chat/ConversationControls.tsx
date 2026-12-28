@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import {
   maxMessageLength, type ChatControl, type ChatControlItem, type ChatControls, type ChatMessage, type ChatRevision,
   type Transcript,
@@ -40,9 +40,9 @@ export function ConversationQueue({ controls, threadId }: { controls: ChatContro
   </details>;
 }
 
-export function MessageActions({ message, revise, quote, saveOutput, busy }: {
+export function MessageActions({ message, revise, quote, saveOutput, busy, context }: {
   message: ChatMessage; revise?: (action: ChatRevision["action"], text?: string) => void;
-  quote?: () => void; saveOutput?: (kind: "draft" | "comparison") => void; busy: boolean;
+  quote?: () => void; saveOutput?: (kind: "draft" | "comparison") => void; busy: boolean; context?: ReactNode;
 }) {
   const [text, setText] = useState<string>();
   if (!message.text.trim()) return null;
@@ -58,6 +58,7 @@ export function MessageActions({ message, revise, quote, saveOutput, busy }: {
       <button type="button" disabled={busy} onClick={() => saveOutput("draft")}>Save as draft</button>
       <button type="button" disabled={busy} onClick={() => saveOutput("comparison")}>Save as comparison</button>
     </>}
+    {context}
     {text !== undefined && <div>
       <textarea aria-label="Edit message in new branch" value={text} maxLength={maxMessageLength} onChange={(event) => setText(event.target.value)} />
       <button type="button" disabled={busy || !text.trim()} onClick={() => revise?.("edit", text)}>Send edit</button>

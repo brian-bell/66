@@ -1,4 +1,4 @@
-import { draftRequest, ordinaryBackground, writingStyle } from "./draft-privacy.ts";
+import { draftRequest, ordinaryBackground, untrustedSourceTurn, writingStyle } from "./draft-privacy.ts";
 import { defineDoc, GenerationTask, hook, section, type Extension } from "@earendil-works/pi-durable";
 import type { OwnerProfile } from "../shared/contracts/owner-profile.ts";
 
@@ -38,6 +38,7 @@ export const ownerProfileExtension: Extension = {
         return { ...message, sections };
       });
       if (profile === undefined) return;
+      if (untrustedSourceTurn(messages)) profile = "";
       if (profile) {
         const saved = (await api.snapshot(OwnerProfileDoc, context))?.profile ?? "";
         const body = draftRequest(messages) ? writingStyle(saved) : profileBody(ordinaryBackground(saved), guidance);

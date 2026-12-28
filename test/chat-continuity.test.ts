@@ -85,7 +85,7 @@ test("Responses transports a photo, effort, tools and stateless reasoning throug
   const post = (body: object) => app.inject({ url: base + "/turns", headers, method: "POST",
     payload: { text: "What do you see?", requestId: randomUUID(), ...body } });
   assert.deepEqual((await app.inject({ url: "/api/chat/capabilities", headers })).json(),
-    { images: true, reasoning: true, web: false, files: true, artifacts: true, conversationControls: true });
+    { images: true, reasoning: true, web: false, files: true, artifacts: true, conversationControls: true, privateContext: true });
   assert.equal((await post({ image: { ...image, data: "invalid" } })).statusCode, 400);
   assert.equal((await post({ effort: "invalid" })).statusCode, 400);
   const sent = await post({ image, effort: "high" });

@@ -4,7 +4,7 @@ import { setTimeout } from "node:timers/promises";
 import type { Turn } from "../../shared/contracts/chat.ts";
 import { gmailFixtureReply } from "../fixtures/gmail.ts";
 import { nflQuestion, refusedPages } from "../fixtures/nfl-research.ts";
-import { releasesUrl, researchFollowup, researchQuestion, scheduleUrl } from "../fixtures/research.ts";
+import { releasesUrl, researchFollowup, researchNote, researchQuestion, scheduleExcerpt, scheduleUrl } from "../fixtures/research.ts";
 import { changeResearch, disableResearch, enableResearch, makeNodeSkill, matchNodeSkill, nodeSkill, nodeSkillName, removeResearch } from "../fixtures/skill-draft.ts";
 
 
@@ -818,6 +818,15 @@ test("approved skills plan: offer, start, and follow up on public research from 
   if (phone) await page.getByRole("button", { name: "Close navigation" }).click();
   service.releaseResearch();
   await expect(card).toContainText("Node.js 24 is an LTS release supported through April 30, 2028.");
+  await card.getByText("Research scope", { exact: true }).click();
+  await expect(card.getByText("Node.js 24’s support schedule", { exact: true })).toBeVisible();
+  await expect(card.getByText(researchNote, { exact: true })).toBeVisible();
+  await expect(card.getByText(scheduleExcerpt, { exact: true })).toHaveCount(0);
+  const passageRequest = page.waitForRequest((request) => request.url().includes("/evidence/"));
+  await card.getByText(/Read passage · Node.js release schedule/).click();
+  expect((await passageRequest).method()).toBe("GET");
+  await expect(card.getByText(scheduleExcerpt, { exact: true })).toBeVisible();
+  await card.getByText(/Read passage · Node.js release schedule/).click();
   await page.screenshot({ path: testInfo.outputPath("result.png") });
   await card.getByText("Read here").click();
   await expect(card.getByRole("link", { name: "Node.js release schedule" })).toHaveAttribute("href", scheduleUrl);

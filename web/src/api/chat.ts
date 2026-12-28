@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import type { ChatCapabilities, ChatControl, ChatControls, ChatRevision, ChatRevisionAccepted, MemoryList, Transcript, ConversationList, ConversationSummary, RetryTurn, Turn, TurnAccepted } from "../../../shared/contracts/chat.ts";
+import type { ChatCapabilities, ChatControl, ChatControls, ChatProject, ChatRevision, ChatRevisionAccepted, ConversationList, ConversationScope, ConversationSummary, CreateMemory, MemoryList, ProjectInput, ProjectList, RetryTurn, Transcript, Turn, TurnAccepted, TurnContext, UpdateMemory } from "../../../shared/contracts/chat.ts";
 import { apiFetch } from "./auth.ts";
 
 const conversationsUrl = "/api/conversations";
@@ -39,9 +39,9 @@ export async function getConversation(id: number, signal: AbortSignal) {
   return readJson<ConversationSummary>(await apiFetch(conversationUrl(id), { signal }));
 }
 
-async function post<T>(url: string, body: object) {
+async function post<T>(url: string, body: object, method = "POST") {
   return readJson<T>(await apiFetch(url, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
@@ -59,12 +59,12 @@ export async function downloadChat(id: number, archive = false) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function submitTurn(turn: Turn, id?: number, combined = false): Promise<TurnAccepted & { conversationId: number }> {
-  if (id === undefined && combined) {
+export async function submitTurn(turn: Turn, id?: number, combined = false, context?: ConversationScope): Promise<TurnAccepted & { conversationId: number }> {
+  if (id === undefined && (combined || context?.mode)) {
     try {
-      return await post(`${conversationsUrl}/first-turn`, turn);
+      return await post(`${conversationsUrl}/first-turn`, { ...turn, ...context });
     } catch (error) {
-      if (!(error instanceof ChatRequestError && error.status === 404)) throw error;
+      if (context?.mode || !(error instanceof ChatRequestError && error.status === 404)) throw error;
     }
   }
   const conversationId = id ?? (await post<{ id: number }>(conversationsUrl, { requestId: turn.requestId })).id;
@@ -115,13 +115,40 @@ export const memoriesQuery = queryOptions({
   queryFn: async ({ signal }) => readJson<MemoryList>(await apiFetch(memoriesUrl, { signal })),
 });
 
-export async function updateMemory(change: { text: string } | { id: string }) {
-  if ("text" in change) return post<MemoryList>(memoriesUrl, change);
+export type MemoryChange =
+  | CreateMemory
+  | (UpdateMemory & { id: string })
+  | { id: string };
+
+export async function updateMemory(change: MemoryChange) {
+  if (!("id" in change)) return post<MemoryList>(memoriesUrl, change);
+  if ("text" in change) {
+    const { id, ...body } = change;
+    return post<MemoryList>(`${memoriesUrl}/${encodeURIComponent(id)}`, body, "PATCH");
+  }
   return readJson<MemoryList>(await apiFetch(`${memoriesUrl}/${encodeURIComponent(change.id)}`, {
     method: "DELETE",
     signal: AbortSignal.timeout(15_000),
   }));
 }
+
+const projectsUrl = "/api/chat/projects";
+export const projectsQuery = queryOptions({
+  queryKey: ["chat", "projects"],
+  queryFn: async ({ signal }) => readJson<ProjectList>(await apiFetch(projectsUrl, { signal })),
+});
+
+export function saveProject(fields: ProjectInput, base?: ChatProject) {
+  return base ? post<ProjectList>(`${projectsUrl}/${encodeURIComponent(base.id)}`, { ...fields, baseRevision: base.revision }, "PATCH")
+    : post<ProjectList>(projectsUrl, fields);
+}
+
+export const retrievedContextQuery = (id: number, entryId: number) => queryOptions({
+  queryKey: ["chat", id, "retrieved-context", entryId],
+  queryFn: async ({ signal }) => readJson<TurnContext>(
+    await apiFetch(`${conversationUrl(id)}/context?entryId=${entryId}`, { signal }),
+  ),
+});
 
 
 export function updateChatControls(id: number, input: ChatControl) {
@@ -138,6 +165,6 @@ export async function searchChat(id: number, query: string, before?: number) {
   return readJson<Transcript>(await apiFetch(`${conversationUrl(id)}/search?${params}`, { signal: AbortSignal.timeout(15_000) }));
 }
 
-export async function chatContext(id: number, entryId: number) {
-  return readJson<Transcript>(await apiFetch(`${conversationUrl(id)}/messages?around=${entryId}`, { signal: AbortSignal.timeout(15_000) }));
+export async function chatContext(id: number, entryId: number, signal = AbortSignal.timeout(15_000)) {
+  return readJson<Transcript>(await apiFetch(`${conversationUrl(id)}/messages?around=${entryId}`, { signal }));
 }

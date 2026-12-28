@@ -16,6 +16,12 @@ export function draftRequest(messages: readonly Message[]) {
   return false;
 }
 
+export function untrustedSourceTurn(messages: readonly Message[]) {
+  const latest = messages.findLastIndex((message) => message.role === "user");
+  return latest >= 0 && messages.slice(latest + 1).some((message) => message.role === "toolResult" &&
+    (message.toolName === "read_personal_source" || message.toolName === "lookup_web"));
+}
+
 function sentences(text: string) {
   return text.split(/(?<=[.!?])(?=\s)|\n/);
 }

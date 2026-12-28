@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import {
-  chatFileTypes, isChatImage, maxChatFileSize, maxImageFileSize, type ChatFileType, type UploadedChatFile,
+  chatFileTypes, isChatImage, maxChatFileSize, maxImageFileSize, type ChatFile, type ChatFileType, type UploadedChatFile,
 } from "../../../shared/contracts/chat-files.ts";
 import type { ArtifactSummary, ChatArtifact, CreateArtifact, ReviseArtifact } from "../../../shared/contracts/chat-artifacts.ts";
 import { apiFetch } from "./auth.ts";
@@ -18,6 +18,11 @@ async function read<T>(response: Response): Promise<T> {
 function post<T>(url: string, body: object, signal = AbortSignal.timeout(15_000)) {
   return apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal }).then(read<T>);
 }
+
+export const attachmentsQuery = queryOptions({
+  queryKey: ["attachments"],
+  queryFn: ({ signal }) => apiFetch(filesUrl, { signal }).then(read<{ files: ChatFile[] }>),
+});
 
 const fileExtensions: Record<string, ChatFileType> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", pdf: "application/pdf",

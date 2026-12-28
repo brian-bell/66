@@ -103,6 +103,15 @@ import XCTest
         start.tap()
         let report = element("Open report", app)
         awaitElement(report, timeout: 30, in: app)
+        let evidence = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "research-passage-")).firstMatch
+        awaitElement(evidence, in: app)
+        evidence.tap()
+        awaitElement(app.navigationBars["Source passage"])
+        let excerpt = app.staticTexts["research-source-excerpt"]
+        awaitElement(excerpt, in: app)
+        XCTAssertTrue(excerpt.label.contains("2028-04-30"))
+        back(app)
+        awaitElement(report, in: app)
         report.tap()
         awaitElement(app.navigationBars["Research report"])
         awaitElement(app.descendants(matching: .any)["research-source-1"].firstMatch, in: app)
@@ -392,6 +401,9 @@ import XCTest
         app.buttons["Conversation options"].tap()
         app.buttons["Memories"].tap()
         awaitElement(app.navigationBars["Memories"])
+        let topic = app.textFields["memory-topic"]
+        awaitElement(topic, in: app)
+        enter(topic, "Prototype database")
         let input = element("New memory", app)
         awaitElement(input)
         let decision = "Use SQLite for the prototype."
@@ -424,6 +436,82 @@ import XCTest
         awaitElement(app.staticTexts["High effort received"], in: app)
         send("Next question", in: app)
         awaitElement(app.staticTexts["Completed reply"], in: app)
+    }
+
+    func testPrivateContextAndProjectSelection() async throws {
+        continueAfterFailure = false
+        try await control("reset")
+        let app = launch()
+        signIn(app)
+        newChat(app)
+        let decision = "Use SQLite for prototype storage."
+        send(decision, in: app)
+        awaitElement(app.staticTexts["Completed reply"], in: app)
+        let personalID = try await latestThread()
+        let turns = try await messages(personalID)
+        let source = try XCTUnwrap(turns.first { $0["text"] as? String == decision }?["id"] as? Int)
+        let notes = try await serviceJSON("/api/chat/memories", method: "POST", body: [
+            "text": decision, "kind": "decision", "topic": "Prototype storage",
+            "source": ["conversationId": personalID, "entryId": source]
+        ])
+        let note = try XCTUnwrap((notes["memories"] as? [[String: Any]])?.first)
+        let noteID = try XCTUnwrap(note["id"] as? String)
+        app.buttons["Conversation options"].tap()
+        app.buttons["Memories"].tap()
+        awaitElement(app.staticTexts[decision], in: app)
+        let sourceButton = element("View source message", app)
+        awaitElement(sourceButton, in: app)
+        sourceButton.tap()
+        awaitElement(app.navigationBars["Source message"])
+        awaitElement(app.staticTexts[decision], in: app)
+        back(app)
+        let correct = app.buttons["Correct"]
+        awaitElement(correct, in: app)
+        correct.tap()
+        let edited = "Use PostgreSQL for prototype storage."
+        let correction = element("Corrected memory", app)
+        awaitElement(correction, in: app)
+        app.buttons["Clear text"].tap()
+        enter(correction, edited)
+        app.buttons["Save correction"].tap()
+        awaitElement(app.staticTexts[edited], in: app)
+        app.buttons["Done"].tap()
+
+        freshChat(app)
+        selectContext("Temporary chat", app)
+        awaitElement(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "excluded from future retrieval")).firstMatch)
+        send("What was the offer again?", in: app)
+        awaitElement(app.staticTexts["Completed reply"], in: app)
+        let temporaryID = try await latestThread()
+        let temporary = try await serviceJSON("/api/conversations/\(temporaryID)")
+        XCTAssertEqual(temporary["mode"] as? String, "temporary")
+
+        let projects = try await serviceJSON("/api/chat/projects", method: "POST", body: [
+            "name": "Prototype project", "conversationIds": [personalID], "memoryIds": [noteID], "fileIds": []
+        ])
+        let project = try XCTUnwrap((projects["projects"] as? [[String: Any]])?.first)
+        let projectID = try XCTUnwrap(project["id"] as? String)
+        freshChat(app)
+        selectContext("Project chat", app)
+        awaitElement(app.navigationBars["Projects"])
+        let choose = app.buttons["Prototype project"]
+        awaitElement(choose, in: app)
+        choose.tap()
+        awaitElement(app.staticTexts["Prototype project"], in: app)
+        send("What did we decide about prototype storage?", in: app)
+        let answer = app.staticTexts["Completed reply"]
+        awaitElement(answer, in: app)
+        let projectChatID = try await latestThread()
+        let projectChat = try await serviceJSON("/api/conversations/\(projectChatID)")
+        XCTAssertEqual(projectChat["mode"] as? String, "project")
+        XCTAssertEqual(projectChat["projectId"] as? String, projectID)
+        app.buttons["Conversation options"].tap()
+        let inspect = element("Memories used for latest reply", app)
+        awaitElement(inspect, in: app)
+        inspect.tap()
+        awaitElement(app.navigationBars["Memories used"])
+        awaitElement(app.staticTexts[edited], in: app)
+        awaitElement(app.staticTexts["Project scope"], in: app)
     }
 
     // Approved native plan: only the signed disposable simulator run may reach the Keychain.
@@ -491,6 +579,15 @@ import XCTest
         for _ in 0..<3 where !app.navigationBars["Chats"].exists { back(app) }
         awaitElement(app.navigationBars["Chats"])
         newChat(app)
+    }
+    private func selectContext(_ name: String, _ app: XCUIApplication) {
+        app.buttons["Conversation options"].tap()
+        let context = element("Chat context", app)
+        awaitElement(context, in: app)
+        context.tap()
+        let option = element(name, app)
+        awaitElement(option, in: app)
+        option.tap()
     }
     private func back(_ app: XCUIApplication) {
         let button = app.navigationBars.buttons.firstMatch

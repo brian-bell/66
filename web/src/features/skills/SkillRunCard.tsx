@@ -2,11 +2,58 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRight, Telescope } from "lucide-react";
 import { useState } from "react";
-import { researchPreviewLimits, type ResearchPreview } from "../../../../shared/contracts/skill.ts";
+import { researchPreviewLimits, type ResearchEvidence, type ResearchFinding, type ResearchPreview } from "../../../../shared/contracts/skill.ts";
 import { chatMessages, conversationsQuery } from "../../api/chat.ts";
-import { actOnSkillOffer, editSkillOffer, skillOfferQuery, skillRunQuery, skillWorking } from "../../api/skill.ts";
+import { actOnSkillOffer, editSkillOffer, skillEvidenceQuery, skillOfferQuery, skillRunQuery, skillWorking } from "../../api/skill.ts";
 import { SkillRun } from "./SkillRun.tsx";
 import "./skills.css";
+
+function EvidencePassage({ threadId, entryId, revision, finding, title }: {
+  threadId: number;
+  entryId: number;
+  revision: number;
+  finding: ResearchFinding;
+  title?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const { data, isError, refetch } = useQuery({
+    ...skillEvidenceQuery(threadId, entryId, revision, finding.id),
+    enabled: open,
+  });
+  return <li>
+    <p>{finding.text}</p>
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Read passage{title ? ` · ${title}` : ""}</summary>
+      {open && (isError ? <p role="alert">Couldn’t load this passage. <button type="button" onClick={() => void refetch()}>Try again</button></p>
+        : data ? <>
+          <blockquote className="plain-text">{data.passage}</blockquote>
+          <a href={data.source.url} target="_blank" rel="noreferrer">{data.source.title}</a>
+        </> : <p role="status">Loading passage…</p>)}
+    </details>
+  </li>;
+}
+
+function ReportEvidence({ threadId, entryId, evidence }: { threadId: number; entryId: number; evidence: ResearchEvidence }) {
+  return <div className="report-evidence">
+    <details>
+      <summary>Research scope</summary>
+      <p className="plain-text">{evidence.scope}</p>
+    </details>
+    {evidence.findings.length > 0 && <>
+      <h4>Findings and evidence</h4>
+      <ul>{evidence.findings.map((finding) => <EvidencePassage
+        key={finding.id} threadId={threadId} entryId={entryId} revision={evidence.reportRevision}
+        finding={finding} title={evidence.sources.find(({ number }) => number === finding.source)?.title} />)}</ul>
+    </>}
+    {(evidence.shortParts.length > 0 || evidence.unreadCount > 0) && <>
+      <h4>What 66 couldn’t cover</h4>
+      {evidence.shortParts.length > 0 && <ul>{evidence.shortParts.map(({ part, sites, required }) => <li key={part}>
+        {part} had {sites} of {required} required {required === 1 ? "site" : "sites"}.
+      </li>)}</ul>}
+      {evidence.unreadCount > 0 && <p>{evidence.unreadCount} unread {evidence.unreadCount === 1 ? "page" : "pages"}.</p>}
+    </>}
+  </div>;
+}
 
 function InlineReport({ id }: { id: number }) {
   const [open, setOpen] = useState(false);
@@ -61,6 +108,7 @@ export function SkillRunCard({ threadId, entryId }: { threadId: number; entryId:
     {run?.result ? <>
       {run.result.partial && <p className="muted">Partial report</p>}
       <p>{run.result.summary}</p>
+      {run.result.evidence && <ReportEvidence threadId={threadId} entryId={entryId} evidence={run.result.evidence} />}
       <InlineReport id={run.conversationId} />
       <Link className="briefing-button" to="/chat/$threadId" params={{ threadId: String(run.conversationId) }}>
         Open report <ArrowUpRight aria-hidden="true" />

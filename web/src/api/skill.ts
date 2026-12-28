@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import type { ResearchPreview, SkillCard, SkillDraftCardData, SkillDraftSave, SkillRun } from "../../../shared/contracts/skill.ts";
+import type { ResearchPassage, ResearchPreview, SkillCard, SkillDraftCardData, SkillDraftSave, SkillRun } from "../../../shared/contracts/skill.ts";
 import { apiFetch } from "./auth.ts";
 
 const offerPath = (threadId: number, entryId: number) => `/api/conversations/${threadId}/skill-offers/${entryId}`;
@@ -52,6 +52,13 @@ export const skillRunQuery = (threadId: number) => queryOptions({
   queryKey: ["skill-run", threadId],
   queryFn: ({ signal }) => read<SkillRun>(runPath(threadId), "GET", signal),
   refetchInterval: (query) => skillWorking(query.state.data) ? 1_000 : false,
+});
+export const skillEvidenceQuery = (threadId: number, entryId: number, revision: number, evidenceId: string) => queryOptions({
+  queryKey: ["skill-evidence", threadId, entryId, revision, evidenceId],
+  queryFn: ({ signal }) => read<ResearchPassage>(
+    `${offerPath(threadId, entryId)}/evidence/${encodeURIComponent(evidenceId)}`, "GET", signal,
+  ),
+  staleTime: Infinity,
 });
 export function actOnSkillOffer(threadId: number, entryId: number, action: { type: "start"; revision: number } | { type: "stop" }) {
   return read<SkillCard>(`${offerPath(threadId, entryId)}/${action.type}`, "POST", AbortSignal.timeout(15_000),

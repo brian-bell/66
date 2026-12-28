@@ -1,4 +1,5 @@
 import { CompactionTask, hook, LiveDoc, type Extension, type LiveState } from "@earendil-works/pi-durable";
+import { ChatScope } from "./chat-scope.ts";
 
 // pi-durable persists a diagnostic string, not the summarizer's stop reason.
 const summaryLengthError = "Summarization hit the token limit; the summary is incomplete";
@@ -14,6 +15,7 @@ export const chatCompactionRecovery: Extension = {
   name: "66.chat-compaction-recovery",
   hooks: [hook(CompactionTask, {
     async beforeCompact({ messages }, api, context) {
+      if ((await api.snapshot(ChatScope, api.conversationId, context))?.mode === "temporary") return { kind: "decline" };
       const live = await api.snapshot(LiveDoc, api.conversationId, context);
       if (live?.compactionFailure?.error !== summaryLengthError) return;
 

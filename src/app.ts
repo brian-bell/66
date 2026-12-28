@@ -8,7 +8,7 @@ import { ConversationBusy, type ConversationView, type LiveState } from "@earend
 import Fastify, { LogController, type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import {
   maxMessageLength, parseConversationId, requestIdPattern, type CreateConversation, type Progress, type Transcript,
-  type ChatControl, type ChatRevision, type RetryTurn, type Turn, type TurnAccepted,
+  type ChatControl, type ChatRevision, type ConversationScope, type RetryTurn, type Turn, type TurnAccepted,
 } from "../shared/contracts/chat.ts";
 import { ChatControlConflict } from "./chat-controls.ts";
 import { ChatContinuation, continuationSuffix, type ChatContinuationData } from "./chat-revisions.ts";
@@ -16,6 +16,7 @@ import { maxOwnerProfileLength, ownerProfileLength, ownerProfileLengthError, typ
 import { chatInterrupted, type PiSession, type PiThread } from "./pi-session.ts";
 import { BriefingQuestion } from "./briefing-context.ts";
 import { chatCompactionFailed } from "./chat-compaction.ts";
+import { conversationScope, registerChatContextRoutes, scopeProperties } from "./chat-context-routes.ts";
 import {
   gmailMessageIdPattern, maxCalendarIdLength, maxCalendars, maxGitHubTeams, maxGmailQueryLength,
   type CalendarPreferences, type GitHubPreferences,
@@ -187,19 +188,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   };
 
   app.get("/api/chat/capabilities", () => session.capabilities);
-  app.get("/api/chat/memories", () => session.readMemories());
-  app.post<{ Body: { text: string } }>("/api/chat/memories", {
-    bodyLimit: 8192,
-    schema: { body: { type: "object", required: ["text"], additionalProperties: false,
-      properties: { text: { type: "string", minLength: 1, maxLength: 1000, pattern: "\\S" } } } },
-  }, async (request, reply) => {
-    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
-    return await session.saveMemory(request.body.text.trim()) ??
-      reply.code(409).send({ error: "Memory is full. Remove an earlier note before adding another." });
-  });
-  app.delete<{ Params: { id: string } }>("/api/chat/memories/:id", {
-    schema: { params: { type: "object", properties: { id: { type: "string", pattern: requestIdPattern } } } },
-  }, (request) => session.forgetMemory(request.params.id));
+  registerChatContextRoutes(app, session, jsonRequest);
 
   app.get("/api/settings/profile", () => session.readOwnerProfile());
   app.post<{ Body: OwnerProfile }>("/api/settings/profile", {
@@ -229,12 +218,12 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
         type: "object",
         additionalProperties: false,
         required: ["requestId"],
-        properties: { requestId: { type: "string", pattern: requestIdPattern } },
+        properties: { requestId: { type: "string", pattern: requestIdPattern }, ...scopeProperties },
       },
     },
   }, async (request, reply) => {
     if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
-    const id = await session.createThread(request.body.requestId);
+    const id = await session.createThread(request.body.requestId, conversationScope(request.body));
     return reply.code(201).header("Location", `/api/conversations/${id}`).send({ id });
   });
   app.get<{ Params: ThreadParams }>("/api/conversations/:threadId", async (request, reply) => {
@@ -245,11 +234,15 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   registerThreadRoutes(app, "/api/chat", "/api/chat", () => session, activeStreams, session.capabilities);
   registerThreadRoutes(app, "/api/conversations/:threadId", "/api/conversations/:threadId/turns", findThread, activeStreams, session.capabilities, briefings);
   registerSkillRoutes(app, session.skills, findThread);
-  registerChatContentRoutes(app, session.chatContent, findThread, session.capabilities.images);
-  app.post<{ Body: Turn }>("/api/conversations/first-turn", turnSchema, async (request, reply) => {
+  registerChatContentRoutes(app, session.chatContent, findThread, session.capabilities.images, session.deleteChatFile);
+  app.post<{ Body: Turn & ConversationScope }>("/api/conversations/first-turn", firstTurnSchema, async (request, reply) => {
     if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
     if (request.body.briefingRequestId) return reply.code(422).send({ error: "Open the saved briefing to ask a follow-up." });
-    const id = await session.createThread(request.body.requestId);
+    const scope = conversationScope(request.body);
+    if (scope?.mode === "temporary" && (request.body.parts || request.body.image)) {
+      return reply.code(422).send({ error: "Temporary chats accept text messages only." });
+    }
+    const id = await session.createThread(request.body.requestId, scope);
     const thread = await session.getThread(id);
     if (!thread) return reply.callNotFound();
     const accepted = await acceptTurn(request.body, thread, session.capabilities);
@@ -397,6 +390,11 @@ const turnSchema = {
     },
 };
 
+const firstTurnSchema = {
+  ...turnSchema,
+  schema: { body: { ...turnSchema.schema.body, properties: { ...turnSchema.schema.body.properties, ...scopeProperties } } },
+};
+
 async function acceptTurn(body: Turn, thread: PiThread, capabilities: PiSession["capabilities"], briefings?: Briefings) {
   const { text, requestId, briefingRequestId, image, effort, parts } = body;
   const kind = (await thread.describe()).kind;
@@ -436,6 +434,12 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     type: "object", additionalProperties: false, required: ["action", ...Object.keys(properties)],
     properties: { action: { type: "string", const: action }, ...properties },
   });
+  app.get<{ Params: ThreadParams; Querystring: { entryId?: string } }>(`${path}/context`, async (request, reply) => {
+    const id = parseConversationId(request.query.entryId ?? "");
+    if (!id) return reply.code(400).send({ error: "Invalid message ID" });
+    const thread = await resolveThread(request);
+    return await thread?.memoryContext(id) ?? reply.callNotFound();
+  });
   app.post<{ Params: ThreadParams; Body: ChatControl }>(`${path}/controls`, {
     bodyLimit: 64 * 1024,
     schema: { body: { oneOf: [
@@ -469,7 +473,8 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
-    if ((await thread.describe()).kind) return reply.code(422).send({ error: "Conversation revisions are unavailable here." });
+    const summary = await thread.describe();
+    if (summary.kind || summary.mode === "temporary") return reply.code(422).send({ error: "Conversation revisions are unavailable here." });
     const revision = request.body;
     if ((revision.action === "edit") !== Boolean(revision.text)) {
       return reply.code(400).send({ error: "Provide text for an edited message." });

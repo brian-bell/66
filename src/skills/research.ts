@@ -13,12 +13,15 @@ export const partLength = 80;
 export const scopeLength = 240;
 export const findingLimit = 8;
 export const findingLength = 200;
+export const passageLength = 480;
+export const parallelReads = 3;
 export const replacementLimit = 2;
 export const refusedReadReasons = { 401: "sign-in-required", 403: "refused", 429: "rate-limited" } as const;
 export const readReasons: Record<string, string> = {
   "sign-in-required": "Site requires sign-in", refused: "Site blocks automated reading", "rate-limited": "Site limited automated requests",
   blocked: "Not a public page", unsupported: "Unsupported format", empty: "No readable text", unreachable: "Could not reach the page",
   interrupted: "Reading did not finish", "no-findings": "Could not extract usable findings",
+  "unverified-findings": "Could not verify findings against the page",
   "out-of-scope": "Outside the report’s scope", "unclear-scope": "Could not confirm the page was in scope",
 };
 export const reportTokens = 4_000;
@@ -29,7 +32,7 @@ export function researchSite(url: string) {
 }
 
 export function webInstructions(instructions: string, date: string, zone: string) {
-  return `${guardrails}\nToday's date is ${date} (${zone}). Resolve relative periods against that date. Before searching or reading, call plan_research with your scope and requested parts. For each part use two independent sites, or one only if the question explicitly names it as the sole source. When a part is short, search for replacements or explain why you couldn't cover it. When a research limit is reached, write using only the evidence already gathered.\n\nDefault presentation (the skill's own presentation instructions take precedence):\n${presentation}\n\nSkill instructions:\n${instructions}`;
+  return `${guardrails}\nToday's date is ${date} (${zone}). Resolve relative periods against that date. Before searching or reading, call plan_research with your scope and requested parts. Batch up to ${parallelReads} approved read_page calls per turn. For each part use two independent sites, or one only if the question explicitly names it as the sole source. When a part is short, search for replacements or explain why you couldn't cover it. When a research limit is reached, write using only the evidence already gathered. Report disagreements explicitly rather than combining opposing findings.\n\nDefault presentation (the skill's own presentation instructions take precedence):\n${presentation}\n\nSkill instructions:\n${instructions}`;
 }
 
 export function cleanFinding(text: string) {

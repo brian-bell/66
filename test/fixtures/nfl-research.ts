@@ -23,7 +23,7 @@ export const nflRead: NonNullable<SkillWeb["read"]> = async (url, signal) => {
   throw new Error("Unrecorded NFL page");
 };
 
-export const nflLeaders = [
+export const nflLeaders: [string, string, string][][] = [
   [["Jordan Love", "4,147", "31"], ["Joe Burrow", "4,133", "36"], ["Kirk Cousins", "4,109", "28"]],
   [["Jaxon Smith-Njigba", "1,734", "16"], ["CeeDee Lamb", "1,362", "10"], ["Ja’Marr Chase", "1,327", "9"]],
   [["James Cook", "1,497", "13"], ["Jahmyr Gibbs", "1,470", "19"], ["Chuba Hubbard", "1,354", "17"]],
@@ -34,9 +34,15 @@ export function nflExtract(excerpt: string) {
   const index = ["passing", "receiving", "rushing"].indexOf(key?.split("-")[1] ?? "");
   if (key?.startsWith("2025-")) return JSON.stringify({ inScope: "no", parts: [], findings: [] });
   const part = nflPlan.parts[index];
-  return JSON.stringify({ inScope: "yes", parts: [part], findings: nflLeaders[index]!.map(([name, yards, touchdowns]) => ({
-    part, text: `${name} recorded ${yards} yards and ${touchdowns} touchdowns.`,
-  })) });
+  return JSON.stringify({ inScope: "yes", parts: [part], findings: nflLeaders[index]!.map(([name, yards, touchdowns], rank) => {
+    const label = name.replace("Ja’Marr", "Ja ' Marr");
+    const start = excerpt.indexOf(label);
+    const espn = key?.startsWith("espn-");
+    const passage = excerpt.slice(espn ? start - 2 : start).split(" ").slice(0, espn ? 5 : 13).join(" ");
+    const text = espn ? `${name} ranks ${rank + 1} in the ${key!.split("-")[1]} table.`
+      : `${name} recorded ${yards} yards and ${touchdowns} touchdowns.`;
+    return { part, text, passage };
+  }) });
 }
 
 function cite(number: number, key: string) { return `[${number}](${nflPages[key]!.url})`; }

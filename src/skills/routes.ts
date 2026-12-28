@@ -37,6 +37,13 @@ export function registerSkillRoutes(app: FastifyInstance, skills: ReturnType<typ
     const entryId = parseConversationId(request.params.entryId);
     return (thread && entryId && await skills.card(thread.conversationId, entryId)) || reply.callNotFound();
   });
+  app.get<{ Params: Params & { evidenceId: string } }>(`${offerPath}/evidence/:evidenceId`, async (request, reply) => {
+    const thread = await findThread(request);
+    const entryId = parseConversationId(request.params.entryId);
+    const { evidenceId } = request.params;
+    if (!thread || entryId === undefined || !/^\d+-\d{1,2}$/.test(evidenceId)) return reply.callNotFound();
+    return await skills.passage(thread.conversationId, entryId, evidenceId) ?? reply.callNotFound();
+  });
   app.put<{ Params: Params; Body: ResearchPreview }>(offerPath, {
     bodyLimit: 64 * 1024, schema: { body: researchPreviewSchema },
   }, async (request, reply) => {

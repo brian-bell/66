@@ -1,4 +1,4 @@
-import { displayUserContent, openChatContent, type ChatContent } from "./chat-content.ts";
+import { ChatContentError, displayUserContent, openChatContent, type ChatContent } from "./chat-content.ts";
 import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { type Models } from "@earendil-works/pi-ai/models";
@@ -7,7 +7,7 @@ import {
   type Conversation, type ConversationId, type Cursor, type EntryId, type EntryRecord, type LiveState, type ModelRef, type Tx,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { type ChatControl, type ChatRevision, type ConversationList, type ConversationSummary, type Turn } from "../shared/contracts/chat.ts";
+import { type ChatControl, type ChatRevision, type ConversationList, type ConversationScope, type ConversationSummary, type Turn } from "../shared/contracts/chat.ts";
 import { chatControls } from "./chat-controls.ts";
 import { ChatBranch, ChatContinuation, reviseChat } from "./chat-revisions.ts";
 import type { BriefingReference } from "../shared/contracts/briefing.ts";
@@ -32,7 +32,8 @@ import { seedSkills } from "./skills/store.ts";
 import { chatEffort } from "./chat-effort.ts";
 import { chatCompactionRecovery } from "./chat-compaction.ts";
 import { chatSources, type ReadChatSource } from "./chat-sources.ts";
-import { chatMemory, InternalBriefing, memoryStore } from "./chat-memory.ts";
+import { chatMemory, memoryStore } from "./chat-memory.ts";
+import { ChatProjects, ChatScope, InternalBriefing } from "./chat-scope.ts";
 
 const context = BACKGROUND_CONTEXT;
 const maxTurns = 1;
@@ -94,7 +95,13 @@ async function interruptedInput(tx: Tx, live: LiveState | undefined) {
 function openThread(harness: Harness, conversation: Conversation, model: ModelRef, reasoning: boolean,
   followUps: ReturnType<typeof briefingFollowUps>, web: RoutineWeb, skills: ReturnType<typeof skillRunner>,
   skillInvoking: ReturnType<typeof invoking>, sources: ReturnType<typeof chatSources>,
-  controls: ReturnType<typeof chatControls>, chatContent: ChatContent, images: boolean, drafting?: ReturnType<typeof routineDrafting>) {
+  controls: ReturnType<typeof chatControls>, chatContent: ChatContent, images: boolean, memory: ReturnType<typeof chatMemory>,
+  drafting?: ReturnType<typeof routineDrafting>) {
+  const readScope = () => harness.snapshot(ChatScope, conversation.id, context);
+  async function describeThread() {
+    const [summary, scope] = await Promise.all([describe(conversation), readScope()]);
+    return { ...summary, ...scope };
+  }
   async function readRoutineDraft(entryId: number) {
     const entry = await conversation.commit((tx) => tx.entry(entryId as EntryId), context);
     const result = entry?.conversationId === conversation.id && routineDraftResult(entry);
@@ -112,6 +119,19 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
     const turns = isChat ? chatTurns : maxTurns;
     await configureModel(conversation, model, turns);
     const agent = await conversation.agent(context);
+    const scope = await harness.snapshot(ChatScope, conversation.id, context);
+    if (scope?.mode) {
+      const temporary = scope.mode === "temporary";
+      const extensions = temporary ? [controls.extension, memory] : [controls.extension, chatCompactionRecovery, memory, chatContent.extension];
+      if (extensions.length !== agent.extensions.length || extensions.some((extension, i) => extension !== agent.extensions[i])) {
+        await conversation.configure({
+          extensions,
+          ...(temporary && { compaction: { enabled: false } }),
+          modelTools: temporary ? [] : memory.tools,
+        }, context);
+      }
+      return;
+    }
     const extensions = new Map(agent.extensions.map((extension) => [extension.name, extension]));
     extensions.delete(ownerProfileExtension.name);
     const enableFollowUps = Boolean(briefing) && !extensions.has(followUps.name);
@@ -123,7 +143,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
       extensions.set(skillInvoking.name, skillInvoking);
       extensions.set(skillDrafting.name, skillDrafting);
       extensions.set(sources.name, sources);
-      extensions.set(chatMemory.name, chatMemory);
+      extensions.set(memory.name, memory);
       extensions.set(chatContent.extension.name, chatContent.extension);
     }
     const add = [ownerProfileExtension, ...extensions.values()];
@@ -138,14 +158,34 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
   return {
     conversationId: conversation.id,
     ...skillDrafts(conversation),
-    describe: () => describe(conversation),
+    describe: describeThread,
     readControls: () => controls.read(conversation.id),
     watchControls: (signal: AbortSignal) => controls.watch(conversation.id, signal),
     async updateControls(control: ChatControl) {
       if (control.action === "queue" || control.action === "resume") await prepare(conversation, true);
       return controls.update(conversation, control);
     },
-    revise: (revision: ChatRevision) => reviseChat(harness, conversation, revision, (branch) => prepare(branch, true), reasoning),
+    async revise(revision: ChatRevision) {
+      if ((await readScope())?.mode === "temporary") return;
+      return reviseChat(harness, conversation, revision, (branch) => prepare(branch, true), reasoning);
+    },
+    async memorySource(entryId: number) {
+      const scope = await readScope();
+      if (scope?.mode === "temporary" || (await describe(conversation)).kind) return;
+      const selected = entryId as EntryId;
+      const { items } = await conversation.entries({ minEntryId: selected, maxEntryId: selected }, 1, undefined, context);
+      const entry = items[0];
+      if (!entry || !UserEntry.is(entry) && entry.kind !== "pi.assistant") return;
+      const message = entry.model?.find((item) => item.role === "user" ||
+        item.role === "assistant" && item.content.some((part) => part.type === "text" && part.text.trim()));
+      if (message) return { source: { conversationId: conversation.id, entryId, timestamp: message.timestamp }, projectId: scope?.projectId };
+    },
+    async memoryContext(entryId: number) {
+      const { items } = await conversation.entries({ order: "descending", maxEntryId: entryId as EntryId }, 40, undefined, context);
+      if (items[0]?.id !== entryId || items[0].kind !== "pi.assistant" && !UserEntry.is(items[0])) return;
+      const user = items.find(UserEntry.is);
+      return user ? chatContent.memoryContext(conversation.id, user.id) : { memories: [] };
+    },
     async ownsVisibleMessage(entryId: number) {
       const { items } = await conversation.entries({ minEntryId: entryId as EntryId, maxEntryId: entryId as EntryId },
         1, undefined, context);
@@ -159,6 +199,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
     },
     async retry(submissionId: number) {
       if ((await describe(conversation)).kind) return;
+      await prepare(conversation, true);
       return conversation.commit(async (tx) => {
         const requestId = `66.chat-retry:${submissionId}`;
         const live = await tx.doc(LiveDoc, conversation.id);
@@ -225,7 +266,10 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
       }, context);
     },
     async submit(content: string, requestId: string, briefing?: BriefingReference, options?: Pick<Turn, "image" | "effort" | "parts">) {
-      const kind = (await describe(conversation)).kind;
+      const { kind, mode } = await describeThread();
+      if (mode === "temporary" && (options?.parts || options?.image || briefing)) {
+        throw new ChatContentError(422, "Temporary chats accept text messages only.");
+      }
       if (kind === "skill") return skills.followUp(conversation, content, requestId);
       const isChat = !briefing && kind !== "briefing";
       await prepare(conversation, isChat, briefing);
@@ -329,7 +373,8 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     const skillInvoking = invoking(skills.unavailable, skills.reportContext);
     const sources = chatSources(skillWeb, readChatSource, routineTimeZone);
     registry.install(sources);
-    registry.install(chatMemory);
+    const memory = chatMemory(content);
+    registry.install(memory);
     registry.install(content.extension);
     registry.install(skills.extension);
     registry.install(skillInvoking);
@@ -368,12 +413,31 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         recoveryCursor = page.next;
       } while (recoveryCursor);
 
-      async function allocateThread(key: string, purpose?: "briefing" | "summary", routine?: { id: string; name: string }) {
+      async function allocateThread(key: string, purpose?: "briefing" | "summary", routine?: { id: string; name: string },
+        scope?: ConversationScope) {
         return harness.commit(async (tx) => {
           const receipt = await tx.doc(ConversationRequest, key, null);
-          if (receipt.conversationId !== null) return receipt.conversationId;
+          if (receipt.conversationId !== null) {
+            if (!purpose) {
+              const prior = await tx.doc(ChatScope, receipt.conversationId as ConversationId);
+              if (prior.mode !== scope?.mode || prior.projectId !== scope?.projectId) {
+                throw new ChatContentError(409, "This request ID already created a conversation in another scope.");
+              }
+            }
+            return receipt.conversationId;
+          }
+          if (scope?.mode === "project" && !(await tx.doc(ChatProjects)).projects.some(({ id }) => id === scope.projectId)) {
+            throw new ChatContentError(404, "Project not found.");
+          }
           const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
           await configure(tx, conversation.id, { model, maxTurns });
+          if (scope?.mode) {
+            const stored = await tx.doc(ChatScope, conversation.id);
+            stored.mode = scope.mode;
+            if (scope.projectId) stored.projectId = scope.projectId;
+            // Older servers use this marker to omit the chat from listings and retrieval.
+            await tx.doc(InternalBriefing, conversation.id);
+          }
           if (purpose === "briefing") await tx.appendEntry(ConversationTitle, conversation.id, {
             data: routine ? { title: routine.name, kind: "briefing", routineId: routine.id } : { title: "Morning briefing", kind: "briefing" },
           });
@@ -425,9 +489,9 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       const images = models.getModel(model.provider, model.modelId)?.input.includes("image") ?? false;
       return {
         chatContent: content,
-        ...openThread(harness, root, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, drafting),
+        ...openThread(harness, root, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, drafting),
         skills,
-        ...memoryStore(harness),
+        ...memoryStore(harness, content),
         capabilities: {
           images,
           files: true,
@@ -435,6 +499,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           reasoning,
           web: !!skillWeb.search,
           conversationControls: true as const,
+          privateContext: true as const,
         },
         resume: () => harness.resume(),
         armRoutineWake: (wake: RoutineWake | null) => routineWake.arm(harness, root, wake),
@@ -442,9 +507,10 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         async getThread(id: number) {
           const record = await harness.commit((tx) => tx.conversation(id as ConversationId), context);
           if (!record || record.owner || record.parent && !(await harness.snapshot(ChatBranch, record.id, context))?.source
-              || await harness.snapshot(InternalBriefing, record.id, context)) return undefined;
+              || !(await harness.snapshot(ChatScope, record.id, context))?.mode &&
+                await harness.snapshot(InternalBriefing, record.id, context)) return undefined;
           const conversation = await harness.conversation(record.id, context);
-          return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, drafting);
+          return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, drafting);
         },
         async listThreads(): Promise<ConversationList> {
           const conversations: ConversationSummary[] = [];
@@ -452,17 +518,18 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           do {
             const page = await harness.commit((tx) => tx.scanConversations({ order: "descending" }, 100, cursor), context);
             for (const record of page.items) {
+              const scope = await harness.snapshot(ChatScope, record.id, context);
               if (record.owner || record.parent && !(await harness.snapshot(ChatBranch, record.id, context))?.source
-                  || await harness.snapshot(InternalBriefing, record.id, context)) continue;
+                  || !scope?.mode && await harness.snapshot(InternalBriefing, record.id, context)) continue;
               const conversation = await harness.conversation(record.id, context);
-              if (conversation) conversations.push(await describe(conversation));
+              if (conversation) conversations.push({ ...await describe(conversation), ...scope });
             }
             cursor = page.next;
           } while (cursor);
           return { rootId: root.id, conversations };
         },
-        createThread(requestId: string) {
-          return allocateThread(`chat:${requestId}`);
+        createThread(requestId: string, scope?: ConversationScope) {
+          return allocateThread(`chat:${requestId}`, undefined, undefined, scope);
         },
         async readOwnerProfile() {
           return await harness.snapshot(OwnerProfileDoc, context) ?? { profile: "" };

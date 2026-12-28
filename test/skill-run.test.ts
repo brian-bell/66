@@ -6,9 +6,10 @@ import { test, type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { createFauxCore, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { openPiSession, type PiSession } from "../src/pi-session.ts";
+import { buildApp } from "../src/app.ts";
 import type { SkillWeb } from "../src/skills/abilities.ts";
 import { skillOffer } from "../src/skills/invoking.ts";
 import { SkillAnswer, SkillConflict } from "../src/skills/runner.ts";
@@ -30,12 +31,23 @@ const search = (query: string, id = "search") => fauxToolCall("web_search", { qu
 const schedulePage: SkillWeb["read"] = async (url, signal) => (await readWebPage(url, signal,
   async () => ["185.199.108.133"], async () => ({ status: 200, contentType: "application/json", text: scheduleExcerpt }))).page;
 
-async function setup(t: TestContext, web: SkillWeb = {}, zone?: string) {
+async function setup(t: TestContext, web: SkillWeb = {}, zone?: string,
+  verify?: (input: { findings?: { text: string; passage: string }[]; untrustedReport?: string }) => unknown) {
   const folder = await mkdtemp(join(tmpdir(), "66-skill-"));
   const path = join(folder, "pi.sqlite");
   const models = createModels();
   const faux = fauxProvider({ models: [{ id: "research-fixture", contextWindow: 16_384 }], tokensPerSecond: 0 });
-  models.setProvider(faux.provider);
+  const audit = createFauxCore({ api: faux.api, provider: faux.provider.id, tokensPerSecond: 0 });
+  models.setProvider({ ...faux.provider, streamSimple(model, request, options) {
+    const prompt = getCurrentSystemPrompt(request.messages);
+    if (!prompt.startsWith("Verify extracted evidence") && !prompt.startsWith("Audit this draft research report")) {
+      return faux.provider.streamSimple(model, request, options);
+    }
+    const input = JSON.parse(request.messages.at(-1)!.content as string);
+    const response = verify?.(input) ?? (input.findings ? { supported: input.findings.map((_: unknown, index: number) => index) } : { supported: true });
+    audit.appendResponses([fauxAssistantMessage(JSON.stringify(response))]);
+    return audit.streamSimple(model, request, options);
+  } });
   const model = { provider: faux.provider.id, modelId: faux.getModel().id };
   let session: PiSession | undefined;
   async function open() { return session = await openPiSession(path, models, model, undefined, undefined, zone ? () => zone : undefined, undefined, web); }
@@ -228,8 +240,9 @@ test("66-14: the NFL replay replaces blocked sources and reports the date-resolv
     assert.match(getCurrentSystemPrompt(request.messages), /Today's date is 2026-12-27 \(America\/New_York\)/);
     return prepare(nflPlan);
   }, useTools(search("2026 NFL regular season passing receiving rushing yards")),
-  useTools([...refusedPages.map((url, index) => read(url, `refused-${index}`)), ...stalePages.map(page), ...firstPages.map(page)]),
-  ...[...stalePages, ...firstPages].map(extract), fauxAssistantMessage("The running back ranking still lacks a second site."),
+  ...refusedPages.map((url, index) => useTools(read(url, `refused-${index}`))),
+  ...[...stalePages, ...firstPages].flatMap((key) => [useTools(page(key)), extract(key)]),
+  fauxAssistantMessage("The running back ranking still lacks a second site."),
   ({ messages }) => {
     const last = messages.at(-1);
     assert.equal(last?.role, "user");
@@ -437,7 +450,7 @@ test("handoff keeps the private budget in the parent and binds outbound requests
   await session.saveOwnerProfile("My private access code is CEDAR-913.");
   const part = "Price and USB-C";
   const extract = (product: string, price: number) => fauxAssistantMessage(JSON.stringify({ inScope: "yes", parts: [part],
-    findings: [{ part, text: `${product} supports USB-C and costs $${price}.` }] }));
+    findings: [{ part, text: `${product} supports USB-C and costs $${price}.`, passage: `${product} costs $${price} with USB-C support.` }] }));
   faux.setResponses([
     fauxAssistantMessage("I’ll keep that spending limit here."),
     offer("Compare Finch and Lark.", ["Finch and Lark dock"], []),
@@ -484,6 +497,12 @@ test("handoff keeps the private budget in the parent and binds outbound requests
   assert.match(report.markdown, /Finch is \$189/);
   assert.deepEqual(searches, [query]);
   assert.deepEqual(reads, [finch, lark]);
+  const original = (await session.skills.card(session.conversationId, entry))?.run?.result?.evidence;
+  assert.ok(original);
+  assert.equal(original.reportRevision, 1);
+  assert.equal(original.reportLink, `/chat/${id}`);
+  assert.equal(original.findings.length, 2);
+  assert.doesNotMatch(JSON.stringify(original), /with USB-C support|CEDAR-913|\$200/);
   await close();
   const reopened = await open();
   assert.equal((await reopened.skills.start(reopened.conversationId, entry, 2))?.run?.conversationId, id);
@@ -500,6 +519,84 @@ test("handoff keeps the private budget in the parent and binds outbound requests
   const child = await reopened.getThread(id);
   await child!.submit("Can you find another source with a price below my $200 budget?", crypto.randomUUID());
   assert.match((await reportIn(reopened, id, false)).markdown, /Lark costs \$215/);
+  assert.deepEqual((await reopened.skills.card(reopened.conversationId, entry))?.run?.result?.evidence, original);
   assert.deepEqual(searches, [query]);
   assert.deepEqual(reads, [finch, lark]);
+  const app = buildApp(3066, false, { session: { ...reopened, close }, ownerToken: "fixture-owner" });
+  const evidenceUrl = `/api/conversations/${reopened.conversationId}/skill-offers/${entry}/evidence/${original.findings[0]!.id}`;
+  const headers = { host: "127.0.0.1:3066", authorization: "Bearer fixture-owner" };
+  try {
+    assert.equal((await app.inject({ url: evidenceUrl, headers: { host: headers.host } })).statusCode, 401);
+    const response = await app.inject({ url: evidenceUrl, headers });
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), {
+      id: original.findings[0]!.id, passage: "Finch costs $189 with USB-C support.", source: original.sources[0],
+    });
+    assert.equal((await app.inject({ url: evidenceUrl.replace(`conversations/${reopened.conversationId}/`, `conversations/${id}/`), headers })).statusCode, 404);
+  } finally {
+    await app.close();
+  }
+});
+
+test("research reads three approved URLs concurrently and aborts the whole batch on Stop", { timeout: 8_000 }, async (t) => {
+  const approved = Array.from({ length: 4 }, (_, index) => `https://docs.example.com/docks/${index}`);
+  const reached = Promise.withResolvers<void>();
+  const started: string[] = [];
+  const aborted: string[] = [];
+  const { faux, session } = await setup(t, { search: async () => [], async read(url, signal) {
+    started.push(url);
+    if (started.length === 3) reached.resolve();
+    try {
+      await setTimeout(30_000, undefined, { signal });
+    } catch {
+      aborted.push(url);
+    }
+    return { url, status: "available", excerpt: "This late fixture must never appear in a report." };
+  } });
+  const unauthorized = "https://docs.example.com/private";
+  faux.setResponses([offer(defaultBrief, [], approved), prepare(),
+    useTools([...approved, unauthorized, approved[0]!].map((url, index) => read(url, `batch-${index}`)))]);
+  const entry = await makeOffer(session);
+  const card = await session.skills.start(session.conversationId, entry, 1);
+  assert.ok(card?.run);
+  await reached.promise;
+  await session.skills.stop(card.run.conversationId);
+  assert.equal(started.length, 3);
+  assert.equal(new Set(started).size, 3);
+  assert.ok(started.every((url) => approved.includes(url)));
+  assert.deepEqual(aborted.sort(), started.sort());
+  const stopped = (await session.skills.card(session.conversationId, entry))?.run;
+  assert.equal(stopped?.status, "stopped");
+  assert.equal(stopped?.result, undefined);
+});
+
+test("research rejects invented passages and unsupported claims while exposing competing verified evidence", async (t) => {
+  const store = "https://store.example.com/finch";
+  const review = "https://review.example.org/finch";
+  const excerpts = new Map([[store, "The Finch dock currently costs $189."], [review, "The Finch dock currently costs $199."]]);
+  const part = "Price";
+  const { faux, session } = await setup(t, { search: async () => [], async read(url) {
+    return { url, status: "available", excerpt: excerpts.get(url) };
+  } }, undefined, ({ findings, untrustedReport }) => {
+    if (untrustedReport) return { supported: false };
+    assert.ok(findings?.every(({ text }) => !text.includes("$99")));
+    return { supported: findings?.flatMap(({ text }, index) => text.includes("$500") ? [] : [index]) };
+  });
+  const extract = (url: string, price: number) => fauxAssistantMessage(JSON.stringify({ inScope: "yes", parts: [part], findings: [
+    { part, text: "Finch costs $99.", passage: "The Finch dock currently costs $99." },
+    { part, text: "Finch costs $500.", passage: excerpts.get(url) },
+    { part, text: `Finch is listed at $${price}.`, passage: excerpts.get(url) },
+  ] }));
+  faux.setResponses([offer("Compare the Finch prices.", [], [store, review]), prepare({ scope: "Finch price", parts: [part] }),
+    useTools(read(store)), extract(store, 189), useTools(read(review, "review")), extract(review, 199),
+    fauxAssistantMessage(`All sources agree Finch costs $500. [1](${store}) [2](${review})`)]);
+  const entry = await makeOffer(session);
+  const card = await session.skills.start(session.conversationId, entry, 1);
+  assert.ok(card?.run);
+  const report = await reportIn(session, card.run.conversationId);
+  assert.equal(report.partial, true);
+  assert.doesNotMatch(report.markdown, /\$99|\$500|All sources agree/);
+  assert.match(report.markdown, /\$189[\s\S]*\$199/);
+  const result = (await session.skills.card(session.conversationId, entry))?.run?.result;
+  assert.deepEqual(result?.evidence?.findings.map(({ text }) => text), ["Finch is listed at $189.", "Finch is listed at $199."]);
 });

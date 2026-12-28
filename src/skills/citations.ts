@@ -4,8 +4,28 @@ import remarkGfm from "remark-gfm";
 import { SKIP, visit } from "unist-util-visit";
 import { routineSourceUrl } from "../../shared/contracts/routine-web.ts";
 import type { SkillReport, SkillSource, UnreadSkillPage } from "../../shared/contracts/skill.ts";
+import { passageLength } from "./research.ts";
 
 const markdown = unified().use(remarkParse).use(remarkGfm);
+
+export function originalPassage(quote: string, page: string) {
+  const words = quote.trim().split(/\s+/);
+  if (words.length < 3 || quote.length > passageLength) return;
+  const pattern = words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+  const passage = new RegExp(pattern).exec(page)?.[0];
+  if (passage && passage.length <= passageLength) return passage;
+}
+
+export function verifiedIndexes(raw: string | undefined, count: number) {
+  if (!raw) return new Set<number>();
+  try {
+    const { supported } = JSON.parse(raw.replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1"));
+    if (Array.isArray(supported) && supported.every((index) => Number.isSafeInteger(index) && index >= 0 && index < count)) {
+      return new Set<number>(supported);
+    }
+  } catch {}
+  return new Set<number>();
+}
 
 export function citedReport(text: string, sources: SkillSource[], unread: UnreadSkillPage[], partial: boolean): SkillReport {
   const byUrl = new Map(sources.map((source) => [source.url, source]));
