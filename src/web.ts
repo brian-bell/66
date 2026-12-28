@@ -15,7 +15,8 @@ export function registerWeb(app: FastifyInstance, googleCallback?: GoogleCallbac
     }
     return reply.sendFile("index.html");
   });
-  for (const path of ["/chat", "/chat/", "/chat/:threadId", "/routines", "/routines/", "/routines/:routineId", "/activity", "/activity/", "/settings", "/settings/profile", "/settings/connections"]) {
+  for (const path of ["/chat", "/chat/", "/chat/:threadId", "/routines", "/routines/", "/routines/:routineId",
+    "/watches/:watchId", "/activity", "/activity/", "/settings", "/settings/profile", "/settings/connections"]) {
     app.get(path, async (_, reply) => reply.sendFile("index.html"));
   }
   app.get<{ Params: { file: string } }>("/assets/:file", async (request, reply) => {

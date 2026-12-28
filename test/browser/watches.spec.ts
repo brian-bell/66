@@ -58,6 +58,9 @@ test("reviews a shared watch, preserves coverage gaps, and delivers one alert af
   await expect(otherCard.getByRole("link", { name: "Open watch" })).toBeVisible();
   await otherCard.getByRole("link", { name: "Open watch" }).click();
   const settings = other.getByRole("region", { name: "Watch settings" });
+  await expect(settings).toBeVisible();
+  await other.reload();
+  await expect(settings).toBeVisible();
   const history = other.getByRole("region", { name: "Check history" });
   const alerts = other.getByRole("region", { name: "Alerts" });
   await service.checkWatch("2031-05-05T13:15:00.000Z", "v4");
