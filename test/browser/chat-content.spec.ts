@@ -44,7 +44,7 @@ test("previews two files and submits a new chat in one write", async ({ page, se
   await expect(attachment.getByText("File deleted")).toBeVisible();
 });
 
-test("preserves a stale output edit until the owner reviews the newer saved revision", async ({ page, context, service }) => {
+test("syncs output revisions and restores while protecting unsaved edits", async ({ page, context, service }) => {
   await page.goto(service.url);
   await page.getByRole("textbox", { name: "Message", exact: true }).fill("Make a local draft");
   await page.getByRole("button", { name: "Send message" }).click();
@@ -54,6 +54,7 @@ test("preserves a stale output edit until the owner reviews the newer saved revi
   await reply.getByRole("button", { name: "Save as draft" }).click();
   const editor = page.getByRole("dialog", { name: "Draft reply" });
   await expect(editor.getByRole("textbox", { name: "Output text" })).toHaveValue("Completed reply");
+  await editor.getByRole("textbox", { name: "Output text" }).fill("Stale first-device edit");
   const second = await context.newPage();
   await second.goto(page.url());
   await second.getByText("Editable outputs", { exact: true }).click();
@@ -63,13 +64,32 @@ test("preserves a stale output edit until the owner reviews the newer saved revi
   await secondEditor.getByRole("button", { name: "Save revision" }).click();
   await expect(secondEditor.getByRole("status")).toHaveText("Revision 2 saved.");
 
-  await editor.getByRole("textbox", { name: "Output text" }).fill("Stale first-device edit");
-  await editor.getByRole("button", { name: "Save revision" }).click();
+  await expect(editor.getByText("Current saved revision 2", { exact: true })).toBeVisible();
   await expect(editor.locator("section").getByText("Second device revision", { exact: true })).toBeVisible();
   await expect(editor.getByRole("textbox", { name: "Output text" })).toHaveValue("Stale first-device edit");
+  await expect(editor.getByRole("button", { name: "Save revision" })).toBeDisabled();
   await editor.getByRole("button", { name: "Keep my edit" }).click();
   await editor.getByRole("button", { name: "Save revision" }).click();
   await expect(editor.getByRole("status")).toHaveText("Revision 3 saved.");
+
+  const secondText = secondEditor.getByRole("textbox", { name: "Output text" });
+  await expect(secondText).toHaveValue("Stale first-device edit");
+  await expect(secondEditor.getByRole("button", { name: "Save revision" })).toBeDisabled();
+  await editor.getByText("Revision history", { exact: true }).click();
+  await editor.getByText(/^Revision 2 ·/).click();
+  await editor.getByRole("button", { name: "Restore this revision" }).click();
+  await expect(editor.getByRole("status")).toHaveText("Revision 4 saved.");
+  await expect(secondText).toHaveValue("Second device revision");
+
+  await secondText.fill("Unsaved while the other device restores");
+  await editor.getByText(/^Revision 2 ·/).click();
+  await editor.getByText(/^Revision 1 ·/).click();
+  await editor.getByRole("button", { name: "Restore this revision" }).click();
+  await expect(editor.getByRole("status")).toHaveText("Revision 5 saved.");
+  await expect(secondEditor.getByText("Current saved revision 5", { exact: true })).toBeVisible();
+  await expect(secondText).toHaveValue("Unsaved while the other device restores");
+  await secondEditor.getByRole("button", { name: "Load saved version" }).click();
+  await expect(secondText).toHaveValue("Completed reply");
 
   const id = page.url().split("/").at(-1);
   const headers = { Authorization: `Bearer ${testKey}` };

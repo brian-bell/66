@@ -195,64 +195,77 @@ export function SentAttachment({ file }: { file: ChatFile }) {
 export function ArtifactEditor({ threadId, artifact, onClose }: { threadId: number; artifact: ArtifactSummary; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const client = useQueryClient();
-  const [text, setText] = useState(artifact.current.text);
-  const [base, setBase] = useState(artifact.current.revision);
+  const [edit, setEdit] = useState<{ baseRevision: number; text: string }>();
+  const [saved, setSaved] = useState<ArtifactSummary["current"]>();
   const [notice, setNotice] = useState("");
-  const [conflict, setConflict] = useState(false);
+  const [rejectedBase, setRejectedBase] = useState<number>();
   const detail = useQuery({
     queryKey: ["artifact", threadId, artifact.id],
     queryFn: ({ signal }) => getArtifact(threadId, artifact.id, signal),
+    refetchInterval: 3000,
   });
-  const latest = detail.data?.current;
   const save = useMutation({
     mutationFn: (input: ReviseArtifact) => reviseArtifact(threadId, artifact.id, input),
     onSuccess: (updated) => {
-      setBase(updated.current.revision);
-      setText(updated.current.text);
-      setNotice(`Revision ${updated.current.revision} saved.`);
-      setConflict(false);
+      setSaved(updated.current);
+      setEdit(undefined);
+      setNotice("");
+      setRejectedBase(undefined);
       void client.invalidateQueries({ queryKey: artifactsQuery(threadId).queryKey });
       void detail.refetch();
     },
-    onError: (error: Error) => {
+    onError: (error: Error, input) => {
       setNotice(error.message);
       if (error instanceof ChatRequestError && error.status === 409) {
-        setConflict(true);
+        setRejectedBase(input.baseRevision);
         void detail.refetch();
       }
     },
   });
+  const latest = [detail.data?.current, saved].reduce<ArtifactSummary["current"]>((current, incoming) =>
+    incoming && incoming.revision > current.revision ? incoming : current, artifact.current);
+  const text = edit?.text ?? latest.text;
+  const conflict = edit !== undefined && edit.baseRevision < latest.revision;
+  const waitingForLatest = rejectedBase !== undefined && latest.revision <= rejectedBase;
+  const blocked = save.isPending || conflict || waitingForLatest;
+  const status = conflict ? "This output changed on another device. Review the latest revision before saving."
+    : notice || (saved?.revision === latest.revision && !edit ? `Revision ${latest.revision} saved.` : "");
   useEffect(() => { dialog.current?.showModal(); }, []);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!save.isPending && !conflict && text.trim()) save.mutate({ baseRevision: base, requestId: crypto.randomUUID(), text });
+    if (!blocked && edit?.text.trim()) save.mutate({ ...edit, requestId: crypto.randomUUID() });
   }
 
   return <dialog ref={dialog} className="artifact-editor" onClose={onClose} aria-label={artifact.title}>
     <form onSubmit={submit}>
       <header><h2>{artifact.title}</h2><button type="button" aria-label="Close output" onClick={() => dialog.current?.close()}><X /></button></header>
       <label>Output text
-        <textarea value={text} maxLength={maxArtifactTextLength} onChange={(event) => setText(event.target.value)} />
+        <textarea value={text} maxLength={maxArtifactTextLength} disabled={save.isPending} onChange={(event) => {
+          const value = event.target.value;
+          setEdit(value === latest.text ? undefined : { baseRevision: edit?.baseRevision ?? latest.revision, text: value });
+          setNotice("");
+        }} />
       </label>
-      <p role="status">{notice}</p>
-      {conflict && latest && latest.revision > base && <section>
+      <p role="status">{status}</p>
+      {conflict && <section>
         <details open><summary>Current saved revision {latest.revision}</summary><pre>{latest.text}</pre></details>
         <button type="button" onClick={() => {
-          setText(latest.text); setBase(latest.revision); setConflict(false); setNotice("");
+          setEdit(undefined); setNotice("");
         }}>Load saved version</button>
         <button type="button" onClick={() => {
-          setBase(latest.revision); setConflict(false); setNotice("Review your edit, then save it as a new revision.");
+          setEdit({ ...edit, baseRevision: latest.revision });
+          setNotice("Review your edit, then save it as a new revision.");
         }}>Keep my edit</button>
       </section>}
-      <button type="submit" disabled={conflict || save.isPending || !text.trim()}>Save revision</button>
+      <button type="submit" disabled={blocked || !edit?.text.trim()}>Save revision</button>
       {detail.data && <details><summary>Revision history</summary>
         {detail.data.revisions.map((revision) => <details key={revision.revision}>
           <summary>Revision {revision.revision} · {new Date(revision.createdAt).toLocaleString()}</summary>
           <pre>{revision.text}</pre>
-          {revision.revision !== base && <button type="button" disabled={save.isPending || conflict} onClick={() => {
-            if (text !== latest?.text && !window.confirm("Replace your unsaved edit with this revision?")) return;
-            save.mutate({ baseRevision: base, requestId: crypto.randomUUID(), undoRevision: revision.revision });
+          {revision.revision !== latest.revision && <button type="button" disabled={blocked} onClick={() => {
+            if (edit && !window.confirm("Replace your unsaved edit with this revision?")) return;
+            save.mutate({ baseRevision: latest.revision, requestId: crypto.randomUUID(), undoRevision: revision.revision });
           }}>Restore this revision</button>}
         </details>)}
       </details>}
