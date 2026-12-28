@@ -1,0 +1,79 @@
+import { expect } from "@playwright/test";
+import { test, testKey } from "./chat-service.ts";
+
+test("previews two files and submits a new chat in one write", async ({ page, service }) => {
+  await page.goto(service.url + "/chat/new");
+  await expect(page.getByRole("button", { name: "Attach files" })).toBeVisible();
+  await page.getByLabel("Choose files").setInputFiles([
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Owner-approved text for the preview.") },
+    { name: "figures.csv", mimeType: "text/csv", buffer: Buffer.from("name,value\nFinch,189") },
+  ]);
+  await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await page.getByRole("button", { name: "Prepare model preview" }).click();
+  await page.getByText("notes.txt · Model preview").click();
+  await expect(page.getByText("Owner-approved text for the preview.")).toBeVisible();
+  await page.getByText("figures.csv · Model preview").click();
+  await expect(page.getByText("name,value Finch,189")).toBeVisible();
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/api/conversations")) {
+      requests.push(new URL(request.url()).pathname);
+    }
+  });
+  const submission = page.waitForRequest("**/api/conversations/first-turn");
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("Review my file previews");
+  await page.getByRole("button", { name: "Send message" }).click();
+  const sent = (await submission).postDataJSON();
+  expect(sent.parts.items).toHaveLength(2);
+  expect(JSON.stringify(sent)).not.toContain("Owner-approved text");
+  await expect(page).toHaveURL(/\/chat\/\d+$/);
+  await expect(page.getByText("notes.txt", { exact: true })).toBeVisible();
+  await expect(page.getByText("Completed reply", { exact: true })).toBeVisible();
+  expect(requests).toEqual(["/api/conversations/first-turn"]);
+
+  await page.reload();
+  await page.getByText("notes.txt", { exact: true }).click();
+  const download = page.waitForEvent("download");
+  const attachment = page.locator(".sent-attachment").filter({ hasText: "notes.txt" });
+  await attachment.getByRole("button", { name: "Download file" }).click();
+  expect((await download).suggestedFilename()).toBe("notes.txt");
+  const unauthorized = await page.request.get(`${service.url}/api/chat/files/${sent.parts.items[0].id}`);
+  expect(unauthorized.status()).toBe(401);
+  page.once("dialog", (dialog) => dialog.accept());
+  await attachment.getByRole("button", { name: "Delete file" }).click();
+  await expect(attachment.getByText("File deleted")).toBeVisible();
+});
+
+test("preserves a stale output edit until the owner reviews the newer saved revision", async ({ page, context, service }) => {
+  await page.goto(service.url);
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("Make a local draft");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Completed reply", { exact: true })).toBeVisible();
+  const reply = page.locator(".message.assistant");
+  await reply.getByLabel("Reply actions").click();
+  await reply.getByRole("button", { name: "Save as draft" }).click();
+  const editor = page.getByRole("dialog", { name: "Draft reply" });
+  await expect(editor.getByRole("textbox", { name: "Output text" })).toHaveValue("Completed reply");
+  const second = await context.newPage();
+  await second.goto(page.url());
+  await second.getByText("Editable outputs", { exact: true }).click();
+  await second.getByRole("button", { name: "Draft reply" }).click();
+  const secondEditor = second.getByRole("dialog", { name: "Draft reply" });
+  await secondEditor.getByRole("textbox", { name: "Output text" }).fill("Second device revision");
+  await secondEditor.getByRole("button", { name: "Save revision" }).click();
+  await expect(secondEditor.getByRole("status")).toHaveText("Revision 2 saved.");
+
+  await editor.getByRole("textbox", { name: "Output text" }).fill("Stale first-device edit");
+  await editor.getByRole("button", { name: "Save revision" }).click();
+  await expect(editor.locator("section").getByText("Second device revision", { exact: true })).toBeVisible();
+  await expect(editor.getByRole("textbox", { name: "Output text" })).toHaveValue("Stale first-device edit");
+  await editor.getByRole("button", { name: "Keep my edit" }).click();
+  await editor.getByRole("button", { name: "Save revision" }).click();
+  await expect(editor.getByRole("status")).toHaveText("Revision 3 saved.");
+
+  const id = page.url().split("/").at(-1);
+  const headers = { Authorization: `Bearer ${testKey}` };
+  const transcript = await (await page.request.get(`${service.url}/api/conversations/${id}/export`, { headers })).text();
+  expect(transcript).not.toContain("Stale first-device edit");
+  expect(transcript).toContain("Completed reply");
+});

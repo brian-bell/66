@@ -223,6 +223,10 @@ export function AppShell() {
         <DownloadChat key={selected.id} threadId={selected.id} className="conversation-link" onDownload={() => closeDialog("chat-options")}>
           <Download /> Export chat
         </DownloadChat>
+        <DownloadChat key={`archive-${selected.id}`} archive threadId={selected.id} className="conversation-link"
+          onDownload={() => closeDialog("chat-options")}>
+          <Download /> Download raw archive
+        </DownloadChat>
       </Dialog>}
     </div>
   );

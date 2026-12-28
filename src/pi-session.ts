@@ -1,12 +1,15 @@
+import { displayUserContent, openChatContent, type ChatContent } from "./chat-content.ts";
 import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { type Models } from "@earendil-works/pi-ai/models";
 import {
   configure, createRegistry, defineDocFamily, defineEntry, Harness, LiveDoc, ROOT_CONVERSATION_ID, UserEntry,
-  type Conversation, type ConversationId, type Cursor, type EntryId, type LiveState, type ModelRef, type Tx,
+  type Conversation, type ConversationId, type Cursor, type EntryId, type EntryRecord, type LiveState, type ModelRef, type Tx,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { type ConversationList, type ConversationSummary, type Turn } from "../shared/contracts/chat.ts";
+import { type ChatControl, type ChatRevision, type ConversationList, type ConversationSummary, type Turn } from "../shared/contracts/chat.ts";
+import { chatControls } from "./chat-controls.ts";
+import { ChatBranch, ChatContinuation, reviseChat } from "./chat-revisions.ts";
 import type { BriefingReference } from "../shared/contracts/briefing.ts";
 import {
   briefingFollowUps, briefingSnapshot, BriefingQuestion, summaryInstructions, type ReadBriefing, type SummarizeBriefing,
@@ -56,8 +59,7 @@ async function describe(conversation: Conversation): Promise<ConversationSummary
       ...(named.data.routineId && { routineId: named.data.routineId }) };
     const user = page.items.find(UserEntry.is)?.model?.find((message) => message.role === "user");
     if (user) {
-      const content = typeof user.content === "string" ? user.content
-        : user.content.map((block) => block.type === "text" ? block.text : "").join("");
+      const { text: content } = displayUserContent(user.content);
       const title = content.replace(/\s+/g, " ").trim();
       return { id, title: title.length > 60 ? title.slice(0, 60).trimEnd() + "…" : title || "New conversation", isRoot: false };
     }
@@ -91,7 +93,8 @@ async function interruptedInput(tx: Tx, live: LiveState | undefined) {
 
 function openThread(harness: Harness, conversation: Conversation, model: ModelRef, reasoning: boolean,
   followUps: ReturnType<typeof briefingFollowUps>, web: RoutineWeb, skills: ReturnType<typeof skillRunner>,
-  skillInvoking: ReturnType<typeof invoking>, sources: ReturnType<typeof chatSources>, drafting?: ReturnType<typeof routineDrafting>) {
+  skillInvoking: ReturnType<typeof invoking>, sources: ReturnType<typeof chatSources>,
+  controls: ReturnType<typeof chatControls>, chatContent: ChatContent, images: boolean, drafting?: ReturnType<typeof routineDrafting>) {
   async function readRoutineDraft(entryId: number) {
     const entry = await conversation.commit((tx) => tx.entry(entryId as EntryId), context);
     const result = entry?.conversationId === conversation.id && routineDraftResult(entry);
@@ -105,65 +108,137 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
   }
 
 
+  async function prepare(conversation: Conversation, isChat: boolean, briefing?: BriefingReference) {
+    const turns = isChat ? chatTurns : maxTurns;
+    await configureModel(conversation, model, turns);
+    const agent = await conversation.agent(context);
+    const extensions = new Map(agent.extensions.map((extension) => [extension.name, extension]));
+    extensions.delete(ownerProfileExtension.name);
+    const enableFollowUps = Boolean(briefing) && !extensions.has(followUps.name);
+    if (enableFollowUps) extensions.set(followUps.name, followUps);
+    if (isChat) {
+      extensions.set(chatCompactionRecovery.name, chatCompactionRecovery);
+      extensions.set(controls.extension.name, controls.extension);
+      if (drafting) extensions.set(drafting.name, drafting);
+      extensions.set(skillInvoking.name, skillInvoking);
+      extensions.set(skillDrafting.name, skillDrafting);
+      extensions.set(sources.name, sources);
+      extensions.set(chatMemory.name, chatMemory);
+      extensions.set(chatContent.extension.name, chatContent.extension);
+    }
+    const add = [ownerProfileExtension, ...extensions.values()];
+    if (add.length !== agent.extensions.length || add.some((extension, i) => extension !== agent.extensions[i])) {
+      await conversation.configure({
+        extensions: { add },
+        ...(enableFollowUps && { compaction: { enabled: false } }),
+      }, context);
+    }
+  }
+
   return {
     conversationId: conversation.id,
     ...skillDrafts(conversation),
     describe: () => describe(conversation),
+    readControls: () => controls.read(conversation.id),
+    watchControls: (signal: AbortSignal) => controls.watch(conversation.id, signal),
+    async updateControls(control: ChatControl) {
+      if (control.action === "queue" || control.action === "resume") await prepare(conversation, true);
+      return controls.update(conversation, control);
+    },
+    revise: (revision: ChatRevision) => reviseChat(harness, conversation, revision, (branch) => prepare(branch, true), reasoning),
+    async ownsVisibleMessage(entryId: number) {
+      const { items } = await conversation.entries({ minEntryId: entryId as EntryId, maxEntryId: entryId as EntryId },
+        1, undefined, context);
+      const entry = items[0];
+      return Boolean(entry && (entry.kind === "pi.user" || entry.kind === "pi.assistant") &&
+        entry.model?.some((message) => message.role === "user" ||
+          (message.role === "assistant" && message.content.some((item) => item.type === "text" && item.text.trim()))));
+    },
     retryableSubmission(live: LiveState | undefined) {
       return conversation.commit((tx) => interruptedInput(tx, live), context);
     },
     async retry(submissionId: number) {
       if ((await describe(conversation)).kind) return;
       return conversation.commit(async (tx) => {
+        const requestId = `66.chat-retry:${submissionId}`;
         const live = await tx.doc(LiveDoc, conversation.id);
         if (await interruptedInput(tx, live) !== submissionId) return;
-        // Admission replaces the failure atomically. If the retry is cut off, its input is a continue, not a new turn.
-        return conversation.admit(tx, { type: "continue", requestId: `66.chat-retry:${submissionId}` });
+        return conversation.admit(tx, { type: "continue", requestId });
       }, context);
     },
     async stop(submissionId: number) {
-      const run = (await harness.snapshot(LiveDoc, conversation.id, context))?.run;
-      if (!run || run.inputs[0] !== submissionId || (await describe(conversation)).kind === "skill") return false;
-      return await harness.abortTask(run.taskId, context) === "marked";
+      if ((await describe(conversation)).kind === "skill") return false;
+      return controls.stop(conversation, submissionId);
     },
     async messages(before?: number) {
       const page = await conversation.entries({ order: "descending",
         ...(before && { maxEntryId: (before - 1) as EntryId }) }, 60, undefined, context);
       return { entries: page.items.toReversed(), before: page.next ? page.items.at(-1)?.id : undefined };
     },
-    async submit(content: string, requestId: string, briefing?: BriefingReference, options?: Pick<Turn, "image" | "effort">) {
+    async messageWindow(entryId: number) {
+      const limit = 30;
+      const selected = entryId as EntryId;
+      const [older, newer] = await Promise.all([
+        conversation.entries({ order: "descending", maxEntryId: selected }, limit, undefined, context),
+        conversation.entries({ order: "ascending", minEntryId: selected }, limit + 1, undefined, context),
+      ]);
+      if (older.items[0]?.id !== selected) return;
+      return { entries: [...older.items.toReversed(), ...newer.items.slice(1)],
+        before: older.next ? older.items.at(-1)?.id : undefined, later: newer.next !== undefined };
+    },
+    async *history(order: "ascending" | "descending", before?: number) {
+      if (before === 1) return;
+      const latest = before === undefined
+        ? (await conversation.entries({ order: "descending" }, 1, undefined, context)).items[0]?.id
+        : (before - 1) as EntryId;
+      if (latest === undefined) return;
+      let cursor: Cursor | undefined;
+      do {
+        const page = await conversation.entries({ order, maxEntryId: latest }, 100, cursor, context);
+        yield page.items;
+        cursor = page.next;
+      } while (cursor);
+    },
+    async priorContinuation(before?: EntryId) {
+      if (before === undefined || before <= 1) return;
+      let cursor: Cursor | undefined;
+      do {
+        const page = await conversation.entries({ order: "descending", maxEntryId: (before - 1) as EntryId }, 50, cursor, context);
+        for (const entry of page.items) {
+          if (ChatContinuation.is(entry)) return entry.data;
+          if (UserEntry.is(entry) || BriefingQuestion.is(entry)) return;
+        }
+        cursor = page.next;
+      } while (cursor);
+    },
+    async interruptedPartials(entries: readonly EntryRecord[]) {
+      const converted = entries.filter((entry) => entry.byTaskId !== undefined &&
+        entry.model?.some((message) => message.role === "assistant" && message.stopReason === "aborted"));
+      if (!converted.length) return;
+      return conversation.commit(async (tx) => {
+        const failed = new Set<number>();
+        for (const entry of converted) {
+          const task = await tx.task(entry.byTaskId!);
+          if (task?.state.outcome?.status === "failed") failed.add(entry.id);
+        }
+        return failed;
+      }, context);
+    },
+    async submit(content: string, requestId: string, briefing?: BriefingReference, options?: Pick<Turn, "image" | "effort" | "parts">) {
       const kind = (await describe(conversation)).kind;
       if (kind === "skill") return skills.followUp(conversation, content, requestId);
       const isChat = !briefing && kind !== "briefing";
-      const turns = isChat ? chatTurns : maxTurns;
-      await configureModel(conversation, model, turns);
-      const agent = await conversation.agent(context);
-      const extensions = new Map(agent.extensions.map((extension) => [extension.name, extension]));
-      extensions.delete(ownerProfileExtension.name);
-      const enableFollowUps = Boolean(briefing) && !extensions.has(followUps.name);
-      if (enableFollowUps) extensions.set(followUps.name, followUps);
-      if (isChat) {
-        extensions.set(chatCompactionRecovery.name, chatCompactionRecovery);
-        if (drafting) extensions.set(drafting.name, drafting);
-        extensions.set(skillInvoking.name, skillInvoking);
-        extensions.set(skillDrafting.name, skillDrafting);
-        extensions.set(sources.name, sources);
-        extensions.set(chatMemory.name, chatMemory);
-      }
-      const add = [ownerProfileExtension, ...extensions.values()];
-      if (add.length !== agent.extensions.length || add.some((extension, i) => extension !== agent.extensions[i])) {
-        await conversation.configure({
-          extensions: { add },
-          ...(enableFollowUps && { compaction: { enabled: false } }),
-        }, context);
-      }
+      await prepare(conversation, isChat, briefing);
       const id = await conversation.commit(async (tx) => {
-        if (isChat && !await tx.submissionByRequest(conversation.id, requestId)) {
+        const existing = await tx.submissionByRequest(conversation.id, requestId);
+        if (existing) return existing.id;
+        if (isChat) {
           await configure(tx, conversation.id, { thinkingLevel: reasoning ? chatEffort(content, options) : null });
         }
         return conversation.admit(tx, {
           type: "input", requestId, whenBusy: "reject",
-          content: options?.image ? [{ type: "text", text: content }, { type: "image", ...options.image }] : content,
+          content: options?.parts ? chatContent.turnContent(content, options.parts, images)
+            : options?.image ? [{ type: "text", text: content }, { type: "image", ...options.image }] : content,
           entry: briefing && { kind: BriefingQuestion.kind, data: { text: content, briefing } },
         });
       }, context);
@@ -227,7 +302,10 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     throw error;
   }
 
+  let chatContent: ChatContent | undefined;
+  let harness: Harness;
   try {
+    const content = chatContent = openChatContent(`${path}.host.sqlite`, () => harness);
     const storage = await openNodeSqliteStorage(path);
     const registry = createRegistry();
     const followUps = briefingFollowUps(readBriefing);
@@ -239,7 +317,9 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     if (drafting) registry.install(drafting);
     const routineWake = createRoutineWakeExtension(onRoutineWake);
     registry.install(routineWake.extension);
-    let harness: Harness;
+    const reasoning = models.getModel(model.provider, model.modelId)?.reasoning ?? false;
+    const controls = chatControls(() => harness, reasoning);
+    registry.install(controls.extension);
     const summaryExtension = briefingSummaryProfile(summaryProfile.use, (id, scoped) => harness.commit(async (tx) => {
       (await tx.doc(SummaryProfileLeak, id)).detected = true;
     }, scoped));
@@ -250,6 +330,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     const sources = chatSources(skillWeb, readChatSource, routineTimeZone);
     registry.install(sources);
     registry.install(chatMemory);
+    registry.install(content.extension);
     registry.install(skills.extension);
     registry.install(skillInvoking);
     registry.install(skillDrafting);
@@ -266,6 +347,8 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       },
       settings: {
         extensions: [],
+        steeringMode: "all",
+        afterFailedRun: "withdraw",
         stream: { timeoutMs: requestTimeoutMs, maxRetries: 0, cacheRetention: "none" },
         retry: { enabled: false, maxRetries: 0 },
         compaction: { reserveTokens: 4_096, keepRecentTokens: 8_192, backgroundTokens: 0 },
@@ -276,6 +359,14 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       const root = await harness.root(context, { agent: { model, maxTurns: chatTurns } });
       await configureModel(root, model, chatTurns);
       await seedSkills(harness);
+      let recoveryCursor: Cursor | undefined;
+      do {
+        const page = await harness.commit((tx) => tx.scanConversations({ order: "ascending" }, 100, recoveryCursor), context);
+        for (const record of page.items) {
+          if (!record.owner) await controls.pauseRecovered(record.id);
+        }
+        recoveryCursor = page.next;
+      } while (recoveryCursor);
 
       async function allocateThread(key: string, purpose?: "briefing" | "summary", routine?: { id: string; name: string }) {
         return harness.commit(async (tx) => {
@@ -331,24 +422,29 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         return (await generate(`briefing-summary-unprofiled:${run.requestId}`, false)).text;
       };
 
-      const reasoning = models.getModel(model.provider, model.modelId)?.reasoning ?? false;
+      const images = models.getModel(model.provider, model.modelId)?.input.includes("image") ?? false;
       return {
-        ...openThread(harness, root, model, reasoning, followUps, web, skills, skillInvoking, sources, drafting),
+        chatContent: content,
+        ...openThread(harness, root, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, drafting),
         skills,
         ...memoryStore(harness),
         capabilities: {
-          images: models.getModel(model.provider, model.modelId)?.input.includes("image") ?? false,
+          images,
+          files: true,
+          artifacts: true,
           reasoning,
           web: !!skillWeb.search,
+          conversationControls: true as const,
         },
         resume: () => harness.resume(),
         armRoutineWake: (wake: RoutineWake | null) => routineWake.arm(harness, root, wake),
         closed: harness.closed,
         async getThread(id: number) {
           const record = await harness.commit((tx) => tx.conversation(id as ConversationId), context);
-          if (!record || record.owner || record.parent || await harness.snapshot(InternalBriefing, record.id, context)) return undefined;
+          if (!record || record.owner || record.parent && !(await harness.snapshot(ChatBranch, record.id, context))?.source
+              || await harness.snapshot(InternalBriefing, record.id, context)) return undefined;
           const conversation = await harness.conversation(record.id, context);
-          return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, drafting);
+          return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, drafting);
         },
         async listThreads(): Promise<ConversationList> {
           const conversations: ConversationSummary[] = [];
@@ -356,7 +452,8 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           do {
             const page = await harness.commit((tx) => tx.scanConversations({ order: "descending" }, 100, cursor), context);
             for (const record of page.items) {
-              if (record.owner || record.parent || await harness.snapshot(InternalBriefing, record.id, context)) continue;
+              if (record.owner || record.parent && !(await harness.snapshot(ChatBranch, record.id, context))?.source
+                  || await harness.snapshot(InternalBriefing, record.id, context)) continue;
               const conversation = await harness.conversation(record.id, context);
               if (conversation) conversations.push(await describe(conversation));
             }
@@ -386,7 +483,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           try {
             await harness.close(context);
           } finally {
-            lock.close();
+            try { content.close(); } finally { lock.close(); }
           }
         },
       };
@@ -395,7 +492,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       throw error;
     }
   } catch (error) {
-    lock.close();
+    try { chatContent?.close(); } finally { lock.close(); }
     throw error;
   }
 }

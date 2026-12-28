@@ -90,12 +90,12 @@ function supportedContent(contentType?: string) {
 }
 
 async function readPublicSource(source: string, signal: AbortSignal, resolveHost: typeof resolvePublicHost,
-  request: typeof readResponse): Promise<(PublicResponse & { finalUrl: string }) | "blocked" | "unreachable"> {
+  request: typeof readResponse, permitRedirect?: (url: string) => Promise<boolean>): Promise<(PublicResponse & { finalUrl: string }) | "blocked" | "unreachable"> {
   let current = source;
   try {
     for (let redirects = 0; redirects <= 4; redirects++) {
       const safe = routineSourceUrl(current);
-      if (!safe) return "blocked";
+      if (!safe || redirects > 0 && permitRedirect && !await permitRedirect(safe)) return "blocked";
       const url = new URL(safe);
       const addresses = await resolveHost(url.hostname, signal);
       if (addresses.some((address) => !isPublicSourceAddress(address))) return "blocked";
@@ -260,9 +260,9 @@ function pageDetails(text: string, contentType: string, finalUrl: string, findAr
 }
 
 export async function readWebPage(url: string, signal?: AbortSignal, resolveHost = resolvePublicHost,
-  request = readResponse, findArticles = false): Promise<{ page: WebBriefingPage; links?: string[]; httpStatus?: number; finalUrl?: string }> {
+  request = readResponse, findArticles = false, permitRedirect?: (url: string) => Promise<boolean>): Promise<{ page: WebBriefingPage; links?: string[]; httpStatus?: number; finalUrl?: string }> {
   const timeout = AbortSignal.timeout(deadlineMs);
-  const response = await readPublicSource(url, signal ? AbortSignal.any([signal, timeout]) : timeout, resolveHost, request);
+  const response = await readPublicSource(url, signal ? AbortSignal.any([signal, timeout]) : timeout, resolveHost, request, permitRedirect);
   const unavailable = (reason: WebBriefingPage["reason"]) => ({ page: { url, status: "unavailable" as const, reason } });
   if (typeof response === "string") return unavailable(response);
   if (response.status < 200 || response.status >= 300) return { ...unavailable("unreachable"), httpStatus: response.status, finalUrl: response.finalUrl };

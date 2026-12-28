@@ -67,7 +67,7 @@ struct API: Sendable {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("Bearer \(credentials.key)", forHTTPHeaderField: "Authorization")
-        if method == "POST" || method == "DELETE" {
+        if method != "GET" && method != "HEAD" {
             request.setValue(credentials.origin.absoluteString, forHTTPHeaderField: "Origin")
         }
         if let body {
@@ -110,6 +110,10 @@ struct API: Sendable {
 
     func post<T: Decodable>(_ path: String, _ body: some Encodable, timeout: TimeInterval = 15) async throws -> T {
         try JSONDecoder().decode(T.self, from: await data(path, method: "POST", body: JSONEncoder().encode(body), timeout: timeout))
+    }
+
+    func put<T: Decodable>(_ path: String, _ body: some Encodable) async throws -> T {
+        try JSONDecoder().decode(T.self, from: await data(path, method: "PUT", body: JSONEncoder().encode(body)))
     }
 
     func events(_ id: Int, receive: @MainActor (ChatEvent) throws -> Void) async throws {

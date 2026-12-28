@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isPublicSourceAddress } from "../src/public-web.ts";
+import { isPublicSourceAddress, readWebPage } from "../src/public-web.ts";
 import { openRoutineWeb, readRoutineWebSource, verifyRoutineWebSource } from "../src/routine-web.ts";
 import { normalizeRoutineDraft, verifyDraftSources } from "../src/routine-draft.ts";
 import { openBriefings } from "../src/briefings.ts";
@@ -159,4 +159,21 @@ test("newer dated article cards take precedence over featured older links", asyn
       : "<article>Original release notes.</article>",
   }));
   assert.deepEqual(discovered.articles?.map(({ url }) => new URL(url).pathname), ["/blog/node-25", "/blog/node-3", "/blog/node-2"]);
+});
+
+test("an approval-bound public read checks redirect targets before making a request", async () => {
+  const first = "https://example.com/approved";
+  const target = "https://example.com/other";
+  const requests: string[] = [];
+  const redirects: string[] = [];
+  const result = await readWebPage(first, undefined, async () => ["8.8.8.8"], async (url) => {
+    requests.push(url.href);
+    return { status: 302, location: target };
+  }, false, async (url) => {
+    redirects.push(url);
+    return false;
+  });
+  assert.deepEqual(requests, [first]);
+  assert.deepEqual(redirects, [target]);
+  assert.equal(result.page.reason, "blocked");
 });

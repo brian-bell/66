@@ -64,7 +64,7 @@ Actual charges are in US dollars for **every app on the Cloudflare account**. Th
 The [shipped unit](../deploy/66.service) sets `StateDirectory=66`, so the system service uses `/var/lib/66`. If you customized the unit, check its effective state directory first. Do not use the development `./data` directory for the installed service. The backup set contains:
 
 - `pi.sqlite` — durable chat state.
-- `pi.sqlite.host.sqlite` — service state, including briefing references to durable chat IDs and encrypted Google tokens.
+- `pi.sqlite.host.sqlite` — service state, including briefing references to durable chat IDs, encrypted Google tokens, attached files and output revisions.
 - `google-calendar.key` — the key for both Calendar and Gmail tokens. It is created on first successful Google authorization. Record its absence in the set only if the instance has never created it. If you expect a key and it is missing, stop and investigate; a new key cannot decrypt the saved tokens.
 
 ### Back up

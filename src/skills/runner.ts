@@ -10,9 +10,10 @@ import {
   type SubmissionId, type TaskId, type TaskRuntime, type Tx,
 } from "@earendil-works/pi-durable";
 import { skillCaps } from "../../shared/contracts/skill.ts";
-import type { Skill, SkillAbility, SkillCard, SkillReport, SkillRun, SkillSource } from "../../shared/contracts/skill.ts";
+import type { ResearchPreview, Skill, SkillAbility, SkillCard, SkillReport, SkillRun, SkillSource } from "../../shared/contracts/skill.ts";
 import { routineSourceUrl } from "../../shared/contracts/routine-web.ts";
 import { skillAbilities, skillCompletion, unavailableSkill, type PageNote, type SkillWeb } from "./abilities.ts";
+import { normalizePreview, readyPreview } from "./approval.ts";
 import { citedReport } from "./citations.ts";
 import { skillOffer } from "./invoking.ts";
 import { boundedLimits, readSkill } from "./store.ts";
@@ -22,7 +23,8 @@ const ActiveSkill = defineDoc<{ taskId: number | null }>({
   kind: "66.active-skill", scope: "session", version: 1,
   initial: () => ({ taskId: null }), checkpointWhen: () => true,
 });
-const OfferReceipt = defineDocFamily<{ conversationId: number | null }, null>({
+type ApprovedResearch = ResearchPreview & { parentId: number; entryId: number };
+const OfferReceipt = defineDocFamily<{ conversationId: number | null; preview?: ResearchPreview; approved?: ApprovedResearch; reportRevision?: number }, null>({
   kind: "66.skill-offer-receipt", family: true, scope: "session", version: 1,
   initial: () => ({ conversationId: null }), checkpointWhen: () => true,
 });
@@ -49,14 +51,26 @@ type Work = {
   skipped?: string[];
   calls: { id: number; ability: SkillAbility; url?: string; failed?: boolean }[];
 };
-type ThreadState = { skill: Skill | null; work: Work | null; taskId: number | null; pages: StoredPage[]; report: SkillReport | null; plan?: ResearchPlan };
+type ThreadState = { skill: Skill | null; work: Work | null; taskId: number | null; pages: StoredPage[]; report: SkillReport | null;
+  plan?: ResearchPlan; approved?: ApprovedResearch; resultUrls?: string[] };
 const SkillThread = defineDoc<ThreadState>({
   kind: "66.skill-thread", scope: "conversation", version: 1, history: "latest", fork: "initial",
   initial: () => ({ skill: null, work: null, taskId: null, pages: [], report: null }), checkpointWhen: () => true,
 });
 
 export class SkillConflict extends Error {}
+export class InvalidResearchPreview extends Error {}
 const noEvidence = "The research could not finish with enough verified evidence to answer this question.";
+const stalePreview = "This preview changed. Review the latest version before starting.";
+
+function canSearch(state: ThreadState, query: string) {
+  return state.work?.status === "running" && Boolean(state.approved?.queries.includes(query));
+}
+
+function canRead(state: ThreadState, url: string) {
+  return state.work?.status === "running" && Boolean(state.approved &&
+    (state.approved.urls.includes(url) || state.resultUrls?.includes(url)));
+}
 
 function evidence(pages: StoredPage[]) {
   const sources: SkillSource[] = [];
@@ -147,7 +161,13 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
             sources, unreadThisTurn, partial || sources.length === 0);
           const gaps = shortParts(thread);
           if (gaps.length) report.shortParts = gaps;
-          if (work.initial) thread.report = report;
+          if (work.initial) {
+            thread.report = report;
+            if (thread.approved) {
+              const receipt = await tx.doc(OfferReceipt, String(thread.approved.entryId), null);
+              if (receipt.conversationId === id) receipt.reportRevision = 1;
+            }
+          }
           work.status = "completed";
           work.progress = report.partial ? "Partial report ready" : "Report ready";
           await tx.appendEntry(SkillAnswer, id, { data: { report, initial: work.initial } });
@@ -240,6 +260,17 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
 
   const abilities = skillAbilities(web, model,
     async (id) => (await snapshot(id))?.work?.researchUntil ?? 0,
+    {
+      async permitsSearch(id, query) { const state = await snapshot(id); return Boolean(state && canSearch(state, query)); },
+      async permitsRead(id, url) { const state = await snapshot(id); return Boolean(state && canRead(state, url)); },
+      async recordSearchResults(id, taskId, urls) {
+        await getHarness().commit(async (tx) => {
+          const state = await tx.doc(SkillThread, id as ConversationId);
+          if (!state.approved || state.work?.status !== "running" || !state.work.calls.some((call) => call.id === taskId && call.ability === "web_search")) return;
+          state.resultUrls = [...new Set([...(state.resultUrls ?? []), ...urls])];
+        }, context);
+      },
+    },
     async (id) => {
       const state = (await snapshot(id))!;
       return { question: state.work!.question, plan: state.plan, date: state.work!.date ?? "", zone: state.work!.zone ?? timeZone() };
@@ -340,7 +371,11 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
           const { toolsAdded: _, toolsRemoved: __, ...instruction } = message;
           return instruction;
         });
-        systems.push({ role: "system", timestamp: Date.now(), content: instructions(skill, work) + (writing ? `\n${cutoff} No more tool calls.` : "") });
+        const approved = state.approved;
+        const scope = approved && { queries: approved.queries, urls: approved.urls };
+        systems.push({ role: "system", timestamp: Date.now(), content: instructions(skill, work) + (writing
+          ? `\n${cutoff} No more tool calls.`
+          : `\nExact approved public inputs: ${JSON.stringify(scope ?? { queries: [], urls: [] })}. Read only these URLs and exact results from approved searches. New public inputs require a newly approved research offer.`) });
         return { messages: [...systems, ...history] };
       },
       async onYield(_answer, api, ctx) {
@@ -377,19 +412,23 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
           }
           if (call.name === "plan_research") return;
           if (!state.plan) return blocked("Call plan_research before looking for pages.");
-          if (work.calls.some(({ id }) => id === api.taskId)) return;
           const ability = call.name as SkillAbility;
           if (ability === "web_search") {
+            if (work.calls.some(({ id }) => id === api.taskId)) return;
             const used = work.calls.filter((entry) => entry.ability === ability).length;
             if (used >= skill.limits.searches) {
               work.limited = true;
               return blocked(cutoff);
             }
+            const { query } = call.arguments;
+            if (typeof query !== "string" || !canSearch(state, query)) return blocked("New search terms need a fresh research approval.");
             work.calls.push({ id: api.taskId, ability });
             work.progress = `Searching ${used + 1} of ${skill.limits.searches}`;
             return;
           }
           const url = routineSourceUrl((call.arguments as { url?: string }).url);
+          if (!url || !canRead(state, url)) return blocked("New URLs need a fresh research approval.");
+          if (work.calls.some(({ id }) => id === api.taskId)) return;
           const old = url && state.pages.find((page) => page.url === url && page.note?.findings);
           if (old && old.note) return { block: JSON.stringify({ source: { number: old.number, title: old.note.title, url },
             untrustedFindings: old.note.findings, coverage: coverage(state) }) };
@@ -454,57 +493,96 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
     const entry = await harness.commit((tx) => tx.entry(entryId as EntryId), context);
     const offer = entry?.conversationId === id && skillOffer(entry);
     if (!offer) return;
-    const { name, question } = offer;
+    const { name } = offer;
     const reason = await harness.commit(async (tx) => {
       const skill = await readSkill(tx, offer.skillId);
       return (!skill || skill.status !== "on" || skill.revision !== offer.revision)
         ? "This skill changed. Ask for a fresh offer." : unavailable(skill);
     }, context);
     const receipt = await harness.snapshot(OfferReceipt, String(entryId), context);
+    const preview = receipt?.approved ?? receipt?.preview ?? offer.preview;
+    const publicPreview = preview && { revision: preview.revision, question: preview.question, queries: preview.queries, urls: preview.urls };
     const conversationId = receipt?.conversationId;
     const state = conversationId && await snapshot(conversationId);
     const run = state && (state.report ? {
       conversationId, status: "completed" as const, progress: state.report.partial ? "Partial report ready" : "Report ready",
       result: { summary: state.report.summary, partial: state.report.partial },
     } : await taskStatus(conversationId, state));
-    return { offer: { name, question, ...(reason && { unavailable: reason }) }, ...(run && { run }) };
+    const blocked = reason ?? (!publicPreview && !run ? "Ask for a fresh research offer to review what will be sent to the web." : undefined);
+    return { offer: { name, question: publicPreview?.question ?? offer.question, ...(publicPreview && { preview: publicPreview }),
+      ...(blocked && { unavailable: blocked }) }, ...(run && { run }) };
   }
 
-  async function reportContext(entryId: number, page = 1) {
+  async function reportContext(entryId: number, page = 0) {
     const receipt = await getHarness().snapshot(OfferReceipt, String(entryId), context);
     if (!receipt?.conversationId) return;
     const state = await snapshot(receipt.conversationId);
     if (!state?.report) return;
-    const { markdown, partial, shortParts } = state.report;
+    const { markdown, partial, shortParts, sources, unread } = state.report;
+    const scope = { question: receipt.approved?.question ?? state.plan?.scope, plan: state.plan, partial, shortParts };
+    const reportLink = `/chat/${receipt.conversationId}`;
+    if (page === 0) {
+      const findings = findingsPages(state.pages).filter(({ number }) => sources.some((source) => source.number === number))
+        .flatMap(({ note, number }) => note!.findings.map(({ part, text }) => ({ part, text, source: number })));
+      return { ...scope, reportLink, reportRevision: receipt.reportRevision ?? 1, summary: state.report.summary,
+        findings: findings.slice(0, 24), sources, unreadCount: unread.length, nextPage: 1 };
+    }
     const size = 6000;
     const end = size * page;
-    return { markdown: markdown.slice(end - size, end), page, nextPage: markdown.length > end ? page + 1 : undefined, partial, shortParts };
+    return { ...scope, reportLink, markdown: markdown.slice(end - size, end), page, nextPage: markdown.length > end ? page + 1 : undefined };
   }
 
-  async function start(id: number, entryId: number) {
+  async function edit(id: number, entryId: number, input: ResearchPreview) {
+    const saved = await getHarness().commit(async (tx) => {
+      const entry = await tx.entry(entryId as EntryId);
+      const offer = entry?.conversationId === id && skillOffer(entry);
+      if (!offer) return false;
+      const receipt = await tx.doc(OfferReceipt, String(entryId), null);
+      const current = receipt.preview ?? offer.preview;
+      if (!current || current.revision !== input.revision || receipt.conversationId !== null) throw new SkillConflict(stalePreview);
+      const skill = await readSkill(tx, offer.skillId);
+      if (!skill || skill.status !== "on" || skill.revision !== offer.revision) throw new SkillConflict("This skill changed. Ask for a fresh offer.");
+      const preview = normalizePreview({ ...input, revision: current.revision + 1 });
+      if (!preview || !readyPreview(preview, skill)) throw new InvalidResearchPreview("Enter a public brief and valid inputs for this skill.");
+      receipt.preview = preview;
+      return true;
+    }, context);
+    if (saved) return card(id, entryId);
+  }
+
+  async function start(id: number, entryId: number, revision: number) {
     const harness = getHarness();
     const allocated = await harness.commit(async (tx) => {
       const entry = await tx.entry(entryId as EntryId);
       const offer = entry?.conversationId === id && skillOffer(entry);
       if (!offer) return false;
       const receipt = await tx.doc(OfferReceipt, String(entryId), null);
-      if (receipt.conversationId !== null) return true;
+      if (receipt.conversationId !== null) {
+        if (!receipt.approved || receipt.approved.revision !== revision) throw new SkillConflict(stalePreview);
+        return true;
+      }
+      const preview = receipt.preview ?? offer.preview;
+      if (!preview || preview.revision !== revision) throw new SkillConflict(stalePreview);
       const skill = await readSkill(tx, offer.skillId);
       if (!skill || skill.status !== "on" || skill.revision !== offer.revision) throw new SkillConflict("This skill changed. Ask for a fresh offer.");
       const reason = unavailable(skill);
       if (reason) throw new SkillConflict(reason);
+      if (!readyPreview(preview, skill)) throw new InvalidResearchPreview("Review and save the public inputs before starting.");
       const active = await reserve(tx);
       const { id: runId } = await tx.createConversation({ ownership: { kind: "ownerless" } });
       const limits = boundedLimits(skill.limits);
       const state = await tx.doc(SkillThread, runId);
       state.skill = { ...skill, limits };
-      state.work = newWork(state.skill, offer.question, true, Date.now(), timeZone());
+      const approved = { ...preview, parentId: id, entryId, queries: [...preview.queries], urls: [...preview.urls] };
+      state.approved = approved;
+      state.work = newWork(state.skill, approved.question, true, Date.now(), timeZone());
       await configureRun(tx, runId, state.skill);
-      await nameConversation(tx, runId, `${skill.name}: ${offer.question.replace(/\s+/g, " ").slice(0, 100).trimEnd()}${offer.question.length > 100 ? "…" : ""}`);
+      await nameConversation(tx, runId, `${skill.name}: ${approved.question.replace(/\s+/g, " ").slice(0, 100).trimEnd()}${approved.question.length > 100 ? "…" : ""}`);
       active.taskId = state.taskId = await tx.createTask(workTask, { submissionId: null }, {
         conversationId: runId, ownership: { kind: "conversation" }, background: true,
       });
       receipt.conversationId = runId;
+      receipt.approved = approved;
       return true;
     }, context);
     if (!allocated) return;
@@ -553,5 +631,5 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
     return submission;
   }
 
-  return { extension, unavailable, card, reportContext, start, current, stop, followUp };
+  return { extension, unavailable, card, reportContext, edit, start, current, stop, followUp };
 }

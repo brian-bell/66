@@ -1,4 +1,5 @@
 import type { SkillFields } from "../../shared/contracts/skill.ts";
+import { releasesUrl } from "./research.ts";
 
 export const makeNodeSkill = "Make a skill that summarizes breaking changes in Node.js releases.";
 export const nodeSkill = {
@@ -25,6 +26,6 @@ export function skillDraftCall(question: unknown, system: string) {
     const listing = system.split("\n").find((line) => line.startsWith('[{"id":'));
     const skills = listing && JSON.parse(listing) as { id: string; name: string }[];
     const skill = skills && skills.find(({ name }) => name === nodeSkillName);
-    if (skill) return { name: "run_skill", args: { skillId: skill.id, brief: question } };
+    if (skill) return { name: "run_skill", args: { skillId: skill.id, brief: question, queries: [], urls: [releasesUrl] } };
   }
 }

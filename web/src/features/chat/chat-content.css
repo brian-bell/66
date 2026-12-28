@@ -1,0 +1,109 @@
+.chat-attachments[hidden] {
+  display: none;
+}
+
+.chat-attachments {
+  width: 100%;
+  display: grid;
+  gap: 0.3rem;
+}
+
+.chat-attachments details,
+.sent-attachment,
+.attachment-selection,
+.chat-controls {
+  padding: 0.45rem 0.65rem;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  margin-block: 0.2rem;
+}
+
+.chat-attachments summary,
+.sent-attachment summary,
+.message-actions summary {
+  cursor: pointer;
+}
+
+.chat-attachments svg,
+.sent-attachment svg {
+  width: 1em;
+  height: 1em;
+  display: inline;
+}
+
+.chat-attachments pre,
+.artifact-editor pre {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-attachments small,
+.attachment-selection label {
+  display: block;
+}
+
+.artifact-editor {
+  width: min(44rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  margin: auto;
+  padding: 1rem;
+  color: inherit;
+  background: var(--background, #171512);
+  border: 1px solid currentColor;
+  border-radius: 0.75rem;
+}
+
+.artifact-editor::backdrop {
+  background: #000a;
+}
+
+.artifact-editor form,
+.artifact-editor label {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.artifact-editor header {
+  display: flex;
+  justify-content: space-between;
+}
+
+.artifact-editor textarea {
+  width: 100%;
+  min-height: 12rem;
+  border: 1px solid currentColor;
+  border-radius: 0.4rem;
+  padding: 0.5rem;
+}
+
+.message-actions,
+.chat-artifacts {
+  margin-block: 0.5rem;
+}
+
+.message-actions button,
+.chat-artifacts button,
+.chat-controls button,
+.artifact-editor button {
+  display: inline-block;
+  padding: 0.3rem 0.5rem;
+  margin-inline-end: 0.35rem;
+  text-decoration: underline;
+}
+
+
+.composer-entry > .composer-action[type="submit"] {
+  flex-shrink: 0;
+}
+
+@media (max-width: 480px) {
+  .composer-entry:has(.send-correction) {
+    flex-wrap: wrap;
+  }
+
+  .composer-entry:has(.send-correction) textarea {
+    min-width: 65%;
+  }
+}

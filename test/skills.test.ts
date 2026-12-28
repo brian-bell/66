@@ -31,10 +31,10 @@ test("approved skills plan: a reopened chat lists the single seed and offers an 
     const skills = request.messages.find((message) => message.role === "system")?.sections?.skills;
     const list = skills?.split("\n").find((line) => line.startsWith("["));
     assert.ok(list);
-    assert.deepEqual(JSON.parse(list), [{ id: "deep-research", name: "Deep research", description: "When I ask for in-depth research.",
+    assert.deepEqual(JSON.parse(list), [{ id: "deep-research", name: "Deep research", description: "When I ask for in-depth research.", abilities: ["web_search", "read_page"],
       unavailable: "Web search needs BRAVE_SEARCH_API_KEY." }]);
     return fauxAssistantMessage("Deep research is for in-depth research. Its search key is not configured.");
-  }, fauxAssistantMessage(fauxToolCall("run_skill", { skillId: "deep-research", brief: researchQuestion }), { stopReason: "toolUse" }),
+  }, fauxAssistantMessage(fauxToolCall("run_skill", { skillId: "deep-research", brief: researchQuestion, queries: [], urls: [] }), { stopReason: "toolUse" }),
   (request) => {
     const tools = request.messages.flatMap((message) => message.role === "system" ? message.toolsAdded ?? [] : []);
     assert.equal(tools.some(({ name }) => name === "run_skill"), false);
@@ -51,9 +51,10 @@ test("approved skills plan: a reopened chat lists the single seed and offers an 
     const entry = watch.value.entries.find(skillOffer);
     assert.ok(entry);
     assert.deepEqual(await session.skills.card(session.conversationId, entry.id), {
-      offer: { name: "Deep research", question: researchQuestion, unavailable: "Web search needs BRAVE_SEARCH_API_KEY." },
+      offer: { name: "Deep research", question: researchQuestion, unavailable: "Web search needs BRAVE_SEARCH_API_KEY.",
+        preview: { revision: 1, question: researchQuestion, queries: [], urls: [] } },
     });
-    await assert.rejects(session.skills.start(session.conversationId, entry.id), /Web search needs BRAVE_SEARCH_API_KEY/);
+    await assert.rejects(session.skills.start(session.conversationId, entry.id, 1), /Web search needs BRAVE_SEARCH_API_KEY/);
   } finally { await watch.stop(); }
   const id = await session.routineThread({ id: morningBriefingId, name: morningBriefingName });
   const briefing = await session.getThread(id);

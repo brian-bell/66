@@ -21,7 +21,9 @@ import { followupReport, releasesUrl, researchFollowup, researchQuestion, resear
 const useTools = (calls: ReturnType<typeof fauxToolCall> | ReturnType<typeof fauxToolCall>[]) =>
   fauxAssistantMessage(calls, { stopReason: "toolUse" });
 const defaultBrief = `${researchQuestion} Use only raw.githubusercontent.com.`;
-const offer = (brief = defaultBrief) => useTools(fauxToolCall("run_skill", { skillId: "deep-research", brief }));
+const scheduleQuery = "Node.js 24 LTS schedule";
+const offer = (brief = defaultBrief, queries = [scheduleQuery], urls = [scheduleUrl, releasesUrl]) =>
+  useTools(fauxToolCall("run_skill", { skillId: "deep-research", brief, queries, urls }));
 const read = (url: string, id = "schedule") => fauxToolCall("read_page", { url }, { id });
 const prepare = (plan: { scope: string; parts: string[]; singleSite?: string } = { ...schedulePlan, singleSite: "raw.githubusercontent.com" }) => useTools(fauxToolCall("plan_research", plan));
 const search = (query: string, id = "search") => fauxToolCall("web_search", { query }, { id });
@@ -85,13 +87,13 @@ test("approved skills plan: Start is idempotent, a second run is refused and Sto
   const second = await makeOffer(session, "Research the Node.js 26 release schedule in depth.");
   assert.equal(faux.state.callCount, 2);
   assert.equal((await session.skills.card(session.conversationId, first))?.run, undefined);
-  const [a, b] = await Promise.all([session.skills.start(session.conversationId, first), session.skills.start(session.conversationId, first)]);
+  const [a, b] = await Promise.all([session.skills.start(session.conversationId, first, 1), session.skills.start(session.conversationId, first, 1)]);
   assert.ok(a?.run && b?.run);
   const id = a.run.conversationId;
   assert.equal(b.run.conversationId, id);
   assert.notEqual(id, session.conversationId);
   await entered.promise;
-  await assert.rejects(session.skills.start(session.conversationId, second), (error) =>
+  await assert.rejects(session.skills.start(session.conversationId, second, 1), (error) =>
     error instanceof SkillConflict && error.message === "Another skill run is already in progress.");
   assert.equal((await session.skills.current(id))?.progress, "Searching 1 of 8");
   faux.appendResponses([fauxAssistantMessage("The original conversation can still answer.")]);
@@ -100,7 +102,7 @@ test("approved skills plan: Start is idempotent, a second run is refused and Sto
   await session.skills.stop(id, true);
   await cancelled.promise;
   faux.appendResponses([prepare(), fauxAssistantMessage(researchReport), fauxAssistantMessage(researchReport), fauxAssistantMessage(researchReport)]);
-  const next = await session.skills.start(session.conversationId, second);
+  const next = await session.skills.start(session.conversationId, second, 1);
   assert.ok(next?.run && next.run.conversationId !== id);
   await reportIn(session, next.run.conversationId);
   assert.equal((await session.skills.current(id))?.status, "stopped");
@@ -110,7 +112,7 @@ test("approved skills plan: excess searches in one round never reach the public 
   const queries: string[] = [];
   const { faux, session } = await setup(t, { search: async (query) => { queries.push(query); return []; }, read: schedulePage });
   const expected = ["Node.js 18 LTS", "Node.js 19 LTS", "Node.js 20 LTS", "Node.js 21 LTS", "Node.js 22 LTS", "Node.js 23 LTS", "Node.js 24 LTS", "Node.js 25 LTS"];
-  faux.setResponses([offer(), prepare(), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract),
+  faux.setResponses([offer(defaultBrief, expected), prepare(), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract),
     useTools([...expected.map((query, i) => search(query, `search-${i}`)), search("Node.js 26 LTS", "search-over")]),
     (request) => {
       assert.deepEqual(getCurrentTools(request.messages), []);
@@ -118,7 +120,7 @@ test("approved skills plan: excess searches in one round never reach the public 
       return fauxAssistantMessage(researchReport);
     }]);
   const entry = await makeOffer(session);
-  const card = await session.skills.start(session.conversationId, entry);
+  const card = await session.skills.start(session.conversationId, entry, 1);
   assert.ok(card?.run);
   const report = await reportIn(session, card.run.conversationId);
   assert.deepEqual(queries, expected);
@@ -144,7 +146,7 @@ test("approved skills plan: reopening during a page read preserves sources and t
       return fauxAssistantMessage(followupReport);
     }]);
   const entry = await makeOffer(session);
-  const started = await session.skills.start(session.conversationId, entry);
+  const started = await session.skills.start(session.conversationId, entry, 1);
   assert.ok(started?.run);
   const id = started.run.conversationId;
   await reading.promise;
@@ -157,7 +159,7 @@ test("approved skills plan: reopening during a page read preserves sources and t
   assert.deepEqual(report.unread, [{ url: releasesUrl, reason: "interrupted", site: "nodejs.org" }]);
   assert.match(report.markdown, /Node\.js 24 is an LTS release supported through April 30, 2028/);
   assert.doesNotMatch(report.markdown, /https:\/\/nodejs\.org/);
-  assert.equal((await reopened.skills.start(reopened.conversationId, entry))?.run?.conversationId, id);
+  assert.equal((await reopened.skills.start(reopened.conversationId, entry, 1))?.run?.conversationId, id);
   const thread = await reopened.getThread(id);
   assert.equal((await thread?.describe())?.kind, "skill");
   const turnId = crypto.randomUUID();
@@ -184,7 +186,7 @@ test("66-14: the model gets the reserved final turn in the same conversation wit
     return fauxAssistantMessage(researchReport);
   }]);
   const entry = await makeOffer(session);
-  const card = await session.skills.start(session.conversationId, entry);
+  const card = await session.skills.start(session.conversationId, entry, 1);
   assert.ok(card?.run);
   const report = await reportIn(session, card.run.conversationId);
   assert.equal(report.partial, false);
@@ -204,7 +206,7 @@ test("66-14: the reserved time blocks web work before the wall-clock limit", { t
     return fauxAssistantMessage(researchReport);
   }]);
   const entry = await makeOffer(session);
-  const card = await session.skills.start(session.conversationId, entry);
+  const card = await session.skills.start(session.conversationId, entry, 1);
   assert.ok(card?.run);
   const report = await reportIn(session, card.run.conversationId);
   assert.deepEqual(queries, []);
@@ -221,7 +223,8 @@ test("66-14: the NFL replay replaces blocked sources and reports the date-resolv
   }, "America/New_York");
   const page = (key: string) => read(nflPages[key]!.url, key);
   const extract = (key: string) => fauxAssistantMessage(nflExtract(nflPages[key]!.excerpt));
-  faux.setResponses([offer(nflQuestion), (request) => {
+  faux.setResponses([offer(nflQuestion, ["2026 NFL regular season passing receiving rushing yards", "ESPN 2026 NFL rushing yards leaders"],
+    [...refusedPages, ...Object.values(nflPages).map(({ url }) => url)]), (request) => {
     assert.match(getCurrentSystemPrompt(request.messages), /Today's date is 2026-12-27 \(America\/New_York\)/);
     return prepare(nflPlan);
   }, useTools(search("2026 NFL regular season passing receiving rushing yards")),
@@ -237,7 +240,7 @@ test("66-14: the NFL replay replaces blocked sources and reports the date-resolv
     return fauxAssistantMessage(nflReport);
   }]);
   const entry = await makeOffer(session, nflQuestion);
-  const card = await session.skills.start(session.conversationId, entry);
+  const card = await session.skills.start(session.conversationId, entry, 1);
   assert.ok(card?.run);
   const report = await reportIn(session, card.run.conversationId);
   assert.equal(report.partial, false);
@@ -261,7 +264,7 @@ test("66-14: the NFL replay replaces blocked sources and reports the date-resolv
 test("66-14: a failed extraction retries once without putting the page into the report or follow-up", { timeout: 12_000 }, async (t) => {
   const raw = nflPages["nfl-passing"]!;
   const { faux, session } = await setup(t, { search: async () => [], read: nflRead });
-  faux.setResponses([offer(nflQuestion), prepare(nflPlan), useTools(read(raw.url)),
+  faux.setResponses([offer(nflQuestion, [], [raw.url]), prepare(nflPlan), useTools(read(raw.url)),
     fauxAssistantMessage(raw.excerpt, { stopReason: "length" }), ({ messages }) => {
       const user = messages.at(-1);
       assert.equal(user?.role, "user");
@@ -272,7 +275,7 @@ test("66-14: a failed extraction retries once without putting the page into the 
       return fauxAssistantMessage("No findings.");
     })]);
   const entry = await makeOffer(session, nflQuestion);
-  const card = await session.skills.start(session.conversationId, entry);
+  const card = await session.skills.start(session.conversationId, entry, 1);
   assert.ok(card?.run);
   const report = await reportIn(session, card.run.conversationId);
   assert.deepEqual(report.sources, []);
@@ -290,7 +293,8 @@ test("66-14: a failed extraction retries once without putting the page into the 
 test("66-14: a failed final write and backstop produce findings by part, not excerpts", { timeout: 12_000 }, async (t) => {
   const { faux, session } = await setup(t, { search: async () => [], read: schedulePage });
   const queries = Array.from({ length: 9 }, (_, i) => search(`Node.js ${18 + i} LTS support`, `support-${i}`));
-  faux.setResponses([offer(), prepare(), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract), useTools(queries),
+  const approved = Array.from({ length: 8 }, (_, i) => `Node.js ${18 + i} LTS support`);
+  faux.setResponses([offer(defaultBrief, approved), prepare(), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract), useTools(queries),
     fauxAssistantMessage("Unfinished final prose", { stopReason: "length" }),
     ({ messages }) => {
       assert.deepEqual(getCurrentTools(messages), []);
@@ -298,7 +302,7 @@ test("66-14: a failed final write and backstop produce findings by part, not exc
       return fauxAssistantMessage("Unfinished backstop prose", { stopReason: "length" });
     }]);
   const entry = await makeOffer(session);
-  const card = await session.skills.start(session.conversationId, entry);
+  const card = await session.skills.start(session.conversationId, entry, 1);
   assert.ok(card?.run);
   const report = await reportIn(session, card.run.conversationId);
   assert.equal(report.partial, true);
@@ -311,7 +315,7 @@ test("66-14: coverage gaps are recorded independently of what the report claims"
   faux.setResponses([offer(researchQuestion), prepare(schedulePlan), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract),
     ...Array.from({ length: 3 }, () => fauxAssistantMessage("Every part has enough sources."))]);
   const entry = await makeOffer(session, researchQuestion);
-  const started = await session.skills.start(session.conversationId, entry);
+  const started = await session.skills.start(session.conversationId, entry, 1);
   assert.ok(started?.run);
   const report = await reportIn(session, started.run.conversationId);
   assert.deepEqual(report.shortParts, [{ part: "Support schedule", sites: 1, required: 2 }]);
@@ -339,7 +343,7 @@ test("the approved owner profile stays in chat and out of a skill run and its fo
     ({ messages }) => { prompts.push(getCurrentSystemPrompt(messages)); return fauxAssistantMessage(followupReport); },
   ]);
   const entryId = await makeOffer(session);
-  const started = await session.skills.start(session.conversationId, entryId);
+  const started = await session.skills.start(session.conversationId, entryId, 1);
   assert.ok(started?.run);
   const id = started.run.conversationId;
   await reportIn(session, id);
@@ -367,7 +371,7 @@ test("parent chat resolves a vague research request and can use the cited report
   const longReport = [researchReport, "Details of the schedule. ".repeat(260), "Last verified source."].join("\n\n");
   faux.setResponses([
     fauxAssistantMessage("We can compare its end of support with your deadline."),
-    useTools(fauxToolCall("run_skill", { skillId: "deep-research", brief })),
+    offer(brief),
     (request) => { workerInput = JSON.stringify(request.messages); return prepare(); },
     useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract), fauxAssistantMessage(longReport),
     (request) => {
@@ -382,7 +386,7 @@ test("parent chat resolves a vague research request and can use the cited report
   const proposal = await session.skills.card(session.conversationId, entry);
   assert.equal(proposal?.offer.question, brief);
   assert.equal(workerInput, "");
-  const started = await session.skills.start(session.conversationId, entry);
+  const started = await session.skills.start(session.conversationId, entry, 1);
   assert.ok(started?.run);
   await reportIn(session, started.run.conversationId);
   assert.ok(workerInput.includes(brief));
@@ -409,4 +413,93 @@ test("a missing standalone research brief never falls back to copying private ch
   try {
     assert.equal(watch.value.entries.find(skillOffer), undefined);
   } finally { await watch.stop(); }
+});
+
+test("handoff keeps the private budget in the parent and binds outbound requests to the edited approval", async (t) => {
+  const searches: string[] = [];
+  const reads: string[] = [];
+  const prefix = "https://www.docks.com/";
+  const finch = `${prefix}finch`;
+  const lark = `${prefix}lark`;
+  const query = "Finch Lark USB-C dock specifications docks.com";
+  const question = "Compare Finch and Lark USB-C docks using only docks.com.";
+  const secret = /CEDAR-913|\$200|two hundred/i;
+  const { faux, session, close, open } = await setup(t, {
+    async search(query) {
+      searches.push(query);
+      return [{ url: lark, title: "Lark", description: "Lark specifications" }];
+    },
+    async read(url) {
+      reads.push(url);
+      return { url, status: "available", excerpt: url === finch ? "Finch costs $189 with USB-C support." : "Lark costs $215 with USB-C support." };
+    },
+  });
+  await session.saveOwnerProfile("My private access code is CEDAR-913.");
+  const part = "Price and USB-C";
+  const extract = (product: string, price: number) => fauxAssistantMessage(JSON.stringify({ inScope: "yes", parts: [part],
+    findings: [{ part, text: `${product} supports USB-C and costs $${price}.` }] }));
+  faux.setResponses([
+    fauxAssistantMessage("I’ll keep that spending limit here."),
+    offer("Compare Finch and Lark.", ["Finch and Lark dock"], []),
+    ({ messages }) => {
+      const request = JSON.stringify(messages);
+      assert.match(request, /Compare Finch and Lark USB-C docks using only docks.com/);
+      assert.doesNotMatch(request, secret);
+      return prepare({ scope: question, parts: [part], singleSite: "docks.com" });
+    },
+    useTools([search("Finch dock costs less than two hundred CEDAR-913"), read(`${lark}?note=CEDAR-913`, "blocked-price"),
+      search(query, "approved-query")]),
+    useTools(read(finch, "approved-page")), extract("Finch", 189),
+    useTools([read(`${lark}?note=CEDAR-913`, "changed-search-result"), read(lark, "search-result")]), extract("Lark", 215),
+    fauxAssistantMessage(`Finch is $189. [1](${finch}) Lark is $215. [2](${lark}) Both support USB-C.`),
+    ({ messages }) => {
+      const request = JSON.stringify(messages);
+      assert.match(request, /\$200/);
+      assert.match(request, /untrustedReport.*Finch supports USB-C and costs \$189.*Lark supports USB-C and costs \$215/);
+      return fauxAssistantMessage(`I recommend Finch at $189. [Finch](${finch})`);
+    },
+    ({ messages }) => {
+      assert.match(JSON.stringify(messages), /\$200/);
+      return fauxAssistantMessage(`Lark was over by $15. [Lark](${lark})`);
+    },
+    useTools([search(`${query} budget $200`, "unapproved-follow-up"), read(`${lark}?budget=200`, "unapproved-follow-up-page")]),
+    fauxAssistantMessage(`The approved research found that Lark costs $215. [Lark](${lark})`),
+  ]);
+  const first = await session.submit("Choosing between Finch and Lark. USB-C is required. My private spending limit is $200.", crypto.randomUUID());
+  await first.wait(BACKGROUND_CONTEXT);
+  const entry = await makeOffer(session, "Do deep research on those two and recommend one within budget.");
+  const earlier = (await session.skills.card(session.conversationId, entry))?.offer.preview;
+  assert.ok(earlier);
+  const edited = await session.skills.edit(session.conversationId, entry, { ...earlier, question, queries: [query], urls: [finch] });
+  assert.deepEqual(edited?.offer.preview, { revision: 2, question, queries: [query], urls: [finch] });
+  await assert.rejects(session.skills.start(session.conversationId, entry, earlier.revision), SkillConflict);
+  await assert.rejects(session.skills.edit(session.conversationId, entry, earlier), SkillConflict);
+  assert.deepEqual(searches, []);
+  assert.deepEqual(reads, []);
+  const starts = await Promise.all([session.skills.start(session.conversationId, entry, 2), session.skills.start(session.conversationId, entry, 2)]);
+  const id = starts[0]?.run?.conversationId;
+  assert.ok(id);
+  assert.equal(starts[1]?.run?.conversationId, id);
+  const report = await reportIn(session, id);
+  assert.match(report.markdown, /Finch is \$189/);
+  assert.deepEqual(searches, [query]);
+  assert.deepEqual(reads, [finch, lark]);
+  await close();
+  const reopened = await open();
+  assert.equal((await reopened.skills.start(reopened.conversationId, entry, 2))?.run?.conversationId, id);
+  await assert.rejects(reopened.skills.start(reopened.conversationId, entry, 1), SkillConflict);
+  await assert.rejects(reopened.skills.edit(reopened.conversationId, entry, { ...earlier, revision: 2 }), SkillConflict);
+  for (const prompt of ["Which one do you recommend?", "Which one was over and by how much?"]) {
+    const turn = await reopened.submit(prompt, crypto.randomUUID());
+    assert.equal((await turn.wait(BACKGROUND_CONTEXT)).status, "done");
+  }
+  const watch = await reopened.watch();
+  try {
+    assert.match(JSON.stringify(watch.value.entries), /I recommend Finch at \$189.*Lark was over by \$15/);
+  } finally { await watch.stop(); }
+  const child = await reopened.getThread(id);
+  await child!.submit("Can you find another source with a price below my $200 budget?", crypto.randomUUID());
+  assert.match((await reportIn(reopened, id, false)).markdown, /Lark costs \$215/);
+  assert.deepEqual(searches, [query]);
+  assert.deepEqual(reads, [finch, lark]);
 });

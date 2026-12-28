@@ -27,15 +27,19 @@
     "@js-temporal/polyfill": "^0.5.1",
     "fastify": "5.12.10",
     "htmlparser2": "12.0.0",
+    "image-size": "^2.4.0",
+    "pdfjs-dist": "^6.5.438",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
     "tldts": "^7.6.10",
     "unified": "^11.0.5",
-    "unist-util-visit": "^5.2.0"
+    "unist-util-visit": "^5.2.0",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "@types/node": "24.19.5",
+    "@types/yauzl": "^3.4.0",
     "concurrently": "^10.1.0",
     "typescript": "7.1.2"
   },

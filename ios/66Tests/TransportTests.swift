@@ -40,6 +40,8 @@ struct TransportTests {
         #expect(read.value(forHTTPHeaderField: "Origin") == nil)
         let forget = try api.request("/api/chat/memories/one", method: "DELETE")
         #expect(forget.value(forHTTPHeaderField: "Origin") == "https://assistant.tailnet.ts.net")
+        let revise = try api.request("/api/conversations/1/skill-offers/2", method: "PUT")
+        #expect(revise.value(forHTTPHeaderField: "Origin") == "https://assistant.tailnet.ts.net")
         let write = try api.request("/api/conversations", method: "POST", body: Data("{}".utf8))
         #expect(write.url?.absoluteString == "https://assistant.tailnet.ts.net/api/conversations")
         #expect(write.value(forHTTPHeaderField: "Origin") == "https://assistant.tailnet.ts.net")
@@ -51,6 +53,54 @@ struct TransportTests {
 private class FixtureBundle: NSObject {}
 
 struct ConversationTests {
+    @Test("Control status comes from live progress and survives reply deltas")
+    func correctionStatus() throws {
+        let frames = """
+        event: progress
+        data: {"status":"running","partial":"","activeSubmissionId":17,"controls":{"paused":false,"items":[{"requestId":"123","text":"Drop Kite. Only compare warranty.","kind":"steer","status":"applied","targetSubmissionId":17}]}}
+
+        event: delta
+        data: {"offset":0,"text":"Finch and Lark"}
+
+        """ + "\n"
+        var reader = EventReader()
+        let events = try frames.utf8.compactMap { try reader.push($0) }
+        let progress = try #require(events.last)
+        guard case .progress(let reply) = progress else {
+            Issue.record("Expected progress")
+            return
+        }
+        #expect(reply.partial == "Finch and Lark")
+        #expect(reply.controls?.items.first?.stateLabel == "Correction applied")
+        #expect(reply.controls?.items.first?.targetSubmissionId == 17)
+        #expect(Progress.idle.controls == nil)
+    }
+
+    @Test("File references use versioned parts with a text fallback for unknown versions")
+    func messageParts() throws {
+        let turn = Turn(text: "Read the attachment", requestId: requestID(), briefingRequestId: nil,
+                        parts: MessageParts(version: 1, items: [.init(type: "file", id: "file-1")]))
+        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(turn)) as? [String: Any])
+        let parts = try #require(object["parts"] as? [String: Any])
+        #expect(parts["version"] as? Int == 1)
+        #expect(parts["items"] as? [[String: String]] == [["type": "file", "id": "file-1"]])
+        let future = Data(#"{"id":30,"role":"user","text":"fallback","incomplete":false,"parts":{"version":2,"items":[{"attachment":"some future shape"}]}}"#.utf8)
+        let decoded = try JSONDecoder().decode(Message.self, from: future)
+        #expect(decoded.text == "fallback")
+        #expect(decoded.parts?.items.isEmpty == true)
+    }
+
+    @Test("Research approval binds only the reviewed revision and older offers decode")
+    func researchApproval() throws {
+        let old = Data(#"{"offer":{"name":"Research","question":"Compare docks"}}"#.utf8)
+        #expect(try JSONDecoder().decode(SkillCard.self, from: old).offer.preview == nil)
+        let response = Data(#"{"offer":{"name":"Research","question":"Compare docks","preview":{"revision":4,"question":"Compare Finch and Lark USB-C docks","queries":["Finch dock USB-C","Lark dock USB-C"],"urls":[]}}}"#.utf8)
+        let preview = try #require(JSONDecoder().decode(SkillCard.self, from: response).offer.preview)
+        #expect(preview.queries == ["Finch dock USB-C", "Lark dock USB-C"])
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(RevisionApproval(revision: preview.revision))) as? [String: Int]
+        #expect(json == ["revision": 4])
+    }
+
     @Test("Activity tracks the actual source and effort until completion")
     func liveActivity() throws {
         var progress = Progress(status: .running, partial: "", retrySubmissionId: nil, historySummaryFailed: nil)

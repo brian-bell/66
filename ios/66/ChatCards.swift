@@ -95,6 +95,7 @@ private struct LinkedResearch: View {
 }
 
 struct SkillOfferCard: View {
+    @Environment(Session.self) private var session
     let api: API
     let conversation, entry: Int
     let open: (Int, String?) -> Void
@@ -102,6 +103,8 @@ struct SkillOfferCard: View {
     @State private var error: String?
     @State private var request = UUID()
     @State private var acting = false
+    @State private var reviewing = false
+    private struct Refresh: Hashable { let request: UUID; let wake: Int }
     private var path: String { "/api/conversations/\(conversation)/skill-offers/\(entry)" }
 
     var body: some View {
@@ -119,22 +122,33 @@ struct SkillOfferCard: View {
                     if run.working { Button("Stop", role: .destructive) { act("stop") }.disabled(acting || run.status == "stopping") }
                     Button("Open research chat") { open(run.conversationId, nil) }
                 } else if let reason = card.offer.unavailable { Text(reason).foregroundStyle(.secondary) }
-                else {
-                    Text("Check the brief for private details before starting. Web research sends search terms to public services.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Button { act("start") } label: { Text("Start").foregroundStyle(Color.ink) }
+                else if card.offer.preview != nil {
+                    Button { reviewing = true } label: { Text("Review search terms").foregroundStyle(Color.ink) }
                         .buttonStyle(.borderedProminent).disabled(acting)
+                } else {
+                    Text("Ask 66 for a fresh research brief to review its public search terms.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             } else if error == nil { ProgressView("Loading research…") }
             if let error { InlineFailure(text: error) { request = UUID() } }
-        }.task(id: request) {
+        }.sheet(isPresented: $reviewing) {
+            if let preview = card?.offer.preview {
+                NavigationStack {
+                    SkillPreviewEditor(api: api, path: path, preview: preview) { value in
+                        card = value
+                        if value.run != nil { reviewing = false; request = UUID() }
+                    }
+                }.tint(.gold)
+            }
+        }.task(id: Refresh(request: request, wake: session.wake)) {
             repeat {
                 do {
                     let value: SkillCard = try await api.get(path)
                     try Task.checkCancellation()
                     if !acting { card = value; error = nil }
-                    if value.run?.working != true { return }
-                    try await Task.sleep(for: .seconds(1))
+                    if let run = value.run, !run.working { return }
+                    if value.offer.unavailable != nil && value.run == nil { return }
+                    try await Task.sleep(for: .seconds(value.run?.working == true ? 1 : 5))
                 } catch {
                     if !Task.isCancelled { self.error = "Couldn’t reach this skill run. Try again." }
                     return
@@ -153,6 +167,114 @@ struct SkillOfferCard: View {
                 error = nil
                 request = UUID()
             } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct SkillPreviewEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let api: API
+    let path: String
+    let updated: (SkillCard) -> Void
+    @State private var preview: SkillCard.Preview
+    @State private var question: String
+    @State private var queries: String
+    @State private var urls: String
+    @State private var busy = false
+    @State private var failure: String?
+    @State private var conflict: SkillCard.Preview?
+
+    init(api: API, path: String, preview: SkillCard.Preview, updated: @escaping (SkillCard) -> Void) {
+        self.api = api
+        self.path = path
+        self.updated = updated
+        _preview = State(initialValue: preview)
+        _question = State(initialValue: preview.question)
+        _queries = State(initialValue: preview.queries.joined(separator: "\n"))
+        _urls = State(initialValue: preview.urls.joined(separator: "\n"))
+    }
+
+    private func lines(_ value: String) -> [String] {
+        value.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    private var edited: SkillCard.Preview {
+        .init(revision: preview.revision, question: question.trimmingCharacters(in: .whitespacesAndNewlines),
+              queries: lines(queries), urls: lines(urls))
+    }
+
+    var body: some View {
+        Form {
+            Section("Brief") {
+                TextField("Public objective", text: $question, axis: .vertical)
+                    .accessibilityIdentifier("research-objective")
+            }
+            Section("Public search terms") {
+                TextField("One search term per line", text: $queries, axis: .vertical)
+                    .accessibilityIdentifier("research-queries")
+            }
+            Section {
+                TextField("One URL per line", text: $urls, axis: .vertical)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("research-urls")
+            } header: { Text("Direct page URLs") } footer: {
+                Text("66 sends the search terms to public services and may open pages from the results.")
+            }
+            if let conflict {
+                Section("Latest brief from the server") {
+                    Text(conflict.question)
+                    ForEach(Array((conflict.queries + conflict.urls).enumerated()), id: \.offset) { _, term in Text(term) }
+                    Button("Use latest brief") { resolve(conflict, keepEdits: false) }
+                    Button("Keep my edits") { resolve(conflict, keepEdits: true) }
+                }
+            }
+            if let failure { Text(failure).foregroundStyle(.secondary) }
+            Section {
+                if edited != preview {
+                    Button("Save brief") { submit(start: false) }
+                        .disabled(edited.question.isEmpty || (edited.queries.isEmpty && edited.urls.isEmpty))
+                } else {
+                    Button("Start") { submit(start: true) }
+                }
+            }.disabled(busy || conflict != nil)
+        }.disabled(busy).interactiveDismissDisabled(busy)
+            .navigationTitle("Review research").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(busy) } }
+    }
+
+    private func resolve(_ latest: SkillCard.Preview, keepEdits: Bool) {
+        preview = latest
+        if !keepEdits {
+            question = latest.question
+            queries = latest.queries.joined(separator: "\n")
+            urls = latest.urls.joined(separator: "\n")
+        }
+        conflict = nil
+        failure = nil
+    }
+
+    private func submit(start: Bool) {
+        let submitted = edited
+        busy = true
+        failure = nil
+        Task {
+            defer { busy = false }
+            do {
+                let result: SkillCard
+                if start {
+                    result = try await api.post("\(path)/start", RevisionApproval(revision: submitted.revision))
+                } else {
+                    result = try await api.put(path, submitted)
+                }
+                updated(result)
+                if let latest = result.offer.preview { resolve(latest, keepEdits: false) }
+            } catch APIError.status(409, _) {
+                failure = "The brief changed on another device. Review the latest version before approving."
+                if let latest: SkillCard = try? await api.get(path) {
+                    updated(latest)
+                    conflict = latest.offer.preview
+                }
+            } catch { failure = error.localizedDescription }
         }
     }
 }

@@ -15,6 +15,7 @@ import { followupReport, releasesUrl, researchFollowup, scheduleExtract, schedul
   scheduleExcerpt, scheduleUrl } from "./research.ts";
 import { firstPages, nflExtract, nflPages, nflPlan, nflQuestion, nflRead, nflReport, refusedPages, replacement } from "./nfl-research.ts";
 import { skillDraftCall } from "./skill-draft.ts";
+import { continuedAnswer, steerAnswer, steerCorrection, steerPrompt, truncatedAnswer, truncatePrompt } from "./conversation-controls.ts";
 
 const [path, port, hold, developmentOrigin, usageReplay] = process.argv.slice(2);
 assert.ok(path && port);
@@ -46,7 +47,8 @@ const gateway = createGateway(settings, async (url, options) => {
   assert.equal(body.max_completion_tokens, extraction ? 1_000 : body.messages[0].content.includes("No more tool calls.") ? 4_000 : 16_384);
   const tools = new Set<string>(body.tools?.map(({ function: { name } }: { function: { name: string } }) => name));
   const inResearch = tools.has("read_page");
-  const skillCall = question === "Check my calendar for today." ? { name: "read_personal_source", args: { source: "calendar" } }
+  const skillCall = question === steerPrompt ? { name: "read_personal_source", args: { source: "calendar", date: "2031-05-07" } }
+    : question === "Check my calendar for today." ? { name: "read_personal_source", args: { source: "calendar" } }
     : question === "Look up Node.js 24 LTS release schedule" ? { name: "lookup_web", args: { query: "Node.js 24 LTS release schedule" } }
     : skillDraftCall(question, body.messages[0].content);
   if (skillCall?.name === "lookup_web") quickLookup = true;
@@ -69,10 +71,11 @@ const gateway = createGateway(settings, async (url, options) => {
   const nflTool = inResearch
     ? !planResult ? { name: "plan_research", args: nflPlan }
       : reads < nflReadOrder.length ? { name: "read_page", args: { url: nflReadOrder[reads] } } : undefined
-    : { name: "run_skill", args: { skillId: "deep-research", brief: nflQuestion } };
+    : { name: "run_skill", args: { skillId: "deep-research", brief: nflQuestion, queries: [], urls: nflReadOrder } };
   const researchTool: { name: string; args: Record<string, unknown> } | undefined = nflRun ? nflTool : (question === researchQuestion ? inResearch
     ? { name: "plan_research", args: schedulePlan }
-    : { name: "run_skill", args: { skillId: "deep-research", brief: researchQuestion } }
+    : { name: "run_skill", args: { skillId: "deep-research", brief: researchQuestion,
+      queries: ["Node.js 24 LTS release schedule"], urls: [scheduleUrl, releasesUrl] } }
     : inResearch && typeof question === "string" && question.includes('"untrustedSearchResults"')
       ? { name: "read_page", args: { url: scheduleUrl } }
       : inResearch && typeof question === "string" && question.includes('"untrustedFindings"')
@@ -115,7 +118,15 @@ const gateway = createGateway(settings, async (url, options) => {
   const webQuestion = question === "Find official Node.js release notes for a Friday briefing at 8 AM.";
   const routineCall = question === "Draft a weekday briefing called Review queue at 8 AM with GitHub only.";
   const starterQuestion = question === "Could you explain how sourdough starter works?";
-  const text = starterQuestion ? hold === "true" ? "Starter ferments flour and water." : "Wild yeast and bacteria feed on flour, producing bubbles and acidity."
+  if (question === steerCorrection) {
+    assert.equal(body.messages.filter((message: { content?: string }) => message.content === steerCorrection).length, 1);
+    assert.ok(body.messages.some((message: { content?: string }) => message.content === steerPrompt));
+  }
+  const text = question === steerCorrection ? steerAnswer
+    : question === truncatePrompt ? truncatedAnswer
+    : typeof question === "string" && question.startsWith("Continue your immediately preceding answer") ? truncatedAnswer + "\n" + continuedAnswer
+    : starterQuestion ? hold === "true" ? "Starter ferments flour and water." : "Wild yeast and bacteria feed on flour, producing bubbles and acidity."
+    : evidence?.fixtures ? "Finch, Lark and Kite are included in the uncorrected result."
     : evidence?.source === "calendar" ? evidence.status === "unavailable" ? "Calendar unavailable."
       : `[Daily sync](${evidence.events.find(({ title }: { title: string }) => title === "Daily sync").url}) overlaps Design review.`
     : parentFollowUp || evidence?.pages ? `Support ends on [April 30, 2028](${scheduleUrl}).`
@@ -137,7 +148,7 @@ const gateway = createGateway(settings, async (url, options) => {
     : "Completed reply";
   if (!summary) process.send?.({ question: followUp ? structured.question : question });
 
-  const chunk = (delta: Record<string, unknown>, finish_reason: "stop" | "tool_calls" | null = null) => "data: " + JSON.stringify({
+  const chunk = (delta: Record<string, unknown>, finish_reason: "stop" | "length" | "tool_calls" | null = null) => "data: " + JSON.stringify({
     id: "test-response", model: modelId, choices: [{ index: 0, delta, finish_reason }],
   }) + "\n\n";
   const encoder = new TextEncoder();
@@ -167,7 +178,7 @@ const gateway = createGateway(settings, async (url, options) => {
         if (question === "Show streamed reply") {
           controller.enqueue(encoder.encode(chunk({ content: "\n\n`example()`\n\n<script>alert(1)</script>" })));
         }
-        controller.enqueue(encoder.encode(chunk({}, "stop")));
+        controller.enqueue(encoder.encode(chunk({}, question === truncatePrompt ? "length" : "stop")));
         if (question === meteredQuestion) controller.enqueue(encoder.encode(`data: ${JSON.stringify({
           id: "test-response", model: modelId, usage: meteredUsage, choices: [],
         })}\n\n`));
@@ -224,7 +235,20 @@ const session = await openPiSession(path, gateway.models, gateway.model, (id, ru
     }
     return { url, status: "available", title: "Node.js release schedule", excerpt: scheduleExcerpt };
   },
-}, undefined, (request, signal) => briefings.readChatSource(request, signal));
+}, undefined, async (request, signal) => {
+  if (request.source !== "calendar" || request.date !== "2031-05-07") return briefings.readChatSource(request, signal);
+  if (hold === "true") await new Promise<void>((resolve, reject) => {
+    const cleanup = () => { process.off("message", release); signal.removeEventListener("abort", abort); };
+    const release = (message: { finishSteer?: boolean }) => {
+      if (message?.finishSteer) { cleanup(); resolve(); }
+    };
+    const abort = () => { cleanup(); reject(signal.reason); };
+    if (signal.aborted) return abort();
+    process.on("message", release);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  return { status: "available", fixtures: ["Finch", "Lark", "Kite"] };
+});
 const redirectUri = `http://${host}:${port}`;
 const github = gitHubFixture(`${path}.github.pem`);
 const google = googleFixture(redirectUri);

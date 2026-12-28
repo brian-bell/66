@@ -60,6 +60,7 @@ const server = createServer(async (request, response) => {
         case '/test/disconnect': await stop(); break;
         case '/test/resume': await stop(); await start(false); break;
         case '/test/finish': child.send({ finish: true, finishResearch: true }); break;
+        case '/test/finish-steer': child.send({ finishSteer: true }); break;
         case '/test/reject': rejected = true; break;
         case '/test/accept': rejected = false; break;
         case '/test/silent': silent = true; break;

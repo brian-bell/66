@@ -47,7 +47,10 @@ export type SkillReport = {
   shortParts?: { part: string; sites: number; required: number }[];
 };
 
-export type SkillOffer = { name: string; question: string; unavailable?: string };
+export const researchPreviewLimits = { question: 2000, query: 300, queries: skillCaps.searches, urls: skillCaps.pages + skillCaps.failedReads } as const;
+export type ResearchPreview = { revision: number; question: string; queries: string[]; urls: string[] };
+export type ResearchApproval = Pick<ResearchPreview, "revision">;
+export type SkillOffer = { name: string; question: string; unavailable?: string; preview?: ResearchPreview };
 export type SkillRun = {
   conversationId: number;
   status: "running" | "stopping" | "stopped" | "completed" | "failed";

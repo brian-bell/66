@@ -1,3 +1,5 @@
+import { ChatContentError, displayUserContent } from "./chat-content.ts";
+import { partsSchema, registerChatContentRoutes } from "./chat-content-routes.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { Readable } from "node:stream";
@@ -6,8 +8,10 @@ import { ConversationBusy, type ConversationView, type LiveState } from "@earend
 import Fastify, { LogController, type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import {
   maxMessageLength, parseConversationId, requestIdPattern, type CreateConversation, type Progress, type Transcript,
-  type RetryTurn, type Turn, type TurnAccepted,
+  type ChatControl, type ChatRevision, type RetryTurn, type Turn, type TurnAccepted,
 } from "../shared/contracts/chat.ts";
+import { ChatControlConflict } from "./chat-controls.ts";
+import { ChatContinuation, continuationSuffix, type ChatContinuationData } from "./chat-revisions.ts";
 import { maxOwnerProfileLength, ownerProfileLength, ownerProfileLengthError, type OwnerProfile } from "../shared/contracts/owner-profile.ts";
 import { chatInterrupted, type PiSession, type PiThread } from "./pi-session.ts";
 import { BriefingQuestion } from "./briefing-context.ts";
@@ -47,8 +51,14 @@ function digest(value: string) {
   return createHash("sha256").update(value).digest();
 }
 
-function transcript(view: Pick<ConversationView, "entries" | "before">, isSkill: boolean): Transcript {
+function transcript(view: Pick<ConversationView, "entries" | "before">, isSkill: boolean,
+  continuation?: ChatContinuationData, interrupted?: Set<number>): Transcript {
   const messages = view.entries.flatMap((entry): Transcript["messages"] => {
+    if (ChatContinuation.is(entry)) {
+      continuation = entry.data;
+      return [];
+    }
+    if (entry.kind === "pi.user" || BriefingQuestion.is(entry)) continuation = undefined;
     if (BriefingQuestion.is(entry)) {
       return [{ id: entry.id, role: "user", text: entry.data.text, incomplete: false, briefing: entry.data.briefing }];
     }
@@ -69,24 +79,38 @@ function transcript(view: Pick<ConversationView, "entries" | "before">, isSkill:
       if (entry.kind !== "pi.user" && entry.kind !== "pi.assistant") return [];
       if (message.role !== "user" && message.role !== "assistant") return [];
       if (isSkill && researchContinuationText(message) !== undefined) return [];
-      const text = typeof message.content === "string"
-        ? message.content
-        : message.content.map((block) => block.type === "text" ? block.text : "").join("");
+      const visible = message.role === "user" ? displayUserContent(message.content) : {
+        text: message.content.map((block) => block.type === "text" ? block.text : "").join(""),
+      };
       const image = message.role === "user" && Array.isArray(message.content)
         ? message.content.find((part) => part.type === "image") : undefined;
       const toolUse = message.role === "assistant" && message.stopReason === "toolUse";
-      if (toolUse && !text.trim()) return [];
+      if (toolUse && !visible.text.trim()) return [];
+      const incomplete = message.role === "assistant" && message.stopReason !== "stop" && !toolUse;
+      const continued = message.role === "assistant" ? continuation : undefined;
+      const text = continued ? continuationSuffix(continued.prefix, visible.text) : visible.text;
       return [{
         id: entry.id,
         role: message.role,
+        ...visible,
         text,
         ...(image && (image.mimeType === "image/jpeg" || image.mimeType === "image/png") &&
           { image: { mimeType: image.mimeType, data: image.data } }),
-        incomplete: message.role === "assistant" && message.stopReason !== "stop" && !toolUse,
+        incomplete,
+        ...(incomplete && message.role === "assistant" && { completion: message.stopReason === "aborted" && !interrupted?.has(entry.id) ? "stopped"
+          : message.stopReason === "length" ? "length" : "failed" }),
+        ...(continued && { continuationOf: continued.entryId }),
       }];
     });
   });
   return { messages, earlier: view.before !== undefined };
+}
+
+async function visibleTranscript(thread: PiThread, view: Pick<ConversationView, "entries" | "before">, isSkill: boolean) {
+  const [preceding, interrupted] = await Promise.all([
+    thread.priorContinuation(view.entries[0]?.id), thread.interruptedPartials(view.entries),
+  ]);
+  return transcript(view, isSkill, preceding, interrupted);
 }
 
 function progress(view: ConversationView, isChat: boolean): Progress {
@@ -94,6 +118,7 @@ function progress(view: ConversationView, isChat: boolean): Progress {
   const partial = live?.generation?.message?.content
     .map((block) => block.type === "text" ? block.text : "").join("") ?? "";
   const failure = live?.runFailure?.reason;
+  const marker = live?.run?.first === undefined ? undefined : view.entries.find((entry) => entry.id === live.run?.first);
   const status = live?.run ? "running"
     : chatInterrupted(live) ? "interrupted"
     : failure && failure !== "aborted" ? "failed" : "idle";
@@ -117,7 +142,7 @@ function progress(view: ConversationView, isChat: boolean): Progress {
     ...(activity && { activity }),
     ...((effort === "low" || effort === "medium" || effort === "high") && { effort }),
     ...(failure === "aborted" && !live?.run && { stopped: true }),
-    partial: status === "running" ? partial : "",
+    partial: status !== "running" ? "" : ChatContinuation.is(marker) ? continuationSuffix(marker.data.prefix, partial, true) : partial,
     ...(isChat && status === "failed" && chatCompactionFailed(live) && { historySummaryFailed: true }),
   };
 }
@@ -143,7 +168,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
     const header = request.headers.origin;
     const isProxied = httpsOrigin !== undefined && request.headers.host === httpsOrigin.host;
     const origin = isProxied ? httpsOrigin.origin : localOrigin;
-    if ((header !== undefined || request.method === "POST" || request.method === "DELETE") && header !== origin
+    if ((header !== undefined || ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) && header !== origin
       && (isProxied || developmentOrigin === undefined || header !== developmentOrigin)) {
       return reply.code(403).send({ error: "Unexpected request origin" });
     }
@@ -220,6 +245,16 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   registerThreadRoutes(app, "/api/chat", "/api/chat", () => session, activeStreams, session.capabilities);
   registerThreadRoutes(app, "/api/conversations/:threadId", "/api/conversations/:threadId/turns", findThread, activeStreams, session.capabilities, briefings);
   registerSkillRoutes(app, session.skills, findThread);
+  registerChatContentRoutes(app, session.chatContent, findThread, session.capabilities.images);
+  app.post<{ Body: Turn }>("/api/conversations/first-turn", turnSchema, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    if (request.body.briefingRequestId) return reply.code(422).send({ error: "Open the saved briefing to ask a follow-up." });
+    const id = await session.createThread(request.body.requestId);
+    const thread = await session.getThread(id);
+    if (!thread) return reply.callNotFound();
+    const accepted = await acceptTurn(request.body, thread, session.capabilities);
+    return reply.code(202).send({ ...accepted, conversationId: id });
+  });
   if (briefings) registerBriefings(app, briefings, findThread);
   app.get<{ Querystring: { period?: string; from?: string; to?: string } }>("/api/model-usage", {
     schema: { querystring: { type: "object", additionalProperties: false, properties: {
@@ -340,35 +375,7 @@ function registerBriefings(app: FastifyInstance, briefings: Briefings, findThrea
   });
 }
 
-function registerThreadRoutes(app: FastifyInstance, path: string, postPath: string,
-  resolveThread: ResolveThread, activeStreams: Set<() => void>, capabilities: PiSession["capabilities"], briefings?: Briefings) {
-  app.get<{ Params: ThreadParams; Querystring: { before?: string } }>(`${path}/messages`, async (request, reply) => {
-    const before = request.query.before === undefined ? undefined : parseConversationId(request.query.before);
-    if (request.query.before !== undefined && !before) return reply.code(400).send({ error: "Invalid message ID" });
-    const thread = await resolveThread(request);
-    if (!thread) return reply.callNotFound();
-    const skill = (await thread.describe()).kind === "skill";
-    let cursor = before;
-    for (;;) {
-      if (cursor === 1) return { messages: [], earlier: false };
-      const page = await thread.messages(cursor);
-      const result = transcript(page, skill);
-      if (result.messages.length || !page.before) return result;
-      cursor = page.before;
-    }
-  });
-  app.post<{ Params: ThreadParams; Body: RetryTurn }>(`${path}/stop`, {
-    bodyLimit: 1024,
-    schema: { body: { type: "object", additionalProperties: false, required: ["submissionId"],
-      properties: { submissionId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } } } },
-  }, async (request, reply) => {
-    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
-    const thread = await resolveThread(request);
-    if (!thread) return reply.callNotFound();
-    if (!await thread.stop(request.body.submissionId)) return reply.code(409).send({ error: "That reply has ended." });
-    return { stopped: true };
-  });
-  app.post<{ Body: Turn; Params: ThreadParams }>(postPath, {
+const turnSchema = {
     bodyLimit: 4 * 1024 * 1024 + 64 * 1024,
     schema: {
       body: {
@@ -383,45 +390,164 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
             data: { type: "string", maxLength: 4 * 1024 * 1024 },
             mimeType: { type: "string", enum: ["image/png", "image/jpeg"] },
           } },
+          parts: partsSchema,
           briefingRequestId: { type: "string", pattern: requestIdPattern },
         },
       },
     },
+};
+
+async function acceptTurn(body: Turn, thread: PiThread, capabilities: PiSession["capabilities"], briefings?: Briefings) {
+  const { text, requestId, briefingRequestId, image, effort, parts } = body;
+  const kind = (await thread.describe()).kind;
+  if (((image || effort || parts) && kind) || (image && (!capabilities.images || parts)) || (effort && !capabilities.reasoning)) {
+    throw new ChatContentError(422, "This conversation does not support that input.");
+  }
+  if (image) {
+    const bytes = Buffer.from(image.data, "base64");
+    const signature = Buffer.from(image.mimeType === "image/png" ? "89504e470d0a1a0a" : "ffd8ff", "hex");
+    if (!bytes.subarray(0, signature.length).equals(signature) || bytes.toString("base64") !== image.data) {
+      throw new ChatContentError(400, "Invalid PNG or JPEG.");
+    }
+  }
+  const isBriefing = briefings && kind === "briefing";
+  const run = isBriefing ? briefings.completedRun(thread.conversationId, briefingRequestId) : undefined;
+  if (briefingRequestId && !run) throw new ChatContentError(404, "Briefing not found.");
+  if (isBriefing && !run) throw new ChatContentError(422, "Run a briefing before asking about its results");
+  try {
+    const submission = await thread.submit(text.trim(), requestId, run && {
+      requestId: run.requestId, requestedAt: run.requestedAt, timeZone: run.timeZone,
+    }, { image, effort, parts });
+    const { entry } = await submission.status(BACKGROUND_CONTEXT);
+    return { submissionId: submission.id, entryId: entry } satisfies TurnAccepted;
+  } catch (error) {
+    if (error instanceof SkillConflict) throw new ChatContentError(409, error.message);
+    if (error instanceof ConversationBusy) throw new ChatContentError(409, "The previous turn is still running.");
+    throw error;
+  }
+}
+
+function registerThreadRoutes(app: FastifyInstance, path: string, postPath: string,
+  resolveThread: ResolveThread, activeStreams: Set<() => void>, capabilities: PiSession["capabilities"], briefings?: Briefings) {
+  const requestId = { type: "string", pattern: requestIdPattern };
+  const messageText = { type: "string", minLength: 1, maxLength: maxMessageLength, pattern: "\\S" };
+  const entryId = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
+  const controlSchema = (action: ChatControl["action"], properties: object = {}) => ({
+    type: "object", additionalProperties: false, required: ["action", ...Object.keys(properties)],
+    properties: { action: { type: "string", const: action }, ...properties },
+  });
+  app.post<{ Params: ThreadParams; Body: ChatControl }>(`${path}/controls`, {
+    bodyLimit: 64 * 1024,
+    schema: { body: { oneOf: [
+      controlSchema("steer", { requestId, targetSubmissionId: entryId, text: messageText }),
+      controlSchema("queue", { requestId, text: messageText }),
+      controlSchema("edit", { requestId, text: messageText }),
+      controlSchema("cancel", { requestId }),
+      controlSchema("resume"),
+    ] } },
   }, async (request, reply) => {
-    if (!jsonRequest(request)) {
-      return reply.code(415).send({ error: "Send an application/json body" });
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    if ((await thread.describe()).kind) return reply.code(422).send({ error: "Conversation controls are unavailable here." });
+    try {
+      const control = request.body;
+      return await thread.updateControls("text" in control ? { ...control, text: control.text.trim() } : control);
+    } catch (error) {
+      if (error instanceof ChatControlConflict) return reply.code(409).send({ error: error.message });
+      throw error;
+    }
+  });
+  app.post<{ Params: ThreadParams; Body: ChatRevision }>(`${path}/revisions`, {
+    bodyLimit: 64 * 1024,
+    schema: { body: {
+      type: "object", additionalProperties: false, required: ["action", "requestId", "entryId"],
+      properties: { action: { type: "string", enum: ["regenerate", "edit", "branch", "continue"] },
+        requestId, entryId, text: messageText },
+    } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    if ((await thread.describe()).kind) return reply.code(422).send({ error: "Conversation revisions are unavailable here." });
+    const revision = request.body;
+    if ((revision.action === "edit") !== Boolean(revision.text)) {
+      return reply.code(400).send({ error: "Provide text for an edited message." });
+    }
+    const window = await thread.messageWindow(revision.entryId);
+    if (!window || !transcript(window, false).messages.some(({ id }) => id === revision.entryId)) return reply.callNotFound();
+    try {
+      const accepted = await thread.revise({ ...revision, text: revision.text?.trim() });
+      if (!accepted) return reply.code(409).send({ error: "That message does not support this revision." });
+      return reply.code(202).send(accepted);
+    } catch (error) {
+      if (error instanceof ChatControlConflict) return reply.code(409).send({ error: error.message });
+      if (error instanceof ConversationBusy) return reply.code(409).send({ error: "The previous turn is still running." });
+      throw error;
+    }
+  });
+  app.get<{ Params: ThreadParams; Querystring: { before?: string; around?: string } }>(`${path}/messages`, async (request, reply) => {
+    const before = request.query.before === undefined ? undefined : parseConversationId(request.query.before);
+    const around = request.query.around === undefined ? undefined : parseConversationId(request.query.around);
+    if (request.query.before !== undefined && !before || request.query.around !== undefined && !around || before && around) {
+      return reply.code(400).send({ error: "Invalid message ID" });
     }
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
-    const { text, requestId, briefingRequestId, image, effort } = request.body;
-    const kind = (await thread.describe()).kind;
-    if (((image || effort) && kind) || (image && !capabilities.images) || (effort && !capabilities.reasoning)) {
-      return reply.code(422).send({ error: "This conversation does not support that input." });
+    const skill = (await thread.describe()).kind === "skill";
+    if (around) {
+      const window = await thread.messageWindow(around);
+      if (!window) return reply.callNotFound();
+      const result = await visibleTranscript(thread, window, skill);
+      return result.messages.some(({ id }) => id === around) ? { ...result, later: window.later } : reply.callNotFound();
     }
-    if (image) {
-      const bytes = Buffer.from(image.data, "base64");
-      const signature = Buffer.from(image.mimeType === "image/png" ? "89504e470d0a1a0a" : "ffd8ff", "hex");
-      if (!bytes.subarray(0, signature.length).equals(signature) || bytes.toString("base64") !== image.data) {
-        return reply.code(400).send({ error: "Invalid PNG or JPEG." });
+    let cursor = before;
+    for (;;) {
+      if (cursor === 1) return { messages: [], earlier: false };
+      const page = await thread.messages(cursor);
+      const result = await visibleTranscript(thread, page, skill);
+      if (result.messages.length || !page.before) return result;
+      cursor = page.before;
+    }
+  });
+  app.get<{ Params: ThreadParams; Querystring: { q: string; before?: string } }>(`${path}/search`, {
+    schema: { querystring: { type: "object", additionalProperties: false, required: ["q"],
+      properties: { q: { type: "string", minLength: 1, maxLength: 256, pattern: "\\S" }, before: { type: "string" } } } },
+  }, async (request, reply) => {
+    const before = request.query.before === undefined ? undefined : parseConversationId(request.query.before);
+    if (request.query.before !== undefined && !before) return reply.code(400).send({ error: "Invalid message ID" });
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    const skill = (await thread.describe()).kind === "skill";
+    const query = request.query.q.trim().normalize("NFKC").toLowerCase();
+    const messages: Transcript["messages"] = [];
+    for await (const page of thread.history("descending", before)) {
+      const entries = page.toReversed();
+      const visible = await visibleTranscript(thread, { entries }, skill);
+      for (const message of visible.messages.toReversed()) {
+        if (!message.text.normalize("NFKC").toLowerCase().includes(query)) continue;
+        if (messages.length === 40) return { messages, earlier: true };
+        messages.push(message);
       }
     }
-    const isBriefing = briefings && kind === "briefing";
-    const run = isBriefing ? briefings.completedRun(thread.conversationId, briefingRequestId) : undefined;
-    if (briefingRequestId && !run) return reply.callNotFound();
-    if (isBriefing && !run) return reply.code(422).send({ error: "Run a briefing before asking about its results" });
-    try {
-      const submission = await thread.submit(text.trim(), requestId, run && {
-        requestId: run.requestId, requestedAt: run.requestedAt, timeZone: run.timeZone,
-      }, { image, effort });
-      const { entry } = await submission.status(BACKGROUND_CONTEXT);
-      return reply.code(202).send({ submissionId: submission.id, entryId: entry } satisfies TurnAccepted);
-    } catch (error) {
-      if (error instanceof SkillConflict) return reply.code(409).send({ error: error.message });
-      if (error instanceof ConversationBusy) {
-        return reply.code(409).send({ error: "The previous turn is still running." });
-      }
-      throw error;
-    }
+    return { messages, earlier: false };
+  });
+  app.post<{ Params: ThreadParams; Body: RetryTurn }>(`${path}/stop`, {
+    bodyLimit: 1024,
+    schema: { body: { type: "object", additionalProperties: false, required: ["submissionId"],
+      properties: { submissionId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } } } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    if (!await thread.stop(request.body.submissionId)) return reply.code(409).send({ error: "That reply has ended." });
+    return { stopped: true };
+  });
+  app.post<{ Body: Turn; Params: ThreadParams }>(postPath, turnSchema, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    return reply.code(202).send(await acceptTurn(request.body, thread, capabilities, briefings));
   });
 
   app.post<{ Body: RetryTurn; Params: ThreadParams }>(`${postPath}/retry`, {
@@ -442,8 +568,29 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
   app.get<{ Params: ThreadParams }>(`${path}/export`, { exposeHeadRoute: false }, async (request, reply) => {
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
+    const skill = (await thread.describe()).kind === "skill";
+    async function* visibleExport(thread: PiThread) {
+      yield `{"conversationId":${thread.conversationId},"entries":[`;
+      let separator = "";
+      for await (const entries of thread.history("ascending")) {
+        const { messages } = await visibleTranscript(thread, { entries }, skill);
+        for (const message of messages) {
+          yield separator + JSON.stringify({ kind: `pi.${message.role}`, ...message });
+          separator = ",";
+        }
+      }
+      yield "]}\n";
+    }
     return reply.type("application/json")
       .header("Content-Disposition", 'attachment; filename="66-chat.json"')
+      .send(Readable.from(visibleExport(thread)));
+  });
+
+  app.get<{ Params: ThreadParams }>(`${path}/archive`, { exposeHeadRoute: false }, async (request, reply) => {
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    return reply.type("application/json")
+      .header("Content-Disposition", 'attachment; filename="66-chat-archive.json"')
       .send(Readable.from(thread.exportJson()));
   });
 
@@ -465,8 +612,10 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     });
 
     const watch = await thread.watch(controller.signal);
+    const controlsWatch = kind ? undefined : await thread.watchControls(controller.signal);
     if (controller.signal.aborted) {
       await watch.stop();
+      if (controlsWatch) await controlsWatch.stop();
       return;
     }
     reply.hijack();
@@ -482,16 +631,17 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     const send = async (view: ConversationView) => {
       let frame = "";
       if (view.entries !== lastEntries) {
-        frame += `event: transcript\ndata: ${JSON.stringify(transcript(view, isSkill))}\n\n`;
+        frame += `event: transcript\ndata: ${JSON.stringify(await visibleTranscript(thread, view, isSkill))}\n\n`;
         lastEntries = view.entries;
       }
       const current: Progress = isSkill ? { status: "idle", partial: "" } : progress(view, kind === undefined);
+      if (controlsWatch?.value) current.controls = await thread.readControls();
       if (!kind && current.status === "interrupted") {
         current.retrySubmissionId = await thread.retryableSubmission(view.docs["pi.live"] as LiveState | undefined);
       }
       const sameRun = lastProgress && current.status === "running" && lastProgress.status === "running"
         && current.activeSubmissionId === lastProgress.activeSubmissionId && current.activity === lastProgress.activity
-        && current.effort === lastProgress.effort;
+        && current.effort === lastProgress.effort && JSON.stringify(current.controls) === JSON.stringify(lastProgress.controls);
       if (!frame && deltas && sameRun && lastProgress && current.partial.startsWith(lastProgress.partial)) {
         const offset = lastProgress.partial.length;
         if (current.partial.length > offset) {
@@ -507,15 +657,25 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     const heartbeat = setInterval(() => {
       if (!raw.writableNeedDrain) raw.write(": heartbeat\n\n");
     }, 15_000);
-    try {
-      await send(watch.value);
-      watch.start(async (call) => {
-        if (call.kind === "value") await send(call.value);
+    let written = Promise.resolve();
+    const sendLatest = () => {
+      written = written.then(() => send(watch.value)).catch((error: unknown) => {
+        if (!controller.signal.aborted) app.log.error(error);
+        close();
       });
+      return written;
+    };
+    try {
+      await sendLatest();
+      if (!controller.signal.aborted) {
+        watch.start(async (call) => { if (call.kind === "value") await sendLatest(); });
+        if (controlsWatch) controlsWatch.start(async (call) => { if (call.kind === "value") await sendLatest(); });
+      }
       await watch.closed;
     } finally {
       clearInterval(heartbeat);
       await watch.stop();
+      if (controlsWatch) await controlsWatch.stop();
       if (!raw.destroyed) close();
     }
   });
@@ -543,6 +703,7 @@ export function buildApp(port: number, logger = false, chat?: ChatOptions, https
   });
 
   app.setErrorHandler<FastifyError>((error, _, reply) => {
+    if (error instanceof ChatContentError) return reply.code(error.statusCode).send({ error: error.message });
     if (error.statusCode && error.statusCode < 500) {
       return reply.code(error.statusCode).send({ error: "Invalid request" });
     }

@@ -2,8 +2,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRight, Telescope } from "lucide-react";
 import { useState } from "react";
+import { researchPreviewLimits, type ResearchPreview } from "../../../../shared/contracts/skill.ts";
 import { chatMessages, conversationsQuery } from "../../api/chat.ts";
-import { actOnSkillOffer, skillOfferQuery, skillRunQuery, skillWorking } from "../../api/skill.ts";
+import { actOnSkillOffer, editSkillOffer, skillOfferQuery, skillRunQuery, skillWorking } from "../../api/skill.ts";
 import { SkillRun } from "./SkillRun.tsx";
 import "./skills.css";
 
@@ -35,8 +36,9 @@ export function SkillRunCard({ threadId, entryId }: { threadId: number; entryId:
   const client = useQueryClient();
   const query = skillOfferQuery(threadId, entryId);
   const { data, isError, refetch } = useQuery(query);
+  const [edit, setEdit] = useState<{ revision: number; question: string; queries: string; urls: string }>();
   const action = useMutation({
-    mutationFn: (choice: "start" | "stop") => actOnSkillOffer(threadId, entryId, choice),
+    mutationFn: (choice: Parameters<typeof actOnSkillOffer>[2]) => actOnSkillOffer(threadId, entryId, choice),
     onSuccess: (card) => {
       client.setQueryData(query.queryKey, card);
       if (card.run) void client.invalidateQueries({ queryKey: skillRunQuery(card.run.conversationId).queryKey });
@@ -44,9 +46,16 @@ export function SkillRunCard({ threadId, entryId }: { threadId: number; entryId:
     },
     onError: () => { void refetch(); },
   });
+  const save = useMutation({
+    mutationFn: (preview: ResearchPreview) => editSkillOffer(threadId, entryId, preview),
+    onSuccess: (card) => { client.setQueryData(query.queryKey, card); setEdit(undefined); },
+    onError: () => { void refetch(); },
+  });
   if (!data) return isError ? <p role="alert">Couldn’t load this skill offer. <button className="routine-secondary" type="button"
     onClick={() => void refetch()}>Try again</button></p> : <p role="status" className="muted">Loading skill offer…</p>;
   const { offer, run } = data;
+  const preview = offer.preview;
+  const editStale = Boolean(edit && edit.revision !== preview?.revision);
   return <section className="skill-card" aria-label={offer.name}>
     <h3><Telescope aria-hidden="true" />{offer.name}</h3>
     {run?.result ? <>
@@ -59,14 +68,44 @@ export function SkillRunCard({ threadId, entryId }: { threadId: number; entryId:
     </> : run ? <>
       <p role="status">{run.progress}</p>
       {skillWorking(run) && <button className="routine-secondary" type="button"
-        disabled={action.isPending || run.status === "stopping"} onClick={() => action.mutate("stop")}>Stop</button>}
-    </> : offer.unavailable ? <p role="status">{offer.unavailable}</p> : <>
+        disabled={action.isPending || run.status === "stopping"} onClick={() => action.mutate({ type: "stop" })}>Stop</button>}
+    </> : offer.unavailable || !preview ? <>
       <p className="plain-text">{offer.question}</p>
-      <p className="muted">Check the request for private details before starting. Web skills can send search terms to public services.</p>
-      <button className="briefing-button" type="button" disabled={action.isPending} onClick={() => action.mutate("start")}>
-        {action.isPending ? "Starting…" : "Start"}
-      </button>
+      <p role="status">{offer.unavailable ?? "Ask for a fresh offer to review the public requests."}</p>
+    </> : <>
+      <p className="plain-text">{preview.question}</p>
+      {(preview.queries.length > 0 || preview.urls.length > 0) && <>
+        <p className="muted">Review the exact search terms and page URLs. Research can also open pages returned by these searches.</p>
+        {preview.queries.length > 0 && <><h4>Public searches</h4><ul>{preview.queries.map((term) => <li key={term}>{term}</li>)}</ul></>}
+        {preview.urls.length > 0 && <><h4>Public pages</h4><ul>{preview.urls.map((url) => <li key={url}>{url}</li>)}</ul></>}
+      </>}
+      {edit ? <form className="research-preview-editor" onSubmit={(event) => {
+        event.preventDefault();
+        const lines = (value: string) => value.split("\n").map((line) => line.trim()).filter(Boolean);
+        save.mutate({ ...edit, queries: lines(edit.queries), urls: lines(edit.urls) });
+      }}>
+        <label>Public brief<textarea required maxLength={researchPreviewLimits.question} value={edit.question}
+          onChange={(event) => setEdit({ ...edit, question: event.target.value })} /></label>
+        <label>Public searches, one per line<textarea value={edit.queries}
+          onChange={(event) => setEdit({ ...edit, queries: event.target.value })} /></label>
+        <label>Public page URLs, one per line<textarea value={edit.urls}
+          onChange={(event) => setEdit({ ...edit, urls: event.target.value })} /></label>
+        {editStale && <p role="alert">The preview changed on another device. Copy any edits you want to keep, then reopen the editor.</p>}
+        <div className="research-preview-actions">
+          <button className="briefing-button" type="submit" disabled={editStale || save.isPending}>{save.isPending ? "Saving…" : "Save preview"}</button>
+          <button className="routine-secondary" type="button" disabled={save.isPending} onClick={() => { save.reset(); setEdit(undefined); }}>Cancel</button>
+        </div>
+      </form> : <div className="research-preview-actions">
+        <button className="briefing-button" type="button" disabled={action.isPending} onClick={() => action.mutate({ type: "start", revision: preview.revision })}>
+          {action.isPending ? "Starting…" : "Start"}
+        </button>
+        <button className="routine-secondary" type="button" disabled={action.isPending} onClick={() => {
+          action.reset();
+          setEdit({ ...preview, queries: preview.queries.join("\n"), urls: preview.urls.join("\n") });
+        }}>Edit preview</button>
+      </div>}
     </>}
-    {action.isError ? <p role="alert">{action.error.message}</p> : isError && <p role="status" className="muted">Reconnecting to research…</p>}
+    {save.isError ? <p role="alert">{save.error.message}</p>
+      : action.isError ? <p role="alert">{action.error.message}</p> : isError && <p role="status" className="muted">Reconnecting to research…</p>}
   </section>;
 }

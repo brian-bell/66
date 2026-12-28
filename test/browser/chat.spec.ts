@@ -1,85 +1,12 @@
-import { expect, test as base } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { expect } from "@playwright/test";
+import { test, testKey } from "./chat-service.ts";
 import { setTimeout } from "node:timers/promises";
 import type { Turn } from "../../shared/contracts/chat.ts";
-import { freePort } from "../fixtures/free-port.ts";
 import { gmailFixtureReply } from "../fixtures/gmail.ts";
 import { nflQuestion, refusedPages } from "../fixtures/nfl-research.ts";
 import { releasesUrl, researchFollowup, researchQuestion, scheduleUrl } from "../fixtures/research.ts";
 import { changeResearch, disableResearch, enableResearch, makeNodeSkill, matchNodeSkill, nodeSkill, nodeSkillName, removeResearch } from "../fixtures/skill-draft.ts";
 
-type ChatService = {
-  url: string;
-  questions: string[];
-  releaseReply: () => void;
-  releaseResearch: () => void;
-  setBriefingTime: (instant: string) => void;
-  restart: (hold?: boolean) => Promise<void>;
-};
-
-const testKey = "synthetic-owner-token";
-const test = base.extend<{ service: ChatService; saveTestKey: boolean; multimodal: boolean }>({
-  saveTestKey: [true, { option: true }],
-  multimodal: [false, { option: true }],
-  service: async ({ context, saveTestKey, multimodal }, use) => {
-    const directory = await mkdtemp(join(tmpdir(), "66-browser-"));
-    const port = await freePort();
-    const url = `http://127.0.0.1:${port}`;
-    const questions: string[] = [];
-    let child: ChildProcess | undefined;
-
-    async function start(hold: boolean) {
-      const worker = spawn(process.execPath, [
-        "test/fixtures/chat-worker.ts", join(directory, "pi.sqlite"), String(port), String(hold),
-      ], {
-        stdio: ["ignore", "ignore", "inherit", "ipc"],
-        env: { ...process.env, SIXTYSIX_TEST_REASONING: multimodal ? "1" : "0", SIXTYSIX_TEST_IMAGES: multimodal ? "1" : "0" },
-      });
-      child = worker;
-      worker.on("message", (message: { question?: string }) => {
-        if (message.question) questions.push(message.question);
-      });
-      await Promise.race([
-        once(worker, "message", { signal: AbortSignal.timeout(10_000) }),
-        once(worker, "exit").then(([code]) => { throw new Error(`Chat service exited with status ${code}`); }),
-      ]);
-    }
-
-    async function stop() {
-      if (!child || child.exitCode !== null || child.signalCode !== null) return;
-      const exited = once(child, "exit");
-      child.kill("SIGKILL");
-      await exited;
-    }
-
-    try {
-      await start(true);
-      if (saveTestKey) {
-        await context.addInitScript(({ origin, key }) => {
-          if (location.origin === origin) localStorage.setItem("66:api-key", key);
-        }, { origin: url, key: testKey });
-      }
-      await use({
-        url,
-        questions,
-        releaseReply: () => child?.send({ finish: true }),
-        releaseResearch: () => child?.send({ finishResearch: true }),
-        setBriefingTime: (briefingTime) => child?.send({ briefingTime }),
-        restart: async (hold = false) => {
-          await stop();
-          await start(hold);
-        },
-      });
-    } finally {
-      await stop();
-      await rm(directory, { recursive: true, force: true });
-    }
-  },
-});
 
 test("renders the shell, streams Markdown, and exports the durable conversation", async ({ page, service }, testInfo) => {
   const errors: string[] = [];
@@ -220,7 +147,7 @@ test("restores drafts, reconciles an uncertain delivery, and reconnects after re
   await service.restart();
   await expect(page.getByRole("status").filter({ hasText: "interrupted by a restart" })).toBeVisible();
   await expect(messages.getByText("Partial reply")).toHaveCount(1);
-  await expect(messages.getByText("Incomplete reply")).toBeVisible();
+  await expect(messages.getByText("Failed reply")).toBeVisible();
   await expect(input).toHaveValue("Unsent draft");
   await page.getByRole("button", { name: "Discard draft" }).click();
   await page.reload();
@@ -954,6 +881,35 @@ test("66-14: NFL rankings render as three tables with titled sources and one fol
   await expect(coverage.getByText(refusedPages[0]!, { exact: false })).toBeHidden();
 });
 
+test("research previews preserve a stale editor and reject legacy or stale approvals", async ({ page, context, request, service }) => {
+  await page.goto(service.url);
+  const response = page.waitForResponse((response) => /\/skill-offers\/\d+$/.test(response.url()) && response.request().method() === "GET");
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill(researchQuestion);
+  await page.getByRole("button", { name: "Send message" }).click();
+  const offer = (await response).url();
+  const headers = { Authorization: `Bearer ${testKey}`, Origin: service.url };
+  const old = await request.post(`${offer}/start`, { headers });
+  expect(old.status()).toBe(409);
+  const card = page.getByRole("region", { name: "Deep research" });
+  await card.getByRole("button", { name: "Edit preview" }).click();
+  await card.getByRole("textbox", { name: "Public brief" }).fill("My unsaved research scope");
+  const other = await context.newPage();
+  try {
+    await other.goto(page.url());
+    const second = other.getByRole("region", { name: "Deep research" });
+    await second.getByRole("button", { name: "Edit preview" }).click();
+    await second.getByRole("textbox", { name: "Public searches, one per line" }).fill("Node.js 24 release schedule and dates");
+    await second.getByRole("button", { name: "Save preview" }).click();
+    await expect(second.getByText("Node.js 24 release schedule and dates", { exact: true })).toBeVisible();
+    const stale = await request.post(`${offer}/start`, { headers, data: { revision: 1 } });
+    expect(stale.status()).toBe(409);
+    await page.bringToFront();
+    await expect(card.getByText("Node.js 24 release schedule and dates", { exact: true })).toBeVisible({ timeout: 8_000 });
+    await expect(card.getByRole("button", { name: "Save preview" })).toBeDisabled();
+    await expect(card.getByRole("textbox", { name: "Public brief" })).toHaveValue("My unsaved research scope");
+  } finally { await other.close(); }
+});
+
 test("Settings saves About you across reloads and leaves Connections one click away", async ({ page, service }, testInfo) => {
   const phone = testInfo.project.name === "phone";
   const navigation = phone ? page.getByRole("dialog", { name: "Navigation" }) : page.getByRole("complementary", { name: "Sidebar" });
@@ -1147,7 +1103,11 @@ test.describe("Multimodal chat", () => {
     await expect(effort).toHaveText("Deep");
   });
 
-  test("previews an image, requests high effort, and echoes exactly one pending message", async ({ page, service }, testInfo) => {
+  test("previews a legacy image, requests high effort, and echoes exactly one pending message", async ({ page, service }, testInfo) => {
+    await page.route("**/api/chat/capabilities", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), files: false } });
+    });
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xw1sAAAAASUVORK5CYII=";
     if (testInfo.project.name === "phone") await page.setViewportSize({ width: 320, height: 640 });
     const hold = Promise.withResolvers<void>();

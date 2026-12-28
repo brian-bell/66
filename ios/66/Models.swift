@@ -8,9 +8,11 @@ struct Conversation: Decodable, Identifiable, Hashable {
 struct Conversations: Decodable { let conversations: [Conversation] }
 struct CreatedConversation: Decodable { let id: Int }
 struct TurnAccepted: Decodable { let submissionId: Int; let entryId: Int? }
+struct FirstTurnAccepted: Decodable { let conversationId: Int; let submissionId: Int; let entryId: Int? }
 struct RequestID: Encodable { let requestId: String }
 struct ChatCapabilities: Decodable {
     let images, reasoning, web: Bool
+    let conversationControls, files, artifacts: Bool?
 }
 struct ChatImage: Codable, Equatable {
     let mimeType: String
@@ -26,11 +28,81 @@ struct Turn: Encodable {
     let briefingRequestId: String?
     var effort: String?
     var image: ChatImage?
+    var parts: MessageParts?
 }
 struct RetryTurn: Encodable { let submissionId: Int }
+struct TurnControl: Encodable, Equatable {
+    let action: String
+    var requestId: String? = nil
+    var targetSubmissionId: Int? = nil
+    var text: String? = nil
+}
+struct ConversationControls: Decodable, Equatable {
+    struct Item: Decodable, Equatable, Identifiable {
+        let requestId, text, kind, status: String
+        let targetSubmissionId, entryId: Int?
+        var id: String { requestId }
+        var stateLabel: String {
+            switch (kind, status) {
+            case ("steer", "applied"): "Correction applied"
+            case ("steer", "queued"): "Correction queued"
+            case (_, "queued"): "Follow-up queued"
+            case (_, "sent"): "Follow-up sent"
+            case (_, "cancelled"): "Cancelled"
+            default: "Follow-up"
+            }
+        }
+    }
+    let paused: Bool
+    let items: [Item]
+}
+struct ReplyRevision: Encodable, Equatable {
+    let action, requestId: String
+    let entryId: Int
+    var text: String? = nil
+}
+struct ReplyRevisionResult: Decodable { let conversationId: Int; let submissionId, entryId: Int? }
+struct ChatFile: Decodable, Equatable, Identifiable {
+    struct Preview: Decodable, Equatable {
+        let kind: String
+        let text: String?
+        let pages: [Int]?
+        let pageCount: Int?
+        let truncated: Bool?
+    }
+    let id, name, mimeType: String
+    let size: Int
+    let preview: Preview?
+}
+struct UploadChatFile: Encodable {
+    let name, mimeType: String
+    let data: Data
+    var pages: [Int]? = nil
+}
+struct MessageParts: Codable, Equatable {
+    struct Item: Codable, Equatable, Identifiable {
+        let type, id: String
+        var file: FileMetadata?
+    }
+    struct FileMetadata: Codable, Equatable { let id, name, mimeType: String; let size: Int }
+    let version: Int
+    let items: [Item]
+
+    init(version: Int, items: [Item]) {
+        self.version = version
+        self.items = items
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        items = version == 1 ? try container.decode([Item].self, forKey: .items).filter { $0.type == "file" } : []
+    }
+}
 struct Transcript: Decodable, Equatable {
     let messages: [Message]
     let earlier: Bool
+    var later: Bool?
 
     func merging(_ updated: Transcript) -> Transcript {
         guard updated.earlier, let first = updated.messages.first,
@@ -46,6 +118,9 @@ struct Message: Decodable, Identifiable, Equatable {
     let routineDraft, skillOffer, skillDraft: Bool?
     let skillReport: SkillReportEntry?
     var image: ChatImage?
+    var parts: MessageParts?
+    var completion: String?
+    var continuationOf: Int?
 }
 struct Progress: Decodable, Equatable {
     enum Status: String, Decodable { case idle, running, interrupted, failed }
@@ -57,6 +132,7 @@ struct Progress: Decodable, Equatable {
     var activity: String?
     var effort: String?
     var stopped: Bool?
+    var controls: ConversationControls?
     static let idle = Self(status: .idle, partial: "", retrySubmissionId: nil, historySummaryFailed: nil)
 
     var liveActivity: String? {
@@ -89,10 +165,35 @@ struct SkillReport: Decodable, Equatable {
     let shortParts: [ShortPart]?
 }
 struct SkillCard: Decodable {
-    struct Offer: Decodable { let name, question: String; let unavailable: String? }
+    struct Preview: Codable, Equatable {
+        let revision: Int
+        let question: String
+        let queries, urls: [String]
+    }
+    struct Offer: Decodable {
+        let name, question: String
+        let unavailable: String?
+        let preview: Preview?
+    }
     let offer: Offer
     let run: SkillRun?
 }
+struct RevisionApproval: Encodable { let revision: Int }
+
+struct ChatArtifact: Decodable, Identifiable, Equatable {
+    struct Revision: Decodable, Identifiable, Equatable {
+        let revision: Int
+        let text, createdAt: String
+        var id: Int { revision }
+    }
+    let id, kind, title: String
+    let sourceTurnId: Int
+    let current: Revision
+    let revisions: [Revision]?
+}
+struct ChatArtifacts: Decodable { let artifacts: [ChatArtifact] }
+struct CreateArtifact: Encodable { let kind, title, text, requestId: String; let sourceTurnId: Int }
+struct ReviseArtifact: Encodable { let baseRevision: Int; let requestId: String; var text: String?; var undoRevision: Int? }
 struct SkillRun: Decodable {
     let conversationId: Int
     let status, progress: String

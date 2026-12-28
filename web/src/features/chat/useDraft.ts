@@ -1,7 +1,8 @@
+import type { UploadedChatFile } from "../../../../shared/contracts/chat-files.ts";
 import { useRef, useState } from "react";
 import type { ConversationSummary, Turn } from "../../../../shared/contracts/chat.ts";
 
-type Draft = Pick<Turn, "text" | "image" | "effort"> & { pending?: Turn };
+type Draft = Pick<Turn, "text" | "image" | "effort"> & { pending?: Turn; files?: UploadedChatFile[] };
 const legacyKey = "66:chat:current:draft";
 
 function restoreDraft(key: string, isRoot: boolean): Draft {
@@ -38,7 +39,7 @@ export function useDraft(thread?: ConversationSummary) {
         else sessionStorage.removeItem(key + ":image");
         storedImage.current = next.image;
       }
-      if (next.text || next.image) sessionStorage.setItem(key, JSON.stringify({ ...next, image: undefined,
+      if (next.text || next.image || next.files?.length) sessionStorage.setItem(key, JSON.stringify({ ...next, image: undefined,
         pending: next.pending && { ...next.pending, image: undefined },
       }));
       else sessionStorage.removeItem(key);

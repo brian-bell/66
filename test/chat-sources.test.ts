@@ -126,3 +126,32 @@ test("private tool data cannot become public queries or routine verification URL
   assert.deepEqual(searches, []);
   assert.deepEqual(verified, []);
 });
+
+test("mixed private context stays out of quick lookup and routine discovery, with public lookup remaining a chat turn", async (t) => {
+  const searches: string[] = [];
+  const reads: string[] = [];
+  const url = "https://releases.com/v4";
+  const { session, faux, run, verified } = await setup(t, {
+    async search(query) { searches.push(query); return [{ url, title: "v3 notes", description: "Offline sync unavailable in v3" }]; },
+    async read(url) { reads.push(url); return { url, status: "available", excerpt: "Version 4 added offline sync on May 8." }; },
+  });
+  faux.setResponses([
+    use("lookup_web", { query: "CEDAR-913" }),
+    use("search_routine_web", { query: "two hundred" }),
+    fauxAssistantMessage("Give me a standalone public topic."),
+    use("lookup_web", { query: "latest release notes" }),
+    ({ messages }) => {
+      const evidence = JSON.stringify(messages.at(-1));
+      assert.match(evidence, /Version 4 added offline sync on May 8/);
+      assert.doesNotMatch(evidence, /unavailable in v3/);
+      return fauxAssistantMessage(`Yes. [v4 release notes](${url})`);
+    },
+  ]);
+  await run("Check my private marker CEDAR-913 and private spending limit of two hundred.");
+  assert.deepEqual(searches, []);
+  assert.deepEqual(verified, []);
+  await run("Did v4 add offline sync? Check the latest release notes.");
+  assert.deepEqual(searches, ["latest release notes"]);
+  assert.deepEqual(reads, [url]);
+  assert.equal((await session.listThreads()).conversations.filter(({ kind }) => kind === "skill").length, 0);
+});

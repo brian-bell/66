@@ -82,9 +82,24 @@ import XCTest
         signIn(app)
         newChat(app)
         send("Dig into the Node.js LTS release schedule and explain when Node.js 24 is supported.", in: app)
+        let review = app.buttons["Review search terms"]
+        awaitElement(review, timeout: 15, in: app)
+        capture("07-research-offer", app)
+        review.tap()
         let start = app.buttons["Start"]
         awaitElement(start, timeout: 15, in: app)
-        capture("07-research-offer", app)
+        awaitElement(app.descendants(matching: .any)["research-queries"].firstMatch)
+        let thread = try await latestThread()
+        let offer = try await messages(thread).first { $0["skillOffer"] as? Bool == true }
+        let entry = try XCTUnwrap(offer?["id"] as? Int)
+        let offerPath = "/api/conversations/\(thread)/skill-offers/\(entry)"
+        let card = try await serviceJSON(offerPath)
+        let preview = try XCTUnwrap((card["offer"] as? [String: Any])?["preview"] as? [String: Any])
+        _ = try await serviceJSON(offerPath, method: "PUT", body: preview)
+        start.tap()
+        awaitElement(app.buttons["Use latest brief"], in: app)
+        app.buttons["Use latest brief"].tap()
+        awaitHittable(start)
         start.tap()
         let report = element("Open report", app)
         awaitElement(report, timeout: 30, in: app)
@@ -112,6 +127,157 @@ import XCTest
         capture("11-routine-draft", app)
         save.tap()
         awaitElement(app.staticTexts["Routine saved paused."])
+    }
+
+    func testSteeringAndHistory() async throws {
+        continueAfterFailure = false
+        try await control("reset")
+        try await control("hold")
+        let app = launch()
+        signIn(app)
+        newChat(app)
+        send("Compare Finch, Lark and Kite.", in: app)
+        awaitEnabled(app.buttons["Stop"])
+        let thread = try await latestThread()
+        send("Drop Kite. Only compare warranty.", in: app, button: "Send correction")
+        awaitElement(app.staticTexts["Correction queued"], in: app)
+        try await control("finish-steer")
+        awaitElement(app.staticTexts["Correction applied"], in: app)
+        let final = "Finch has a two-year warranty and Lark has a one-year warranty."
+        awaitElement(app.staticTexts[final], in: app)
+        let entries = try await waitForMessages(thread) { $0.contains { $0["text"] as? String == final } }
+        XCTAssertEqual(entries.filter { $0["text"] as? String == "Compare Finch, Lark and Kite." }.count, 1)
+        XCTAssertEqual(entries.filter { $0["text"] as? String == "Drop Kite. Only compare warranty." }.count, 1)
+        XCTAssertEqual(entries.filter { $0["role"] as? String == "assistant" }.count, 1)
+        app.buttons["Conversation options"].tap()
+        app.buttons["Search chat"].tap()
+        let search = app.searchFields.firstMatch
+        awaitElement(search)
+        enter(search, "Compare Finch")
+        let result = app.buttons.containing(.staticText, identifier: "Compare Finch, Lark and Kite.").firstMatch
+        awaitElement(result)
+        result.tap()
+        awaitElement(app.staticTexts["Compare Finch, Lark and Kite."])
+    }
+
+    func testContinueLengthLimitedReply() async throws {
+        continueAfterFailure = false
+        try await control("reset")
+        let app = launch()
+        signIn(app)
+        newChat(app)
+        send("List ten distinct interview questions.", in: app)
+        awaitElement(app.staticTexts["Incomplete reply"], in: app)
+        let button = app.buttons["Continue"]
+        awaitHittable(button)
+        button.tap()
+        let thread = try await latestThread()
+        let assistant = try await waitForMessages(thread) { entries in
+            entries.filter { $0["role"] as? String == "assistant" }.count >= 2
+        }.filter { $0["role"] as? String == "assistant" }
+        let first = try XCTUnwrap(assistant.first?["text"] as? String)
+        let second = try XCTUnwrap(assistant.last?["text"] as? String)
+        XCTAssertEqual(assistant.last?["continuationOf"] as? Int, assistant.first?["id"] as? Int)
+        XCTAssertFalse(second.contains(first))
+        XCTAssertTrue(second.contains("10."))
+    }
+
+    func testCrossDeviceOutputAndFile() async throws {
+        continueAfterFailure = false
+        try await control("reset")
+        let uploaded = try await serviceJSON("/api/chat/files", method: "POST", body: [
+            "name": "meeting-notes.txt", "mimeType": "text/plain", "data": Data("Demo uses staging.".utf8).base64EncodedString(),
+        ])
+        let file = try XCTUnwrap(uploaded["id"] as? String)
+        let accepted = try await serviceJSON("/api/conversations/first-turn", method: "POST", body: [
+            "text": "Draft a reply to Jo", "requestId": UUID().uuidString.lowercased(),
+            "parts": ["version": 1, "items": [["type": "file", "id": file]]],
+        ])
+        let thread = try XCTUnwrap(accepted["conversationId"] as? Int)
+        let entries = try await waitForMessages(thread) { $0.contains { $0["role"] as? String == "assistant" } }
+        let sourceTurn = try XCTUnwrap(entries.first?["id"] as? Int)
+        let path = "/api/conversations/\(thread)/artifacts"
+        let draft = try await serviceJSON(path, method: "POST", body: [
+            "kind": "draft", "sourceTurnId": sourceTurn, "title": "Reply to Jo", "text": "I’ll check staging.",
+            "requestId": UUID().uuidString.lowercased(),
+        ])
+        let artifact = try XCTUnwrap(draft["id"] as? String)
+        let app = launch()
+        signIn(app)
+        let conversation = try await serviceJSON("/api/conversations/\(thread)")
+        let row = app.buttons[try XCTUnwrap(conversation["title"] as? String)]
+        awaitHittable(row)
+        row.tap()
+        let output = app.buttons["Reply to Jo"]
+        awaitHittable(output)
+        output.tap()
+        let text = app.textViews["Output text"]
+        awaitElement(text)
+        _ = try await serviceJSON("\(path)/\(artifact)", method: "POST", body: [
+            "baseRevision": 1, "text": "I’ll review PR 7.", "requestId": UUID().uuidString.lowercased(),
+        ])
+        enter(text, " I’ll check staging before the demo. ")
+        awaitEnabled(app.buttons["Save"])
+        app.buttons["Save"].tap()
+        awaitElement(app.buttons["Keep my edits"], in: app)
+        XCTAssertTrue(app.staticTexts["I’ll review PR 7."].exists)
+        app.buttons["Keep my edits"].tap()
+        awaitEnabled(app.buttons["Save"])
+        app.buttons["Save"].tap()
+        awaitElement(app.buttons["Done"])
+        let latest = try await serviceJSON("\(path)/\(artifact)")
+        let latestText = try XCTUnwrap((latest["current"] as? [String: Any])?["text"] as? String)
+        XCTAssertTrue(latestText.contains("I’ll check staging before the demo."))
+        XCTAssertFalse(latestText.contains("I’ll review PR 7."))
+        app.buttons["Done"].tap()
+        let fileMenu = app.buttons["meeting-notes.txt"]
+        awaitHittable(fileMenu)
+        fileMenu.tap()
+        app.buttons["Delete file"].tap()
+        app.buttons["Delete file"].tap()
+        awaitElement(app.staticTexts["Attachment deleted"])
+        var request = URLRequest(url: URL(string: service + "/api/chat/files/\(file)")!)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 404)
+    }
+
+    func testQueueEditStopAndResume() async throws {
+        continueAfterFailure = false
+        try await control("reset")
+        let app = launch()
+        signIn(app)
+        newChat(app)
+        send("Show streamed reply", in: app)
+        awaitElement(app.staticTexts["Streaming Markdown"])
+        let thread = try await latestThread()
+        let path = "/api/conversations/\(thread)/controls"
+        let kept = UUID().uuidString.lowercased()
+        let cancelled = UUID().uuidString.lowercased()
+        _ = try await serviceJSON(path, method: "POST", body: ["action": "queue", "requestId": kept, "text": "Queued before stop"])
+        let edit = app.buttons["edit-control-\(kept)"]
+        awaitElement(edit, in: app)
+        edit.tap()
+        let editor = app.textViews["Edit queued message"]
+        awaitElement(editor)
+        enter(editor, " Revised follow-up ")
+        app.buttons["Save changes"].tap()
+        let updated = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Revised follow-up")).firstMatch
+        awaitElement(updated, in: app)
+        _ = try await serviceJSON(path, method: "POST", body: ["action": "queue", "requestId": cancelled, "text": "Discard this follow-up"])
+        let cancel = app.buttons["cancel-control-\(cancelled)"]
+        awaitElement(cancel, in: app)
+        cancel.tap()
+        app.buttons["Stop"].tap()
+        awaitElement(app.staticTexts["Reply stopped."])
+        let resume = app.buttons["Resume queued messages"]
+        awaitElement(resume, in: app)
+        let paused = try await messages(thread)
+        XCTAssertFalse(paused.contains { ($0["text"] as? String)?.contains("Revised follow-up") == true })
+        resume.tap()
+        let complete = try await waitForMessages(thread) { $0.contains { $0["text"] as? String == "Completed reply" } }
+        XCTAssertEqual(complete.filter { ($0["text"] as? String)?.contains("Revised follow-up") == true }.count, 1)
+        XCTAssertFalse(complete.contains { $0["text"] as? String == "Discard this follow-up" })
     }
 
     // Approved native plan: profile, connections, routines, briefings, reply suggestions, and costs.
@@ -318,11 +484,11 @@ import XCTest
         let button = app.navigationBars.buttons.firstMatch
         awaitElement(button); button.tap()
     }
-    private func send(_ text: String, in app: XCUIApplication) {
+    private func send(_ text: String, in app: XCUIApplication, button: String = "Send") {
         let composer = app.descendants(matching: .any)["chat-message"].firstMatch
         awaitElement(composer)
         enter(composer, text)
-        let send = app.buttons["Send"]
+        let send = app.buttons[button]
         awaitEnabled(send); send.tap()
     }
     private func enter(_ element: XCUIElement, _ text: String, replacing: Bool = false) {
@@ -359,6 +525,38 @@ import XCTest
         request.httpMethod = "POST"
         let (_, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+    private func serviceJSON(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        var request = URLRequest(url: URL(string: service + path)!)
+        request.httpMethod = method
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue(service, forHTTPHeaderField: "Origin")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = try XCTUnwrap((response as? HTTPURLResponse)?.statusCode)
+        XCTAssertTrue((200..<300).contains(status), "\(method) \(path) returned \(status)")
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+    private func latestThread() async throws -> Int {
+        let list = try await serviceJSON("/api/conversations")
+        let conversations = try XCTUnwrap(list["conversations"] as? [[String: Any]])
+        return try XCTUnwrap(conversations.compactMap { $0["id"] as? Int }.max())
+    }
+    private func messages(_ id: Int) async throws -> [[String: Any]] {
+        let transcript = try await serviceJSON("/api/conversations/\(id)/messages")
+        return try XCTUnwrap(transcript["messages"] as? [[String: Any]])
+    }
+    private func waitForMessages(_ id: Int, matching: ([[String: Any]]) -> Bool) async throws -> [[String: Any]] {
+        for _ in 0..<30 {
+            let entries = try await messages(id)
+            if matching(entries) { return entries }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTFail("Timed out waiting for transcript in chat \(id)")
+        return try await messages(id)
     }
     private func capture(_ title: String, _ app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: app.screenshot())

@@ -85,7 +85,7 @@ test("Responses transports a photo, effort, tools and stateless reasoning throug
   const post = (body: object) => app.inject({ url: base + "/turns", headers, method: "POST",
     payload: { text: "What do you see?", requestId: randomUUID(), ...body } });
   assert.deepEqual((await app.inject({ url: "/api/chat/capabilities", headers })).json(),
-    { images: true, reasoning: true, web: false });
+    { images: true, reasoning: true, web: false, files: true, artifacts: true, conversationControls: true });
   assert.equal((await post({ image: { ...image, data: "invalid" } })).statusCode, 400);
   assert.equal((await post({ effort: "invalid" })).statusCode, 400);
   const sent = await post({ image, effort: "high" });
@@ -271,6 +271,7 @@ test("two clients rejoin the same partial, stop only its submission, and receive
   const transcript: Transcript = await (await fetch(base + "/messages", { headers: auth })).json();
   assert.equal(transcript.messages.at(-1)?.text, "🌱 seedlings");
   assert.equal(transcript.messages.at(-1)?.incomplete, true);
+  assert.equal(transcript.messages.at(-1)?.completion, "stopped");
   assert.equal((await send("/stop", { submissionId })).status, 409);
 });
 
@@ -315,4 +316,217 @@ test("a client joining mid-tool sees the calendar label and selected effort with
   if (session.capabilities.reasoning) assert.match(data, /"effort":"medium"/);
   resume.resolve();
   assert.equal((await turn.wait(BACKGROUND_CONTEXT)).status, "done");
+});
+
+test("a correction is recorded once while a slow tool runs and applied before synthesis", { timeout: 15_000 }, async (t) => {
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  const model = { provider: faux.provider.id, modelId: faux.getModel().id };
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const session = await openPiSession(await scratch(t), models, model, undefined, undefined, () => "UTC",
+    { verify: async () => "unreachable" }, {}, undefined, async () => {
+      reading.resolve();
+      await release.promise;
+      return { status: "available", fixtures: ["Finch", "Lark", "Kite"] };
+    });
+  const app = buildApp(3066, false, { session, ownerToken });
+  t.after(async () => { release.resolve(); await app.close(); });
+  session.resume();
+  const original = "Compare Finch, Lark and Kite.";
+  const correction = "Drop Kite. Only compare warranty.";
+  const final = "Finch has a two-year warranty and Lark has a one-year warranty.";
+  let synthesis = 0;
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("read_personal_source", { source: "calendar" }), { stopReason: "toolUse" }),
+    ({ messages }) => {
+      synthesis++;
+      assert.equal(messages.filter((message) => message.role === "user" && message.content === correction).length, 1);
+      return fauxAssistantMessage(final);
+    },
+  ]);
+  const turn = await session.submit(original, randomUUID());
+  await reading.promise;
+  const path = "/api/conversations/" + session.conversationId;
+  const payload = { action: "steer", requestId: randomUUID(), targetSubmissionId: turn.id, text: correction };
+  const steer = () => app.inject({ method: "POST", url: path + "/controls", headers, payload });
+  const queued = await steer();
+  assert.equal(queued.statusCode, 200, queued.body);
+  assert.equal(queued.json().items[0].status, "queued");
+  assert.deepEqual((await steer()).json(), queued.json());
+  release.resolve();
+  assert.equal((await turn.wait(BACKGROUND_CONTEXT)).status, "done");
+  const applied = await steer();
+  assert.equal(applied.json().items[0].status, "applied");
+  assert.equal(synthesis, 1);
+  const history = await app.inject({ url: path + "/messages", headers });
+  assert.deepEqual(history.json().messages.map(({ text }: { text: string }) => text), [original, correction, final]);
+  const late = await app.inject({ method: "POST", url: path + "/controls", headers,
+    payload: { ...payload, text: "Also compare weight.", requestId: randomUUID() } });
+  assert.equal(late.statusCode, 200, late.body);
+  assert.equal(late.json().paused, true);
+  assert.equal(late.json().items.at(-1).status, "queued");
+  assert.equal(synthesis, 1);
+});
+
+test("a stopped queue survives reopen, can be edited or cancelled, and requires Resume", { timeout: 15_000 }, async (t) => {
+  const path = await scratch(t);
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  const model = { provider: faux.provider.id, modelId: faux.getModel().id };
+  const reading = Promise.withResolvers<void>();
+  const open = () => openPiSession(path, models, model, undefined, undefined, () => "UTC",
+    { verify: async () => "unreachable" }, {}, undefined, async (_request, signal) => {
+      reading.resolve();
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return null;
+    });
+  const first = await open();
+  first.resume();
+  const firstApp = buildApp(3066, false, { session: first, ownerToken });
+  const a = randomUUID();
+  const b = randomUUID();
+  const control = (app: ReturnType<typeof buildApp>, body: object) =>
+    app.inject({ method: "POST", url: "/api/chat/controls", headers, payload: body });
+  const userTurns: string[] = [];
+  try {
+    faux.setResponses([fauxAssistantMessage(fauxToolCall("read_personal_source", { source: "calendar" }), { stopReason: "toolUse" })]);
+    const slow = await first.submit("Check the calendar.", randomUUID());
+    await reading.promise;
+    assert.equal((await control(firstApp, { action: "queue", requestId: a, text: "Old text" })).statusCode, 200);
+    assert.equal((await control(firstApp, { action: "queue", requestId: b, text: "Cancel this" })).statusCode, 200);
+    assert.equal((await firstApp.inject({ method: "POST", url: "/api/chat/stop", headers, payload: { submissionId: slow.id } })).statusCode, 200);
+    assert.equal((await slow.wait(BACKGROUND_CONTEXT)).status, "unanswered");
+  } finally {
+    await firstApp.close();
+  }
+  const second = await open();
+  second.resume();
+  const secondApp = buildApp(3066, false, { session: second, ownerToken });
+  t.after(() => secondApp.close());
+  faux.setResponses(Array.from({ length: 4 }, () => ({ messages }) => {
+    const latest = messages.findLast((message) => message.role === "user");
+    userTurns.push(String(latest?.content));
+    return fauxAssistantMessage("Acknowledged.");
+  }));
+  const edited = await control(secondApp, { action: "edit", requestId: a, text: "Updated follow-up" });
+  assert.equal(edited.statusCode, 200, edited.body);
+  assert.equal(edited.json().paused, true);
+  assert.equal((await control(secondApp, { action: "cancel", requestId: b })).json().items.find((item: { requestId: string }) => item.requestId === b).status,
+    "cancelled");
+  await (await second.submit("Independent turn", randomUUID())).wait(BACKGROUND_CONTEXT);
+  assert.deepEqual(userTurns, ["Independent turn"]);
+  const resumed = await control(secondApp, { action: "resume" });
+  assert.equal(resumed.statusCode, 200, resumed.body);
+  assert.equal(resumed.json().items.find((item: { requestId: string }) => item.requestId === a).status, "sent");
+  await control(secondApp, { action: "resume" });
+  for (let i = 0; i < 100 && userTurns.length < 2; i++) await delay(10);
+  assert.deepEqual(userTurns, ["Independent turn", "Updated follow-up"]);
+});
+
+test("continuing a capped reply removes a repeated prefix and revisions retain the original path", { timeout: 15_000 }, async (t) => {
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  const model = { provider: faux.provider.id, modelId: faux.getModel().id };
+  const session = await openPiSession(await scratch(t), models, model);
+  const app = buildApp(3066, false, { session, ownerToken });
+  t.after(() => app.close());
+  session.resume();
+
+  const prefix = "1. What are your priorities?\n2. How do you get feedback?\n3. How do you handle disagreement?\n4. What are your goals?\n5. What did you learn?";
+  const suffix = "6. What inspires you?\n7. Who helped you?\n8. What surprised you?\n9. What changed?\n10. What comes next?";
+  faux.setResponses([
+    fauxAssistantMessage(prefix, { stopReason: "length" }),
+    fauxAssistantMessage(prefix + "\n" + suffix),
+    fauxAssistantMessage("Regenerated interview questions."),
+    fauxAssistantMessage("Updated scope received."),
+  ]);
+  const read = async (id: number, minimum: number) => {
+    for (let i = 0; i < 100; i++) {
+      const path = "/api/conversations/" + id + "/messages";
+      const response = await app.inject({ url: path, headers });
+      assert.equal(response.statusCode, 200, response.body);
+      const messages = response.json<Transcript>().messages;
+      if (messages.length >= minimum) return messages;
+      await delay(10);
+    }
+    assert.fail("Conversation did not reach expected length");
+  };
+  const turn = await session.submit("List ten distinct interview questions.", randomUUID());
+  await turn.wait(BACKGROUND_CONTEXT);
+  const [prompt, partial] = await read(session.conversationId, 2);
+  assert.ok(prompt && partial);
+  assert.equal(partial.completion, "length");
+  const revision = (action: string, entryId: number, requestId: string, text?: string) => app.inject({
+    method: "POST", url: "/api/chat/revisions", headers, payload: { action, entryId, requestId, ...(text && { text }) },
+  });
+  const continuationId = randomUUID();
+  const continued = await revision("continue", partial.id, continuationId);
+  assert.equal(continued.statusCode, 202, continued.body);
+  const original = await read(session.conversationId, 3);
+  assert.equal(original[2]?.text, suffix);
+  assert.equal(original[2]?.continuationOf, partial.id);
+  assert.deepEqual((await revision("continue", partial.id, continuationId)).json(), continued.json());
+  const regenerated = await revision("regenerate", partial.id, randomUUID());
+  assert.equal(regenerated.statusCode, 202, regenerated.body);
+  const fresh = await read(regenerated.json().conversationId, 2);
+  assert.deepEqual(fresh.map(({ text }) => text), [prompt.text, "Regenerated interview questions."]);
+  const editId = randomUUID();
+  const edited = await revision("edit", prompt.id, editId, "List four engineering questions.");
+  assert.equal(edited.statusCode, 202, edited.body);
+  assert.deepEqual((await revision("edit", prompt.id, editId, "List four engineering questions.")).json(), edited.json());
+  assert.equal((await revision("edit", prompt.id, editId, "Different request.")).statusCode, 409);
+  assert.deepEqual((await read(edited.json().conversationId, 2)).map(({ text }) => text),
+    ["List four engineering questions.", "Updated scope received."]);
+  const branched = await revision("branch", partial.id, randomUUID());
+  assert.equal(branched.statusCode, 202, branched.body);
+  assert.deepEqual(await read(branched.json().conversationId, 2), [prompt, partial]);
+  assert.deepEqual(await read(session.conversationId, 3), original);
+});
+
+test("search opens old visible matches in context and default export excludes raw entries", { timeout: 30_000 }, async (t) => {
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  const model = { provider: faux.provider.id, modelId: faux.getModel().id };
+  const session = await openPiSession(await scratch(t), models, model, undefined, undefined, () => "UTC",
+    { verify: async () => "unreachable" }, {}, undefined, async () => ({ secret: "RAW-TOOL-PAYLOAD" }));
+  const app = buildApp(3066, false, { session, ownerToken });
+  t.after(() => app.close());
+  session.resume();
+  await session.saveOwnerProfile("Private sentinel MOSS-521.");
+  const replies = [];
+  for (let index = 1; index <= 100; index++) {
+    if (index === 1) replies.push(fauxAssistantMessage(
+      fauxToolCall("read_personal_source", { source: "calendar" }), { stopReason: "toolUse" }));
+    replies.push(fauxAssistantMessage(index === 6 ? "Sable approved" : `Response ${index}`));
+  }
+  faux.setResponses(replies);
+  for (let index = 1; index <= 100; index++) {
+    await (await session.submit(`Question ${index}`, randomUUID())).wait(BACKGROUND_CONTEXT);
+  }
+  const base = "/api/chat";
+  const found = await app.inject({ url: base + "/search?q=Sable%20approved", headers });
+  assert.equal(found.statusCode, 200, found.body);
+  const [message] = found.json<Transcript>().messages;
+  assert.ok(message);
+  const around = await app.inject({ url: base + "/messages?around=" + message.id, headers });
+  assert.equal(around.statusCode, 200, around.body);
+  const window = around.json<Transcript>();
+  const index = window.messages.findIndex(({ id }) => id === message.id);
+  assert.equal(window.messages[index - 1]?.text, "Question 6");
+  assert.equal(window.messages[index + 1]?.text, "Question 7");
+  assert.equal(window.later, true);
+  const archive = await app.inject({ url: base + "/archive", headers });
+  assert.match(archive.body, /RAW-TOOL-PAYLOAD/);
+  const visible = await app.inject({ url: base + "/export", headers });
+  assert.equal(visible.json().entries.length, 200);
+  assert.match(visible.body, /Sable approved/);
+  assert.doesNotMatch(visible.body, /MOSS-521|RAW-TOOL-PAYLOAD|pi\.tool|pi\.system/);
 });
