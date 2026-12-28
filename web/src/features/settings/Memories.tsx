@@ -72,9 +72,9 @@ export function Memories() {
               {stale && <p role="alert">The saved memory changed. Review the current version above before applying your correction.</p>}
               <div className="memory-actions">
                 <button className="composer-action" type="button" disabled={update.isPending} onClick={() => { setEdit(undefined); update.reset(); }}>Cancel</button>
-                {stale ? <button className="briefing-button" type="button" onClick={() => { setEdit({ ...editing, revision }); update.reset(); }}>
+                {stale ? <button key="rebase" className="briefing-button" type="button" onClick={() => { setEdit({ ...editing, revision }); update.reset(); }}>
                   Keep my correction
-                </button> : <button className="briefing-button" type="submit" disabled={!editing.text.trim() || update.isPending}>Save correction</button>}
+                </button> : <button key="save" className="briefing-button" type="submit" disabled={!editing.text.trim() || update.isPending}>Save correction</button>}
               </div>
             </form>}
           </li>;

@@ -94,11 +94,11 @@ function ProjectEditor({ initial, latest, onClose, onSave }: {
     {save.isError && <p role="alert">{save.error instanceof ChatRequestError ? save.error.message : "Couldn’t save the project."}</p>}
     <div className="project-actions">
       <button type="button" className="composer-action" disabled={save.isPending} onClick={onClose}>Cancel</button>
-      {stale && latest ? <button type="button" className="briefing-button" onClick={() => {
+      {stale && latest ? <button key="reload" type="button" className="briefing-button" onClick={() => {
         setDraft(latest);
         setBase(latest);
         save.reset();
-      }}>Load saved scope</button> : <button className="briefing-button" type="submit"
+      }}>Load saved scope</button> : <button key="save" className="briefing-button" type="submit"
         disabled={!draft.name.trim() || save.isPending || stale || !loaded}>Save project</button>}
     </div>
   </form>;
