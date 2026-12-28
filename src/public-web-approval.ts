@@ -5,6 +5,9 @@ import { displayUserContent } from "./chat-content.ts";
 const urlsInText = /https?:\/\/[^\s<>"'\])]+/gi;
 const privateContext = /\b(?:private|confidential|internal|password|passphrase|passcode|secret|credentials?|api[_ -]?key|token|spending (?:cap|limit)|(?:my|our) budget|do not share|never share)\b|[$€£]|[\p{L}\p{N}_.+-]+@[\p{L}\p{N}.-]+/iu;
 const publicRequest = /\b(?:search|look\s*up|find|check|verify|read|open|visit|get|consult|browse|research|web|public|official|release notes)\b/i;
+const questionStart = /^(?:what|how|who|where|when|which|can|could|will|did|do|does|is|are|was|were|has|have)\b/i;
+const sportsTopic = /\b(?:playoffs?|postseason|wild[- ]card|(?:league|conference|division) standings|nfl|nba|wnba|mlb|nhl|mls|ncaa|premier league|champions league)\b/i;
+const personalReference = /\b(?:i|me|my|mine|we|us|our|ours|personal)\b/i;
 
 function latestTurn(entries: readonly EntryRecord[]) {
   const index = entries.findIndex(UserEntry.is);
@@ -25,12 +28,15 @@ function admissibleUrl(value: unknown) {
 export function ownerPublicTerm(query: unknown, entries: readonly EntryRecord[]) {
   if (typeof query !== "string" || !query || query.length > 300 || query.trim() !== query || /[\p{Cc}\p{Cf}]/u.test(query)) return false;
   const { text } = latestTurn(entries);
-  if (!text || privateContext.test(text) || !publicRequest.test(text)) return false;
+  if (!text || privateContext.test(text)) return false;
   if (query.includes("://")) {
     const url = admissibleUrl(query);
-    return Boolean(url && explicitUrls(text).includes(url));
+    return Boolean(url && publicRequest.test(text) && explicitUrls(text).includes(url));
   }
   const topic = text.replace(urlsInText, " ");
+  const publicSportsQuestion = topic === text && topic.length <= 300 && questionStart.test(topic.trimStart()) &&
+    sportsTopic.test(topic) && !personalReference.test(topic) && !/[\r\n]/.test(topic);
+  if (!publicRequest.test(text) && !publicSportsQuestion) return false;
   const isWord = (character: string) => /[\p{L}\p{N}_-]/u.test(character);
   for (let offset = topic.indexOf(query); offset >= 0; offset = topic.indexOf(query, offset + 1)) {
     if (!isWord(topic[offset - 1] ?? "") && !isWord(topic[offset + query.length] ?? "")) return true;

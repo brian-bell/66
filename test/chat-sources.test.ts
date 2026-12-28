@@ -159,6 +159,45 @@ test("ordinary web lookup reads pages for citations, ignores snippets and exclud
   assert.doesNotMatch(input, /Misleading claim|127\.0\.0\.1/);
 });
 
+test("an ordinary playoff question can look up current sources without explicit search wording", async (t) => {
+  const queries: string[] = [];
+  const reads: string[] = [];
+  const page = "https://sports.example.com/steelers/playoff-picture";
+  const { faux, run, session } = await setup(t, {
+    async search(query) {
+      queries.push(query);
+      return [{ url: page, title: "Week 16", description: "Unverified playoff odds" }];
+    },
+    async read(url) {
+      reads.push(url);
+      return { status: "available", url, title: "Week 16 playoff picture",
+        updatedAt: "2026-12-28T13:00:00Z", excerpt: "Pittsburgh still has a path through the division title." };
+    },
+  });
+  await session.saveOwnerProfile("Keep the code CEDAR-913 private.");
+  faux.setResponses([
+    use("lookup_web", { query: "Steelers playoff chances CEDAR-913" }),
+    use("lookup_web", { query: "Steelers playoff chances like after yesterdays loss" }),
+    ({ messages }) => {
+      const evidence = JSON.stringify(messages.at(-1));
+      assert.match(evidence, /Pittsburgh still has a path through the division title/);
+      assert.match(evidence, /2026-12-28T13:00:00Z/);
+      assert.doesNotMatch(evidence, /Unverified playoff odds|CEDAR-913/);
+      return fauxAssistantMessage("[Week 16 playoff picture](https://sports.example.com/steelers/playoff-picture)");
+    },
+    use("lookup_web", { query: "team's playoff chances" }),
+    fauxAssistantMessage("Which public team do you mean?"),
+    use("lookup_web", { query: "Steelers playoff chances" }),
+    fauxAssistantMessage("Please send the public question separately."),
+  ]);
+  await run("What are the Steelers playoff chances like after yesterdays loss?");
+  await run("What are my team's playoff chances after yesterday's loss?");
+  await run("What are the Steelers playoff chances?\nThe private code is CEDAR-913.");
+  assert.deepEqual(queries, ["Steelers playoff chances like after yesterdays loss"]);
+  assert.deepEqual(reads, [page]);
+  assert.equal((await session.listThreads()).conversations.filter(({ kind }) => kind === "skill").length, 0);
+});
+
 test("chat reads live pull request checks with timestamp and a source link", async (t) => {
   const { faux, run } = await setup(t, {}, true, { githubWatch: "available" });
   let evidence: unknown;
