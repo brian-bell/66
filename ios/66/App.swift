@@ -62,11 +62,12 @@ struct SignIn: View {
                         .autocorrectionDisabled().padding(12).background(Color.panel, in: .rect(cornerRadius: 10))
                 }
                 VStack(alignment: .leading) {
-                    Text("API key").font(.subheadline)
-                    ViewThatFits(in: .horizontal) {
-                        HStack { keyField; paste }
-                        VStack(alignment: .leading) { keyField; paste }
+                    HStack {
+                        Text("API key").font(.subheadline)
+                        Spacer()
+                        paste
                     }
+                    keyField
                 }
                 Text(session.verifying ? "Checking your API key…" : session.message ?? "The key is kept in this iPhone’s Keychain.")
                     .font(.footnote).foregroundStyle(.secondary)

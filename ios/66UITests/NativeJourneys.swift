@@ -5,6 +5,15 @@ import XCTest
     private let key = "synthetic-owner-token"
     private let maximum = ProcessInfo.processInfo.environment["SIXTYSIX_MAX_TEXT"] == "1"
 
+    func testLongKeyEntry() {
+        let app = launch()
+        let input = app.secureTextFields["api-key"]
+        awaitElement(input)
+        let token = String(repeating: "test-token-12345", count: 4)
+        enter(input, token)
+        XCTAssertEqual((input.value as? String)?.count, token.count)
+    }
+
     // Approved native plan: authentication, chat, streaming, restart, retry and export use the real 66 test service.
     func testChatAndRecovery() async throws {
         continueAfterFailure = false
