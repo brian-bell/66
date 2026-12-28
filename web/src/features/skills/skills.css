@@ -55,3 +55,7 @@
 .skill-coverage .skill-unread-sites { padding-inline-start: 0; list-style: none; overflow-wrap: anywhere; }
 .skill-coverage .skill-unread-sites > li + li { margin-block-start: .75rem; }
 .skill-run-progress { display: flex; flex-wrap: wrap; align-items: center; gap: .625rem; margin-block: 1rem; }
+
+.inline-report { min-width: 0; width: 100%; }
+.inline-report summary { width: fit-content; cursor: pointer; padding-block: .625rem; color: var(--accent); }
+.inline-report[open] .skill-report { border-block: 1px solid var(--border); padding-block: 1rem; }

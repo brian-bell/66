@@ -1,5 +1,6 @@
 import { type AssistantMessage, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { stream, streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
+import * as responses from "@earendil-works/pi-ai/api/openai-responses";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import type { DraftReply } from "./gmail-briefing.ts";
 import { emailOwnerProfile } from "./owner-profile.ts";
@@ -7,9 +8,7 @@ import { modelPurpose, payloadPurpose, withUsagePurpose } from "./gateway-purpos
 import { modelName } from "./gateway-billing.ts";
 import type { ModelUsageStore, Outcome } from "./model-usage.ts";
 
-export const requestTimeoutMs = 90_000;
-const maxOutputTokens = 16_384;
-const provider = "cloudflare-gateway";
+export const requestTimeoutMs = 300_000;
 
 export type GatewaySettings = {
   accountId: string;
@@ -17,6 +16,10 @@ export type GatewaySettings = {
   token: string;
   modelId: string;
   contextWindow: number;
+  api?: "responses" | "completions";
+  reasoning?: boolean;
+  images?: boolean;
+  outputTokens?: number;
 };
 
 type UsageRecorder = { store: ModelUsageStore; logReady: () => void; onError: () => void };
@@ -25,8 +28,15 @@ export function createGateway(settings: GatewaySettings, fetchRequest = globalTh
   usage?: UsageRecorder) {
   const models = createModels();
   const { accountId, gatewayId, token, modelId, contextWindow } = settings;
+  const flagship = /^openai\/gpt-[56](?:[.-]|$)/i.test(modelId);
+  const useResponses = settings.api ? settings.api === "responses" : flagship;
+  // Pi uses the OpenAI provider ID to preserve paired call and item IDs on Responses replay.
+  const provider = useResponses ? "openai" : "cloudflare-gateway";
+  const reasoning = settings.reasoning ?? flagship;
+  const images = settings.images ?? flagship;
+  const maxOutputTokens = settings.outputTokens ?? (flagship ? Math.min(32_768, contextWindow) : 16_384);
   const baseUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1`;
-  function send(adapter: typeof stream | typeof streamSimple, model: Model<"openai-completions">,
+  function send(simple: boolean, model: Model<string>,
     context: Parameters<typeof stream>[1], options?: SimpleStreamOptions) {
     let purpose = modelPurpose(context, options?.onPayload !== undefined);
     let active: ((outcome: Outcome, message?: AssistantMessage) => void) | undefined;
@@ -78,14 +88,21 @@ export function createGateway(settings: GatewaySettings, fetchRequest = globalTh
         throw error;
       }
     };
-    const upstream = adapter(model, context, {
+    const request: SimpleStreamOptions = {
       ...options, fetch: gatewayFetch, maxTokens: Math.min(options?.maxTokens ?? maxOutputTokens, maxOutputTokens),
       async onPayload(payload, selected) {
         const next = await options?.onPayload?.(payload, selected) ?? payload;
         purpose = payloadPurpose(next) ?? purpose;
         return next;
       },
-    });
+    };
+    if (reasoning && simple && !request.reasoning) {
+      if (purpose === "chat") request.reasoning = "medium";
+      else if (useResponses) request.reasoning = "low";
+    }
+    const upstream = useResponses
+      ? (simple ? responses.streamSimple : responses.stream)(model as Model<"openai-responses">, context, request)
+      : (simple ? streamSimple : stream)(model as Model<"openai-completions">, context, request);
     if (usage) void upstream.result().then((message) => {
       const outcome = message.stopReason === "aborted" ? "cut-off"
         : message.stopReason === "error" ? "error" : "complete";
@@ -102,14 +119,15 @@ export function createGateway(settings: GatewaySettings, fetchRequest = globalTh
       id: modelId,
       name: modelId,
       provider,
-      api: "openai-completions",
+      api: useResponses ? "openai-responses" : "openai-completions",
       baseUrl,
-      input: ["text"],
-      reasoning: false,
+      input: images ? ["text", "image"] : ["text"],
+      reasoning,
       contextWindow,
       maxTokens: maxOutputTokens,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      compat: { supportsStore: false, supportsDeveloperRole: false },
+      compat: useResponses ? { supportsMaxOutputTokens: true, supportsMidConvoEffort: false, supportsStrictMode: true, supportsMidConvoSystemMessages: false }
+        : { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: reasoning },
       headers: {
         "cf-aig-gateway-id": gatewayId,
         "cf-aig-skip-cache": "true",
@@ -117,8 +135,8 @@ export function createGateway(settings: GatewaySettings, fetchRequest = globalTh
       },
     }],
     api: {
-      stream: (model, context, options) => send(stream, model as Model<"openai-completions">, context, options),
-      streamSimple: (model, context, options) => send(streamSimple, model as Model<"openai-completions">, context, options),
+      stream: (model, context, options) => send(false, model, context, options),
+      streamSimple: (model, context, options) => send(true, model, context, options),
     },
   }));
 

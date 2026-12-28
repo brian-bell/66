@@ -9,8 +9,13 @@ struct MarkdownText: View {
         let kind: Kind
         var text: AttributedString
     }
+    private struct Row: Identifiable {
+        let id: Int
+        let header: Bool
+        var cells: [Block]
+    }
     private enum Kind {
-        case paragraph, heading(Int), code, bullet(String), quote, rule, cell(row: Int, header: Bool)
+        case paragraph, heading(Int), code(String?), bullet(String), quote, rule, cell(row: Int, header: Bool), table([Row])
     }
 
     var body: some View {
@@ -20,10 +25,20 @@ struct MarkdownText: View {
                 switch block.kind {
                 case .heading(let level):
                     Text(block.text).font(level == 1 ? .title2 : .headline).bold().accessibilityAddTraits(.isHeader)
-                case .code:
-                    ScrollView(.horizontal) {
-                        Text(block.text).font(.system(.body, design: .monospaced)).padding(8)
-                    }.background(Color.panel, in: .rect(cornerRadius: 8))
+                case .code(let language):
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text(language ?? "Code").font(.caption.monospaced()).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Copy code", systemImage: "doc.on.doc") {
+                                UIPasteboard.general.string = String(block.text.characters)
+                            }.font(.footnote).frame(minHeight: 44)
+                        }.padding(.horizontal, 12)
+                        Divider()
+                        ScrollView(.horizontal) {
+                            Text(block.text).font(.system(.callout, design: .monospaced)).padding(12)
+                        }
+                    }.background(Color.panel, in: .rect(cornerRadius: 12))
                 case .bullet(let mark):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(mark).accessibilityHidden(true)
@@ -32,14 +47,24 @@ struct MarkdownText: View {
                 case .quote:
                     Text(block.text).italic().foregroundStyle(.secondary).padding(.leading, 12)
                 case .rule: Divider()
-                case .cell(let row, let header):
-                    let cells = blocks.filter { if case .cell(let candidate, _) = $0.kind { candidate == row } else { false } }
-                    if cells.first?.id == block.id {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .firstTextBaseline, spacing: 16) { tableCells(cells, header: header) }
-                            VStack(alignment: .leading, spacing: 4) { tableCells(cells, header: header) }
-                        }
-                    }
+                case .table(let rows):
+                    ScrollView(.horizontal) {
+                        Grid(alignment: .topLeading, horizontalSpacing: 18, verticalSpacing: 10) {
+                            ForEach(rows) { row in
+                                GridRow {
+                                    ForEach(row.cells) { cell in
+                                        Text(cell.text)
+                                            .font(row.header ? .subheadline.weight(.semibold) : .callout)
+                                            .frame(maxWidth: 240, alignment: .leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                if row.header { Divider().gridCellUnsizedAxes(.horizontal) }
+                            }
+                        }.padding(12)
+                    }.background(Color.panel, in: .rect(cornerRadius: 12))
+                case .cell:
+                    Text(block.text)
                 case .paragraph:
                     Text(block.text)
                 }
@@ -52,8 +77,29 @@ struct MarkdownText: View {
             })
     }
 
-    private func tableCells(_ cells: [Block], header: Bool) -> some View {
-        ForEach(cells) { cell in Text(cell.text).font(header ? .headline : .body) }
+    private func groupTables(_ blocks: [Block]) -> [Block] {
+        var output: [Block] = []
+        var rows: [Row] = []
+        func flush() {
+            if let first = rows.first {
+                output.append(Block(id: first.id, kind: .table(rows), text: AttributedString()))
+                rows = []
+            }
+        }
+        for block in blocks {
+            guard case let .cell(row, header) = block.kind else {
+                flush()
+                output.append(block)
+                continue
+            }
+            if rows.last?.id != row {
+                if header { flush() }
+                rows.append(Row(id: row, header: header, cells: []))
+            }
+            rows[rows.count - 1].cells.append(block)
+        }
+        flush()
+        return output
     }
 
     private func parsed() -> [Block] {
@@ -77,7 +123,7 @@ struct MarkdownText: View {
             for part in intent {
                 switch part.kind {
                 case .header(let level): kind = .heading(level)
-                case .codeBlock: kind = .code
+                case .codeBlock(let language): kind = .code(language)
                 case .blockQuote: kind = .quote
                 case .thematicBreak: kind = .rule
                 case .listItem(let item): ordinal = item
@@ -91,6 +137,6 @@ struct MarkdownText: View {
             if let (row, header) = tableRow { kind = .cell(row: row, header: header) }
             blocks.append(Block(id: identity, kind: kind, text: value))
         }
-        return blocks
+        return groupTables(blocks)
     }
 }

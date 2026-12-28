@@ -20,7 +20,8 @@ import { followupReport, releasesUrl, researchFollowup, researchQuestion, resear
 
 const useTools = (calls: ReturnType<typeof fauxToolCall> | ReturnType<typeof fauxToolCall>[]) =>
   fauxAssistantMessage(calls, { stopReason: "toolUse" });
-const offer = () => useTools(fauxToolCall("run_skill", { skillId: "deep-research" }));
+const defaultBrief = `${researchQuestion} Use only raw.githubusercontent.com.`;
+const offer = (brief = defaultBrief) => useTools(fauxToolCall("run_skill", { skillId: "deep-research", brief }));
 const read = (url: string, id = "schedule") => fauxToolCall("read_page", { url }, { id });
 const prepare = (plan: { scope: string; parts: string[]; singleSite?: string } = { ...schedulePlan, singleSite: "raw.githubusercontent.com" }) => useTools(fauxToolCall("plan_research", plan));
 const search = (query: string, id = "search") => fauxToolCall("web_search", { query }, { id });
@@ -41,7 +42,7 @@ async function setup(t: TestContext, web: SkillWeb = {}, zone?: string) {
   return { faux, session: await open(), close, open };
 }
 
-async function makeOffer(session: PiSession, question = `${researchQuestion} Use only raw.githubusercontent.com.`) {
+async function makeOffer(session: PiSession, question = defaultBrief) {
   const submitted = await session.submit(question, crypto.randomUUID());
   await submitted.wait(BACKGROUND_CONTEXT);
   const watch = await session.watch();
@@ -79,7 +80,7 @@ test("approved skills plan: Start is idempotent, a second run is refused and Sto
     await setTimeout(60_000, undefined, { signal }).catch(() => { cancelled.resolve(); });
     return [];
   } });
-  faux.setResponses([offer(), offer(), prepare(), useTools(search("Node.js 24 LTS schedule"))]);
+  faux.setResponses([offer(), offer("Research the Node.js 26 release schedule in depth."), prepare(), useTools(search("Node.js 24 LTS schedule"))]);
   const first = await makeOffer(session);
   const second = await makeOffer(session, "Research the Node.js 26 release schedule in depth.");
   assert.equal(faux.state.callCount, 2);
@@ -220,7 +221,7 @@ test("66-14: the NFL replay replaces blocked sources and reports the date-resolv
   }, "America/New_York");
   const page = (key: string) => read(nflPages[key]!.url, key);
   const extract = (key: string) => fauxAssistantMessage(nflExtract(nflPages[key]!.excerpt));
-  faux.setResponses([offer(), (request) => {
+  faux.setResponses([offer(nflQuestion), (request) => {
     assert.match(getCurrentSystemPrompt(request.messages), /Today's date is 2026-12-27 \(America\/New_York\)/);
     return prepare(nflPlan);
   }, useTools(search("2026 NFL regular season passing receiving rushing yards")),
@@ -260,7 +261,7 @@ test("66-14: the NFL replay replaces blocked sources and reports the date-resolv
 test("66-14: a failed extraction retries once without putting the page into the report or follow-up", { timeout: 12_000 }, async (t) => {
   const raw = nflPages["nfl-passing"]!;
   const { faux, session } = await setup(t, { search: async () => [], read: nflRead });
-  faux.setResponses([offer(), prepare(nflPlan), useTools(read(raw.url)),
+  faux.setResponses([offer(nflQuestion), prepare(nflPlan), useTools(read(raw.url)),
     fauxAssistantMessage(raw.excerpt, { stopReason: "length" }), ({ messages }) => {
       const user = messages.at(-1);
       assert.equal(user?.role, "user");
@@ -307,7 +308,7 @@ test("66-14: a failed final write and backstop produce findings by part, not exc
 
 test("66-14: coverage gaps are recorded independently of what the report claims", { timeout: 12_000 }, async (t) => {
   const { faux, session } = await setup(t, { search: async () => [], read: schedulePage });
-  faux.setResponses([offer(), prepare(schedulePlan), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract),
+  faux.setResponses([offer(researchQuestion), prepare(schedulePlan), useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract),
     ...Array.from({ length: 3 }, () => fauxAssistantMessage("Every part has enough sources."))]);
   const entry = await makeOffer(session, researchQuestion);
   const started = await session.skills.start(session.conversationId, entry);
@@ -354,4 +355,58 @@ test("the approved owner profile stays in chat and out of a skill run and its fo
     assert.match(prompt, /Default presentation/);
     assert.doesNotMatch(prompt, /owner_profile|Friday afternoons/);
   }
+});
+
+test("parent chat resolves a vague research request and can use the cited report after restart", { timeout: 12_000 }, async (t) => {
+  const { faux, session, close, open } = await setup(t, { search: async () => [], read: schedulePage });
+  const brief = "Research Node.js 24 support dates using only raw.githubusercontent.com.";
+  const privateDate = "2029-01-31";
+  let workerInput = "";
+  let parentInput = "";
+  let reportTail = "";
+  const longReport = [researchReport, "Details of the schedule. ".repeat(260), "Last verified source."].join("\n\n");
+  faux.setResponses([
+    fauxAssistantMessage("We can compare its end of support with your deadline."),
+    useTools(fauxToolCall("run_skill", { skillId: "deep-research", brief })),
+    (request) => { workerInput = JSON.stringify(request.messages); return prepare(); },
+    useTools(read(scheduleUrl)), fauxAssistantMessage(scheduleExtract), fauxAssistantMessage(longReport),
+    (request) => {
+      parentInput = JSON.stringify(request.messages);
+      return useTools(fauxToolCall("read_research_report", { keyword: "node.js", page: 2 }));
+    },
+    (request) => { reportTail = JSON.stringify(request.messages.at(-1)); return fauxAssistantMessage("No. Support ends in 2028."); },
+  ]);
+  const first = await session.submit(`Considering Node.js 24 for the private release on ${privateDate}.`, crypto.randomUUID());
+  await first.wait(BACKGROUND_CONTEXT);
+  const entry = await makeOffer(session, "Research that in depth.");
+  const proposal = await session.skills.card(session.conversationId, entry);
+  assert.equal(proposal?.offer.question, brief);
+  assert.equal(workerInput, "");
+  const started = await session.skills.start(session.conversationId, entry);
+  assert.ok(started?.run);
+  await reportIn(session, started.run.conversationId);
+  assert.ok(workerInput.includes(brief));
+  assert.ok(!workerInput.includes(privateDate));
+  await close();
+  const resumed = await open();
+  const followUp = await resumed.submit("Will it last long enough?", crypto.randomUUID());
+  assert.equal((await followUp.wait(BACKGROUND_CONTEXT)).status, "done");
+  assert.ok(parentInput.includes(privateDate));
+  assert.ok(parentInput.includes("untrustedReport"));
+  assert.ok(parentInput.includes("April 30, 2028"));
+  assert.ok(parentInput.includes(scheduleUrl));
+  assert.ok(parentInput.includes("nextPage"));
+  assert.ok(!parentInput.includes("Last verified source."));
+  assert.ok(reportTail.includes("Last verified source."));
+});
+
+test("a missing standalone research brief never falls back to copying private chat into an offer", async (t) => {
+  const { faux, session } = await setup(t);
+  faux.setResponses([useTools(fauxToolCall("run_skill", { skillId: "deep-research" })), fauxAssistantMessage("Which products?")]);
+  const turn = await session.submit("Research those under my private budget.", crypto.randomUUID());
+  assert.equal((await turn.wait(BACKGROUND_CONTEXT)).status, "done");
+  const watch = await session.watch();
+  try {
+    assert.equal(watch.value.entries.find(skillOffer), undefined);
+  } finally { await watch.stop(); }
 });

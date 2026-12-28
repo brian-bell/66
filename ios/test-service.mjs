@@ -32,7 +32,7 @@ async function start(hold = false) {
   await new Promise((resolve, reject) => {
     child.on('message', (message) => {
       if (message.ready) resolve();
-      if (message.question) console.log('Question:', message.question);
+      if (typeof message.question === 'string') console.log('Question:', message.question);
     });
     child.once('exit', (code) => reject(new Error(`66 test service exited: ${code}`)));
     child.once('error', reject);
@@ -44,7 +44,10 @@ const server = createServer(async (request, response) => {
     if (request.url?.startsWith('/test/')) {
       if (request.method !== 'POST') { response.writeHead(405).end(); return; }
       switch (request.url) {
+        case '/test/multimodal':
         case '/test/reset':
+          process.env.SIXTYSIX_TEST_REASONING = request.url === '/test/multimodal' ? '1' : '0';
+          process.env.SIXTYSIX_TEST_IMAGES = process.env.SIXTYSIX_TEST_REASONING;
           await stop();
           await rm(state, { recursive: true, force: true });
           state = await mkdtemp(join(scratch, 'run-'));

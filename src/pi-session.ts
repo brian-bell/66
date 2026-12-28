@@ -2,11 +2,11 @@ import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { type Models } from "@earendil-works/pi-ai/models";
 import {
-  configure, createRegistry, defineDoc, defineDocFamily, defineEntry, Harness, LiveDoc, ROOT_CONVERSATION_ID, UserEntry,
+  configure, createRegistry, defineDocFamily, defineEntry, Harness, LiveDoc, ROOT_CONVERSATION_ID, UserEntry,
   type Conversation, type ConversationId, type Cursor, type EntryId, type LiveState, type ModelRef, type Tx,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { type ConversationList, type ConversationSummary } from "../shared/contracts/chat.ts";
+import { type ConversationList, type ConversationSummary, type Turn } from "../shared/contracts/chat.ts";
 import type { BriefingReference } from "../shared/contracts/briefing.ts";
 import {
   briefingFollowUps, briefingSnapshot, BriefingQuestion, summaryInstructions, type ReadBriefing, type SummarizeBriefing,
@@ -27,22 +27,13 @@ import { invoking } from "./skills/invoking.ts";
 import { skillRunner } from "./skills/runner.ts";
 import { seedSkills } from "./skills/store.ts";
 import { chatCompactionRecovery } from "./chat-compaction.ts";
+import { chatSources, type ReadChatSource } from "./chat-sources.ts";
+import { chatMemory, InternalBriefing, memoryStore } from "./chat-memory.ts";
 
 const context = BACKGROUND_CONTEXT;
 const maxTurns = 1;
-const skillDraftTurns = 2;
-const webDraftTurns = 5;
+const chatTurns = 12;
 const ConversationTitle = defineEntry<{ title: string; kind?: "briefing" | "skill"; routineId?: string }>("66.conversation-title");
-const InternalBriefing = defineDoc<{ hidden: boolean }>({
-  kind: "66.internal-briefing",
-  scope: "conversation",
-  history: "latest",
-  fork: "initial",
-  version: 1,
-  initial: () => ({ hidden: true }),
-  checkpointWhen: () => true,
-});
-
 const ConversationRequest = defineDocFamily<{ conversationId: number | null }, null>({
   kind: "66.conversation-request",
   family: true,
@@ -99,7 +90,7 @@ async function interruptedInput(tx: Tx, live: LiveState | undefined) {
 
 function openThread(harness: Harness, conversation: Conversation, model: ModelRef,
   followUps: ReturnType<typeof briefingFollowUps>, web: RoutineWeb, skills: ReturnType<typeof skillRunner>,
-  skillInvoking: ReturnType<typeof invoking>, drafting?: ReturnType<typeof routineDrafting>) {
+  skillInvoking: ReturnType<typeof invoking>, sources: ReturnType<typeof chatSources>, drafting?: ReturnType<typeof routineDrafting>) {
   async function readRoutineDraft(entryId: number) {
     const entry = await conversation.commit((tx) => tx.entry(entryId as EntryId), context);
     const result = entry?.conversationId === conversation.id && routineDraftResult(entry);
@@ -129,11 +120,21 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
         return conversation.admit(tx, { type: "continue", requestId: `66.chat-retry:${submissionId}` });
       }, context);
     },
-    async submit(content: string, requestId: string, briefing?: BriefingReference) {
+    async stop(submissionId: number) {
+      const run = (await harness.snapshot(LiveDoc, conversation.id, context))?.run;
+      if (!run || run.inputs[0] !== submissionId || (await describe(conversation)).kind === "skill") return false;
+      return await harness.abortTask(run.taskId, context) === "marked";
+    },
+    async messages(before?: number) {
+      const page = await conversation.entries({ order: "descending",
+        ...(before && { maxEntryId: (before - 1) as EntryId }) }, 60, undefined, context);
+      return { entries: page.items.toReversed(), before: page.next ? page.items.at(-1)?.id : undefined };
+    },
+    async submit(content: string, requestId: string, briefing?: BriefingReference, options?: Pick<Turn, "image" | "effort">) {
       const kind = (await describe(conversation)).kind;
       if (kind === "skill") return skills.followUp(conversation, content, requestId);
       const isChat = !briefing && kind !== "briefing";
-      const turns = !briefing && drafting && web.search ? webDraftTurns : isChat ? skillDraftTurns : maxTurns;
+      const turns = isChat ? chatTurns : maxTurns;
       await configureModel(conversation, model, turns);
       const agent = await conversation.agent(context);
       const extensions = new Map(agent.extensions.map((extension) => [extension.name, extension]));
@@ -145,6 +146,8 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
         if (drafting) extensions.set(drafting.name, drafting);
         extensions.set(skillInvoking.name, skillInvoking);
         extensions.set(skillDrafting.name, skillDrafting);
+        extensions.set(sources.name, sources);
+        extensions.set(chatMemory.name, chatMemory);
       }
       const add = [ownerProfileExtension, ...extensions.values()];
       if (add.length !== agent.extensions.length || add.some((extension, i) => extension !== agent.extensions[i])) {
@@ -153,10 +156,19 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
           ...(enableFollowUps && { compaction: { enabled: false } }),
         }, context);
       }
-      return conversation.submit({
-        type: "input", content, requestId, whenBusy: "reject",
-        entry: briefing && { kind: BriefingQuestion.kind, data: { text: content, briefing } },
+      const id = await conversation.commit(async (tx) => {
+        if (isChat && !await tx.submissionByRequest(conversation.id, requestId)) {
+          await configure(tx, conversation.id, { thinkingLevel: options?.effort ?? null });
+        }
+        return conversation.admit(tx, {
+          type: "input", requestId, whenBusy: "reject",
+          content: options?.image ? [{ type: "text", text: content }, { type: "image", ...options.image }] : content,
+          entry: briefing && { kind: BriefingQuestion.kind, data: { text: content, briefing } },
+        });
       }, context);
+      const submission = await harness.submission(id, context);
+      if (!submission) throw new Error("Missing chat submission");
+      return submission;
     },
     readRoutineDraft,
     async editRoutineDraft(entryId: number, draft: RoutineDraft, revision: number) {
@@ -185,7 +197,13 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
         do {
           const page = await conversation.entries({ order: "ascending", maxEntryId: lastEntry.id }, 100, cursor, context);
           for (const entry of page.items) {
-            yield separator + JSON.stringify(entry);
+            const safe = entry.kind === "pi.assistant" ? {
+              ...entry,
+              model: entry.model?.map((message) => message.role !== "assistant" ? message : {
+                ...message, content: message.content.filter((part) => part.type !== "thinking"),
+              }),
+            } : entry;
+            yield separator + JSON.stringify(safe);
             separator = ",";
           }
           cursor = page.next;
@@ -198,7 +216,8 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
 
 export async function openPiSession(path: string, models: Models, model: ModelRef, readBriefing: ReadBriefing = () => undefined,
   onRoutineWake: (wake: RoutineWake) => void = () => {}, routineTimeZone?: () => string, web = openRoutineWeb(),
-  skillWeb: SkillWeb = { search: web.search }, summaryProfile: SummaryProfilePolicy = { use: "form", scope: "all" }) {
+  skillWeb: SkillWeb = { search: web.search }, summaryProfile: SummaryProfilePolicy = { use: "form", scope: "all" },
+  readChatSource?: ReadChatSource) {
   const lock = new DatabaseSync(`${path}.writer.sqlite`);
   try {
     lock.exec("BEGIN EXCLUSIVE");
@@ -226,7 +245,10 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     registry.install(summaryExtension);
     const skills = skillRunner(skillWeb, model, () => harness, (tx, id, title) =>
       tx.appendEntry(ConversationTitle, id, { data: { title, kind: "skill" } }), routineTimeZone);
-    const skillInvoking = invoking(skills.unavailable);
+    const skillInvoking = invoking(skills.unavailable, skills.reportContext);
+    const sources = chatSources(skillWeb, readChatSource, routineTimeZone);
+    registry.install(sources);
+    registry.install(chatMemory);
     registry.install(skills.extension);
     registry.install(skillInvoking);
     registry.install(skillDrafting);
@@ -250,8 +272,8 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     }, context);
 
     try {
-      const root = await harness.root(context, { agent: { model, maxTurns: skillDraftTurns } });
-      await configureModel(root, model, drafting && web.search ? webDraftTurns : skillDraftTurns);
+      const root = await harness.root(context, { agent: { model, maxTurns: chatTurns } });
+      await configureModel(root, model, chatTurns);
       await seedSkills(harness);
 
       async function allocateThread(key: string, purpose?: "briefing" | "summary", routine?: { id: string; name: string }) {
@@ -309,8 +331,14 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       };
 
       return {
-        ...openThread(harness, root, model, followUps, web, skills, skillInvoking, drafting),
+        ...openThread(harness, root, model, followUps, web, skills, skillInvoking, sources, drafting),
         skills,
+        ...memoryStore(harness),
+        capabilities: {
+          images: models.getModel(model.provider, model.modelId)?.input.includes("image") ?? false,
+          reasoning: models.getModel(model.provider, model.modelId)?.reasoning ?? false,
+          web: !!skillWeb.search,
+        },
         resume: () => harness.resume(),
         armRoutineWake: (wake: RoutineWake | null) => routineWake.arm(harness, root, wake),
         closed: harness.closed,
@@ -318,7 +346,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           const record = await harness.commit((tx) => tx.conversation(id as ConversationId), context);
           if (!record || record.owner || record.parent || await harness.snapshot(InternalBriefing, record.id, context)) return undefined;
           const conversation = await harness.conversation(record.id, context);
-          return conversation && openThread(harness, conversation, model, followUps, web, skills, skillInvoking, drafting);
+          return conversation && openThread(harness, conversation, model, followUps, web, skills, skillInvoking, sources, drafting);
         },
         async listThreads(): Promise<ConversationList> {
           const conversations: ConversationSummary[] = [];

@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import type { ConversationList, ConversationSummary, RetryTurn, Turn, TurnAccepted } from "../../../shared/contracts/chat.ts";
+import type { ChatCapabilities, MemoryList, Transcript, ConversationList, ConversationSummary, RetryTurn, Turn, TurnAccepted } from "../../../shared/contracts/chat.ts";
 import { apiFetch } from "./auth.ts";
 
 const conversationsUrl = "/api/conversations";
@@ -85,4 +85,33 @@ export function rememberThread(id: number) {
   } catch {
     return;
   }
+}
+
+export const capabilitiesQuery = queryOptions({
+  queryKey: ["chat", "capabilities"],
+  queryFn: async ({ signal }) => readJson<ChatCapabilities>(await apiFetch("/api/chat/capabilities", { signal })),
+  staleTime: 60_000,
+});
+
+export async function chatMessages(id: number, before?: number, signal?: AbortSignal) {
+  const url = `${conversationUrl(id)}/messages${before === undefined ? "" : `?before=${before}`}`;
+  return readJson<Transcript>(await apiFetch(url, { signal }));
+}
+
+export function stopTurn(id: number, submissionId: number) {
+  return post<{ stopped: true }>(`${conversationUrl(id)}/stop`, { submissionId });
+}
+
+const memoriesUrl = "/api/chat/memories";
+export const memoriesQuery = queryOptions({
+  queryKey: ["chat", "memories"],
+  queryFn: async ({ signal }) => readJson<MemoryList>(await apiFetch(memoriesUrl, { signal })),
+});
+
+export async function updateMemory(change: { text: string } | { id: string }) {
+  if ("text" in change) return post<MemoryList>(memoriesUrl, change);
+  return readJson<MemoryList>(await apiFetch(`${memoriesUrl}/${encodeURIComponent(change.id)}`, {
+    method: "DELETE",
+    signal: AbortSignal.timeout(15_000),
+  }));
 }

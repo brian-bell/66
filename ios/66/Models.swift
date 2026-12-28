@@ -7,11 +7,37 @@ struct Conversation: Decodable, Identifiable, Hashable {
 }
 struct Conversations: Decodable { let conversations: [Conversation] }
 struct CreatedConversation: Decodable { let id: Int }
-struct TurnAccepted: Decodable { let submissionId: Int }
+struct TurnAccepted: Decodable { let submissionId: Int; let entryId: Int? }
 struct RequestID: Encodable { let requestId: String }
-struct Turn: Encodable { let text, requestId: String; let briefingRequestId: String? }
+struct ChatCapabilities: Decodable {
+    let images, reasoning, web: Bool
+}
+struct ChatImage: Codable, Equatable {
+    let mimeType: String
+    let data: Data
+}
+struct Memories: Decodable {
+    struct Item: Decodable, Identifiable { let id, text: String }
+    let memories: [Item]
+}
+struct SaveMemory: Encodable { let text: String }
+struct Turn: Encodable {
+    let text, requestId: String
+    let briefingRequestId: String?
+    var effort: String?
+    var image: ChatImage?
+}
 struct RetryTurn: Encodable { let submissionId: Int }
-struct Transcript: Decodable, Equatable { let messages: [Message]; let earlier: Bool }
+struct Transcript: Decodable, Equatable {
+    let messages: [Message]
+    let earlier: Bool
+
+    func merging(_ updated: Transcript) -> Transcript {
+        guard updated.earlier, let first = updated.messages.first,
+              let index = messages.firstIndex(where: { $0.id == first.id }) else { return updated }
+        return Transcript(messages: messages.prefix(index) + updated.messages, earlier: earlier)
+    }
+}
 struct Message: Decodable, Identifiable, Equatable {
     let id: Int
     let role, text: String
@@ -19,13 +45,17 @@ struct Message: Decodable, Identifiable, Equatable {
     let briefing: BriefingReference?
     let routineDraft, skillOffer, skillDraft: Bool?
     let skillReport: SkillReportEntry?
+    var image: ChatImage?
 }
 struct Progress: Decodable, Equatable {
     enum Status: String, Decodable { case idle, running, interrupted, failed }
     let status: Status
-    let partial: String
+    var partial: String
     let retrySubmissionId: Int?
     let historySummaryFailed: Bool?
+    var activeSubmissionId: Int?
+    var activity: String?
+    var stopped: Bool?
     static let idle = Self(status: .idle, partial: "", retrySubmissionId: nil, historySummaryFailed: nil)
 }
 enum ChatEvent { case update(Transcript?, Progress) }
@@ -49,6 +79,8 @@ struct SkillCard: Decodable {
 struct SkillRun: Decodable {
     let conversationId: Int
     let status, progress: String
+    struct Result: Decodable { let summary: String; let partial: Bool }
+    let result: Result?
     var working: Bool { status == "running" || status == "stopping" }
 }
 struct SkillDraft: Decodable {

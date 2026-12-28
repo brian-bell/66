@@ -12,6 +12,10 @@ struct Settings: View {
                     Label { VStack(alignment: .leading) { Text("About you"); Text("What 66 keeps in mind").font(.footnote).foregroundStyle(.secondary) } }
                     icon: { Image(systemName: "person.crop.circle").foregroundStyle(Color.gold) }
                 }
+                NavigationLink { MemorySettings(api: api) } label: {
+                    Label { Text("Memories") }
+                    icon: { Image(systemName: "bookmark").foregroundStyle(Color.gold) }
+                }
                 NavigationLink { Connections(api: api) } label: {
                     Label { VStack(alignment: .leading) { Text("Connections"); Text("Calendar, Gmail and GitHub").font(.footnote).foregroundStyle(.secondary) } }
                     icon: { Image(systemName: "link").foregroundStyle(Color.gold) }
@@ -182,5 +186,75 @@ private struct Connections: View {
             do { try await work(); messages[key] = "Settings saved." }
             catch { messages[key] = error.localizedDescription }
         }
+    }
+}
+
+struct MemorySettings: View {
+    let api: API
+    @State var draft = ""
+    var fromChat = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var saved: Memories?
+    @State private var removal: Memories.Item?
+    @State private var busy = false
+    @State private var failure: String?
+    private let path = "/api/chat/memories"
+    private var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("A decision, preference or project detail", text: $draft, axis: .vertical)
+                    .lineLimit(2...6).accessibilityLabel("New memory").disabled(busy)
+                if text.unicodeScalars.count > 1_000 {
+                    Text("Keep your memory to 1,000 characters or fewer.").font(.footnote).foregroundStyle(.secondary)
+                }
+                Button("Save memory") { Task { await update(.save(text)) } }
+                    .disabled(saved == nil || busy || text.isEmpty || text.unicodeScalars.count > 1_000)
+            } footer: {
+                Text("66 can use these details in future chats. Saved memories can be sent to the model.")
+            }
+            if let failure { InlineFailure(text: failure) { Task { await update(.load) } } }
+            if let saved {
+                Section {
+                    if saved.memories.isEmpty { Text("No saved memories yet.").foregroundStyle(.secondary) }
+                    ForEach(saved.memories) { memory in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(memory.text).textSelection(.enabled)
+                            Button("Forget", role: .destructive) { removal = memory }
+                                .buttonStyle(.borderless).disabled(busy)
+                        }.padding(.vertical, 4)
+                    }
+                } header: { Text("Saved memories") }
+            } else if failure == nil { ProgressView("Loading memories…") }
+        }
+        .navigationTitle("Memories").navigationBarTitleDisplayMode(.inline)
+        .task { await update(.load) }
+        .alert("Forget this memory?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+               presenting: removal) { memory in
+            Button("Forget", role: .destructive) { Task { await update(.remove(memory.id)) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Past conversations and exports will still contain any details you shared.") }
+    }
+
+    private enum Change { case load, save(String), remove(String) }
+
+    private func update(_ change: Change) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            switch change {
+            case .load: saved = try await api.get(path)
+            case .save(let text):
+                saved = try await api.post(path, SaveMemory(text: text))
+                if fromChat { dismiss() }
+                draft = ""
+            case .remove(let id):
+                let data = try await api.data("\(path)/\(id)", method: "DELETE")
+                saved = try JSONDecoder().decode(Memories.self, from: data)
+            }
+            failure = nil
+        } catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
 }

@@ -14,7 +14,10 @@ export function parseConversationId(value: string) {
   return Number.isSafeInteger(id) ? id : undefined;
 }
 
-export type Turn = { text: string; requestId: string; briefingRequestId?: string };
+export type ChatImage = { mimeType: "image/png" | "image/jpeg"; data: string };
+export type ChatCapabilities = { images: boolean; reasoning: boolean; web: boolean };
+export type MemoryList = { memories: { id: string; text: string }[] };
+export type Turn = { image?: ChatImage; effort?: "high"; text: string; requestId: string; briefingRequestId?: string };
 export type TurnAccepted = { submissionId: number; entryId?: number };
 export type RetryTurn = { submissionId: number };
 
@@ -23,6 +26,7 @@ export type ChatMessage = {
   role: "user" | "assistant";
   text: string;
   incomplete: boolean;
+  image?: ChatImage;
   briefing?: BriefingReference;
   routineDraft?: true;
   skillOffer?: true;
@@ -34,6 +38,9 @@ export type Transcript = { messages: ChatMessage[]; earlier: boolean };
 export type Progress = {
   status: "idle" | "running" | "interrupted" | "failed";
   partial: string;
+  activeSubmissionId?: number;
+  activity?: string;
+  stopped?: true;
   retrySubmissionId?: number;
   historySummaryFailed?: true;
 };

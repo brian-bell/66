@@ -25,6 +25,6 @@ export function skillDraftCall(question: unknown, system: string) {
     const listing = system.split("\n").find((line) => line.startsWith('[{"id":'));
     const skills = listing && JSON.parse(listing) as { id: string; name: string }[];
     const skill = skills && skills.find(({ name }) => name === nodeSkillName);
-    if (skill) return { name: "run_skill", args: { skillId: skill.id } };
+    if (skill) return { name: "run_skill", args: { skillId: skill.id, brief: question } };
   }
 }

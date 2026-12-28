@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useMatch, useRouterState } from "@tanstack/react-router";
 import {
-  Activity, CalendarClock, CalendarDays, ChevronDown, ChevronRight, Download, Ellipsis, LogOut, Menu, MessageCircle, PanelLeftClose, PanelLeftOpen,
+  Activity, Bookmark, CalendarClock, CalendarDays, ChevronDown, ChevronRight, Download, Ellipsis, LogOut, Menu, MessageCircle, PanelLeftClose, PanelLeftOpen,
   Settings, SlidersHorizontal, SquarePen, Telescope,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -217,6 +217,9 @@ export function AppShell() {
       {selected && <Dialog id="chat-options" title="Conversation options" className="conversation-menu">
         <NewChatLink onNavigate={() => closeDialog("chat-options")} />
         <RunBriefing key={selected?.routineId} routineId={selected?.routineId} className="conversation-link" onStart={() => closeDialog("chat-options")} />
+        <Link to="/settings/profile" hash="memory-title" className="conversation-link" onClick={() => closeDialog("chat-options")}>
+          <Bookmark /> Saved memories
+        </Link>
         <DownloadChat key={selected.id} threadId={selected.id} className="conversation-link" onDownload={() => closeDialog("chat-options")}>
           <Download /> Export chat
         </DownloadChat>

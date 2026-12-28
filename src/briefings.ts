@@ -5,16 +5,28 @@ import {
 } from "../shared/contracts/briefing.ts";
 import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import { briefingActivity } from "./briefing-activity.ts";
-import { briefingDate } from "./calendar-agenda.ts";
+import type { ChatSourceRequest } from "./chat-sources.ts";
+import { briefingDate, collectAgenda } from "./calendar-agenda.ts";
 import { collectBriefingSources, githubCollectionTimeoutMs, type RunPreferences } from "./briefing-collection.ts";
 import type { CompletedBriefing, SummarizeBriefing } from "./briefing-context.ts";
 import { hostTransaction, openRoutineDispatches, sameRoutineWake, type BriefingDispatch, type RoutineWake } from "./routine-dispatch.ts";
 import { openRoutines } from "./morning-routine.ts";
-import { morningBriefingId, type BriefingRoutine, type Schedule } from "../shared/contracts/routine.ts";
-import { defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
+import { morningBriefingId, morningBriefingName, type BriefingRoutine, type Schedule } from "../shared/contracts/routine.ts";
+import { collectGmail, defaultGmailQuery, gmailReplyExcerpt, type DraftReply } from "./gmail-briefing.ts";
 import { defaultGitHubPreferences, openGitHub, type GitHubCredentials } from "./github-briefing.ts";
 import { readRoutineWebSource, verifyRoutineWebSource, type RoutineWeb } from "./routine-web.ts";
 import { GoogleConnectionRequired, openGoogle } from "./google.ts";
+
+function agendaEvidence({ status, reason, events, conflictIds }: CompletedBriefing["calendar"]) {
+  const conflicts = new Set(conflictIds);
+  return { status, reason, total: events.length, events: events.slice(0, 24).map(({ id, ...event }) =>
+    ({ ...event, overlaps: conflicts.has(id) })) };
+}
+
+function reviewEvidence({ status, reason, reviews }: NonNullable<CompletedBriefing["github"]>) {
+  return { status, reason, total: reviews.length, reviews: reviews.slice(0, 16).map(({ teams, ...review }) =>
+    ({ ...review, teams: teams.slice(0, 3) })) };
+}
 
 const runLifetimeMs = 2 * githubCollectionTimeoutMs;
 const defaultCatchUpMs = 2 * 60 * 60_000;
@@ -105,6 +117,12 @@ export function openBriefings(options: OpenOptions) {
     ON CONFLICT (singleton) DO UPDATE SET value = excluded.value
   `);
   const readRun = database.prepare("SELECT value, gmail_grant_id FROM briefing_runs WHERE request_id = ?");
+  const savedBriefing = database.prepare(`
+    SELECT value FROM briefing_runs WHERE json_extract(value, '$.status') = 'completed'
+      AND ($date IS NULL OR json_extract(value, '$.date') = $date)
+      AND ($name IS NULL OR coalesce(json_extract(value, '$.routineName'), $morning) = $name COLLATE NOCASE)
+    ORDER BY requested_at DESC, rowid DESC LIMIT 1
+  `);
   const latestComplete = database.prepare(`
     SELECT value FROM briefing_runs WHERE conversation_id = ? AND json_extract(value, '$.status') = 'completed'
     ORDER BY requested_at DESC, rowid DESC LIMIT 1
@@ -426,6 +444,33 @@ export function openBriefings(options: OpenOptions) {
       const run = row && visibleRun(row.value);
       if (run?.status === "completed" && run.conversationId === conversationId) return run;
       return undefined;
+    },
+    async readChatSource({ source, date, query, messageId, routineName }: ChatSourceRequest, signal: AbortSignal) {
+      const checkedAt = now().toISOString();
+      const preferences = settings();
+      const current = { source, checkedAt, timeZone: preferences.timeZone };
+      const scoped = AbortSignal.any([stop.signal, signal]);
+      if (source === "briefing") {
+        const row = savedBriefing.get({ date: date ?? null, name: routineName?.trim() || null, morning: morningBriefingName });
+        const run = row && visibleRun(row.value);
+        if (run?.status !== "completed") return { source, status: "unavailable", reason: "No matching saved briefing." };
+        return { source, status: run.status, date: run.date, timeZone: run.timeZone, requestedAt: run.requestedAt,
+          name: run.routineName ?? morningBriefingName, summary: run.summary?.status === "ready" ? run.summary.text.slice(0, 3000) : undefined,
+          calendar: agendaEvidence(run.calendar), gmail: run.gmail && { status: run.gmail.status, candidates: run.gmail.candidates },
+          github: run.github && reviewEvidence(run.github), web: run.web?.map(({ url, status, title }) => ({ url, status, title })) };
+      }
+      if (source === "calendar") {
+        const day = date ?? briefingDate(checkedAt, preferences.timeZone);
+        const agenda = await collectAgenda(google.calendar, preferences, day, checkedAt, scoped);
+        return { ...current, date: day, ...agendaEvidence(agenda) };
+      }
+      if (source === "github") return { ...current, ...reviewEvidence(await github.collect(githubPreferences(), scoped)) };
+      const grant = google.gmail.grantId();
+      if (!grant) return { ...current, status: "unavailable", reason: "connect" };
+      const data = messageId ? { messageId, excerpt: await gmailReplyExcerpt(google.gmail, messageId, scoped) }
+        : await collectGmail(google.gmail, query?.trim() || gmailQuery(), scoped);
+      if (google.gmail.grantId() !== grant) return { ...current, status: "unavailable", reason: "connect" };
+      return { ...current, ...data };
     },
     async suggestReply(requestId: string, messageId: string) {
       const row = readRun.get(requestId);

@@ -34,7 +34,7 @@ test("approved skills plan: a reopened chat lists the single seed and offers an 
     assert.deepEqual(JSON.parse(list), [{ id: "deep-research", name: "Deep research", description: "When I ask for in-depth research.",
       unavailable: "Web search needs BRAVE_SEARCH_API_KEY." }]);
     return fauxAssistantMessage("Deep research is for in-depth research. Its search key is not configured.");
-  }, fauxAssistantMessage(fauxToolCall("run_skill", { skillId: "deep-research" }), { stopReason: "toolUse" }),
+  }, fauxAssistantMessage(fauxToolCall("run_skill", { skillId: "deep-research", brief: researchQuestion }), { stopReason: "toolUse" }),
   (request) => {
     const tools = request.messages.flatMap((message) => message.role === "system" ? message.toolsAdded ?? [] : []);
     assert.equal(tools.some(({ name }) => name === "run_skill"), false);

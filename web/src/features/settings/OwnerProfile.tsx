@@ -1,3 +1,4 @@
+import { Memories } from "./Memories.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { maxOwnerProfileLength, ownerProfileLength, ownerProfileLengthError } from "../../../../shared/contracts/owner-profile.ts";
@@ -66,6 +67,7 @@ export function OwnerProfile() {
             {save.isError && <p role="alert">{save.error.message}</p>}
           </form>
         )}
+        <Memories />
       </div>
     </main>
   );

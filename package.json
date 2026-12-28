@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.build.json && npm run build -w web",
     "check": "tsc --noEmit && npm run check -w web",
     "test": "node --test test/*.test.ts",
+    "test:gateway": "node --env-file-if-exists=.env --test test/gateway-live.ts",
     "mock": "npm --prefix mock run dev",
     "dev:api": "node --watch --env-file-if-exists=.env src/main.ts --web-dev",
     "dev:web": "npm run dev -w web",

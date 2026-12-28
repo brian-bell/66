@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import SixtySix
 
 struct TransportTests {
@@ -37,6 +38,8 @@ struct TransportTests {
         let read = try api.request("/api/chat", method: "HEAD")
         #expect(read.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-owner-token")
         #expect(read.value(forHTTPHeaderField: "Origin") == nil)
+        let forget = try api.request("/api/chat/memories/one", method: "DELETE")
+        #expect(forget.value(forHTTPHeaderField: "Origin") == "https://assistant.tailnet.ts.net")
         let write = try api.request("/api/conversations", method: "POST", body: Data("{}".utf8))
         #expect(write.url?.absoluteString == "https://assistant.tailnet.ts.net/api/conversations")
         #expect(write.value(forHTTPHeaderField: "Origin") == "https://assistant.tailnet.ts.net")
@@ -46,3 +49,86 @@ struct TransportTests {
 }
 
 private class FixtureBundle: NSObject {}
+
+struct ConversationTests {
+    @Test("Append UTF-16 deltas and retain active submission and tool activity")
+    func deltas() throws {
+        var reader = EventReader()
+        let frames = """
+        event: progress
+        data: {"status":"running","partial":"🌅","activeSubmissionId":37,"activity":"Reading public sources"}
+
+        event: delta
+        data: {"offset":2,"text":" Pittsburgh"}
+
+        event: delta
+        data: {"offset":13,"text":"!"}
+
+        event: progress
+        data: {"status":"idle","partial":"","stopped":true}
+
+        """ + "\n"
+        let events = try frames.utf8.compactMap { try reader.push($0) }
+        #expect(events.count == 4)
+        guard case let .progress(answer) = events[2], case let .progress(done) = events[3] else {
+            Issue.record("Malformed response")
+            return
+        }
+        #expect(answer.partial == "🌅 Pittsburgh!")
+        #expect(answer.activeSubmissionId == 37)
+        #expect(answer.activity == "Reading public sources")
+        #expect(done.stopped == true)
+        #expect(done.activeSubmissionId == nil)
+    }
+
+    @Test("Out of order or orphaned deltas require a fresh stream")
+    func missingDeltas() throws {
+        let delta = "event: delta\ndata: {\"offset\":1,\"text\":\"missed\"}\n\n"
+        var reader = EventReader()
+        #expect(throws: APIError.self) { _ = try delta.utf8.compactMap { try reader.push($0) } }
+        let frame = "event: progress\ndata: {\"status\":\"running\",\"partial\":\"🌅\"}\n\n"
+        _ = try frame.utf8.compactMap { try reader.push($0) }
+        #expect(throws: APIError.self) { _ = try delta.utf8.compactMap { try reader.push($0) } }
+    }
+
+    @Test("A moving live window preserves loaded history and replaces overlapping messages")
+    func history() throws {
+        func snapshot(_ entries: [Int], earlier: Bool, text: String) -> Transcript {
+            Transcript(messages: entries.map {
+                Message(id: $0, role: "assistant", text: text, incomplete: false, briefing: nil,
+                        routineDraft: nil, skillOffer: nil, skillDraft: nil, skillReport: nil)
+            }, earlier: earlier)
+        }
+        let old = snapshot([1, 5, 8], earlier: false, text: "old")
+        let new = snapshot([5, 8, 9], earlier: true, text: "new")
+        let merged = old.merging(new)
+        #expect(merged.messages.map(\.id) == [1, 5, 8, 9])
+        #expect(merged.messages.map(\.text) == ["old", "new", "new", "new"])
+        #expect(!merged.earlier)
+        let disconnected = snapshot([21, 22], earlier: true, text: "newer")
+        #expect(merged.merging(disconnected) == disconnected)
+    }
+
+    @MainActor @Test("Photos become bounded JPEGs sent with high effort and decoded from transcript")
+    func photo() async throws {
+        let original = UIGraphicsImageRenderer(size: CGSize(width: 820, height: 410)).image { context in
+            UIColor.systemYellow.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 820, height: 410))
+        }
+        let png = try #require(original.pngData())
+        let prepared = await ChatImage.prepare(png)
+        let image = try #require(prepared)
+        #expect(image.data.starts(with: [0xff, 0xd8, 0xff]))
+        #expect(image.data.count <= 3_000_000)
+        #expect(UIImage(data: image.data)!.size.width <= 2048)
+        let turn = Turn(text: "What is this?", requestId: requestID(), briefingRequestId: nil, effort: "high", image: image)
+        let body = try JSONEncoder().encode(turn)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["effort"] as? String == "high")
+        #expect((json["image"] as? [String: String])?["data"] == image.data.base64EncodedString())
+        let entry = try JSONSerialization.data(withJSONObject: json.merging(["id": 21, "role": "user", "incomplete": false]) { a, _ in a })
+        let message = try JSONDecoder().decode(Message.self, from: entry)
+        #expect(message.image == image)
+        #expect(await ChatImage.prepare(Data([0])) == nil)
+    }
+}

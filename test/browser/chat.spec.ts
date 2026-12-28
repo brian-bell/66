@@ -22,9 +22,10 @@ type ChatService = {
 };
 
 const testKey = "synthetic-owner-token";
-const test = base.extend<{ service: ChatService; saveTestKey: boolean }>({
+const test = base.extend<{ service: ChatService; saveTestKey: boolean; multimodal: boolean }>({
   saveTestKey: [true, { option: true }],
-  service: async ({ context, saveTestKey }, use) => {
+  multimodal: [false, { option: true }],
+  service: async ({ context, saveTestKey, multimodal }, use) => {
     const directory = await mkdtemp(join(tmpdir(), "66-browser-"));
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
@@ -34,7 +35,10 @@ const test = base.extend<{ service: ChatService; saveTestKey: boolean }>({
     async function start(hold: boolean) {
       const worker = spawn(process.execPath, [
         "test/fixtures/chat-worker.ts", join(directory, "pi.sqlite"), String(port), String(hold),
-      ], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+      ], {
+        stdio: ["ignore", "ignore", "inherit", "ipc"],
+        env: { ...process.env, SIXTYSIX_TEST_REASONING: multimodal ? "1" : "0", SIXTYSIX_TEST_IMAGES: multimodal ? "1" : "0" },
+      });
       child = worker;
       worker.on("message", (message: { question?: string }) => {
         if (message.question) questions.push(message.question);
@@ -145,9 +149,8 @@ test("renders the shell, streams Markdown, and exports the durable conversation"
 
   await input.fill("Show streamed reply");
   await send.click();
-  await expect(page.getByText("Streaming **Markdown**", { exact: true })).toBeVisible();
-  await expect(send).toHaveAttribute("aria-busy", "true");
-  await expect(send).toBeDisabled();
+  await expect(page.locator(".markdown strong")).toHaveText("Markdown");
+  await expect(page.getByRole("button", { name: "Stop reply" })).toBeEnabled();
   service.releaseReply();
   await expect(page.locator(".markdown strong")).toHaveText("Markdown");
   await expect(page.locator(".markdown code")).toHaveText("example()");
@@ -204,7 +207,7 @@ test("restores drafts, reconciles an uncertain delivery, and reconnects after re
   await send.click();
   await expect(messages.getByText("Partial reply")).toBeVisible();
   await input.fill("Unsent draft");
-  await expect(send).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop reply" })).toBeEnabled();
   let offline = true;
   await page.route("**/api/conversations/*/events", (route) => offline ? route.abort("internetdisconnected") : route.continue());
   await page.reload();
@@ -291,7 +294,7 @@ test("keeps the reader’s place during a reply and returns to the latest messag
   await expect(page.getByText("Completed reply", { exact: true })).toBeInViewport();
   await input.fill("Show streamed reply");
   await send.click();
-  await expect(page.getByText("Streaming **Markdown**", { exact: true })).toBeInViewport();
+  await expect(page.locator(".markdown strong")).toBeInViewport();
 
   const pane = page.getByRole("main");
   await pane.evaluate((element) => { element.scrollTop = 0; });
@@ -312,7 +315,7 @@ test("serves the sign-in shell and protects private APIs on direct routes", asyn
   expect((await fetch(service.url + "/api/conversations")).status).toBe(401);
   const response = await page.goto(service.url + "/chat");
   expect(response?.status()).toBe(200);
-  expect(response?.headers()["content-security-policy"]).toContain("img-src 'self'; font-src 'self'");
+  expect(response?.headers()["content-security-policy"]).toContain("img-src 'self' data:; font-src 'self'");
   await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
 
   const headers = { authorization: "Bearer " + testKey };
@@ -346,7 +349,7 @@ test("switches addressable conversations with independent drafts, streams, and e
 
   await input.fill("Show streamed reply");
   await send.click();
-  await expect(messages.getByText("Streaming **Markdown**", { exact: true })).toBeVisible();
+  await expect(messages.locator(".markdown strong")).toBeVisible();
   await input.fill("Root draft");
   if (testInfo.project.name === "phone") {
     await page.getByRole("banner").getByRole("link", { name: "New chat" }).click();
@@ -601,6 +604,14 @@ test("briefs Calendar, Gmail, and GitHub and generates an editable reply only on
   await suggestion.fill("Thanks. Tuesday works for me.");
   await expect(suggestion).toHaveValue("Thanks. Tuesday works for me.");
   expect(service.questions).toHaveLength(1);
+
+  await page.getByRole("banner").getByRole("link", { name: "New chat" }).click();
+  await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("Check my calendar for today.");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByRole("link", { name: "Daily sync" })).toHaveAttribute(
+    "href", "https://calendar.google.com/calendar/event?eid=fixture",
+  );
 });
 
 test("previews, saves, enables and pauses the morning briefing schedule", async ({ page, service }) => {
@@ -856,6 +867,7 @@ test("approved skills plan: offer, start, and follow up on public research from 
   await send.click();
   const card = page.getByRole("region", { name: "Deep research" });
   await expect(card.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  await expect(card.getByText(researchQuestion, { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: `Deep research: ${researchQuestion}` })).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: testInfo.outputPath("offer.png") });
@@ -879,6 +891,12 @@ test("approved skills plan: offer, start, and follow up on public research from 
   service.releaseResearch();
   await expect(card).toContainText("Node.js 24 is an LTS release supported through April 30, 2028.");
   await page.screenshot({ path: testInfo.outputPath("result.png") });
+  await card.getByText("Read here").click();
+  await expect(card.getByRole("link", { name: "Node.js release schedule" })).toHaveAttribute("href", scheduleUrl);
+  await card.getByText("Read here").click();
+  await input.fill("How long is it supported?");
+  await send.click();
+  await expect(page.getByRole("link", { name: "April 30, 2028" })).toHaveAttribute("href", scheduleUrl);
   await card.getByRole("link", { name: "Open report" }).click();
   const report = page.getByRole("region", { name: "Research report", exact: true });
   await expect(report.getByRole("link", { name: "1", exact: true })).toHaveAttribute("href", scheduleUrl);
@@ -1027,4 +1045,159 @@ test("approved skills plan: a stale chat draft reloads without overwriting a new
   await ask(removeResearch);
   await cards.last().getByRole("button", { name: "Save", exact: true }).click();
   await expect(cards.last().getByRole("status")).toHaveText("Removed from your skills.");
+});
+
+test("stops a live reply and keeps a correction ready to send", async ({ page, service }) => {
+  await page.goto(service.url);
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  await input.fill("Second question");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Partial reply")).toBeVisible();
+  await input.fill("Only the short version");
+  await page.getByRole("button", { name: "Stop reply" }).click();
+  await expect(page.getByText("Reply stopped.")).toBeVisible();
+  await expect(input).toHaveValue("Only the short version");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Completed reply")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Completed reply")).toBeVisible();
+  expect(service.questions).toEqual(["Second question", "Only the short version"]);
+});
+
+test("saves a memory across reloads and forgets it after confirmation", async ({ page, service }) => {
+  await page.goto(service.url);
+  await page.getByRole("button", { name: "Conversation options" }).click();
+  await page.getByRole("link", { name: "Saved memories" }).click();
+  const memory = "Use local time in meeting invitations.";
+  await page.getByRole("textbox", { name: "New memory" }).fill(memory);
+  await page.getByRole("button", { name: "Save memory" }).click();
+  await expect(page.getByText("Memory saved.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(memory, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Forget", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm forget" }).click();
+  await expect(page.getByText("Memory forgotten.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "New memory" })).toBeVisible();
+  await expect(page.getByText(memory, { exact: true })).toHaveCount(0);
+});
+
+test.describe("Multimodal chat", () => {
+  test.use({ multimodal: true });
+  test("previews an image, requests high effort, and echoes exactly one pending message", async ({ page, service }, testInfo) => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xw1sAAAAASUVORK5CYII=";
+    if (testInfo.project.name === "phone") await page.setViewportSize({ width: 320, height: 640 });
+    const hold = Promise.withResolvers<void>();
+    await page.route("**/api/conversations/*/turns", async (route) => {
+      await hold.promise;
+      await route.fulfill({ status: 400, json: { error: "Image rejected" } });
+    });
+    await page.goto(service.url);
+    const file = page.locator('input[type="file"]');
+    await file.setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+    await expect(page.getByRole("img", { name: "Image preview" })).toBeVisible();
+    await page.getByRole("button", { name: "Think harder" }).click();
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill("What do you see?");
+    await page.screenshot({ path: testInfo.outputPath("attachment.png") });
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+    const request = page.waitForRequest("**/api/conversations/*/turns");
+    await page.getByRole("button", { name: "Send message" }).click();
+    expect((await request).postDataJSON()).toMatchObject({ image: { data: png, mimeType: "image/png" }, effort: "high" });
+    await expect(page.getByRole("img", { name: "Attached image" })).toHaveCount(1);
+    hold.resolve();
+    await expect(page.getByText("Couldn’t send the message. Try again.")).toBeVisible();
+    await expect(page.getByRole("img", { name: "Attached image" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Remove image" }).click();
+    await expect(page.getByRole("img", { name: "Image preview" })).toHaveCount(0);
+    await page.unroute("**/api/conversations/*/turns");
+    const send = page.getByRole("button", { name: "Send message" });
+    await send.click();
+    await expect(page.getByText("High effort received")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Think harder" })).toHaveAttribute("aria-pressed", "false");
+    await file.setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+    await expect(page.getByRole("img", { name: "Image preview" })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("img", { name: "Image preview" })).toBeVisible();
+    await send.click();
+    await expect(page.getByText("Image received")).toBeVisible();
+    await expect(page.getByText("Describe this image", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("img", { name: "Attached image" })).toHaveCount(1);
+  });
+});
+
+test("appends UTF-16 deltas and keeps the reader anchored after loading history", async ({ page, service }) => {
+  const line = "Start 🌇";
+  const messages = Array.from({ length: 30 }, (_, index) => ({
+    id: 100 + index, role: "user", text: "Current " + index, incomplete: false,
+  }));
+  await page.route("**/api/conversations/*/events", async (route) => {
+    expect(route.request().headers()["x-66-deltas"]).toBe("1");
+    await route.fulfill({
+      contentType: "text/event-stream",
+      body: [
+        ["transcript", { messages, earlier: true }],
+        ["progress", { status: "running", partial: line, activeSubmissionId: 90 }],
+        ["delta", { offset: line.length, text: " **here**" }],
+      ].map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(""),
+    });
+  });
+  await page.route("**/api/conversations/*/messages?before=100", (route) => route.fulfill({
+    json: { messages: [{ id: 10, role: "user", text: "Older\n".repeat(15), incomplete: false }], earlier: false },
+  }));
+  await page.goto(service.url);
+  await expect(page.locator(".markdown strong")).toHaveText("here");
+  await page.getByRole("main").evaluate((element) => { element.scrollTop = 0; });
+  const first = page.getByText("Current 0", { exact: true });
+  await expect(first).toBeInViewport();
+  const top = await first.evaluate((element) => element.getBoundingClientRect().top);
+  await page.getByRole("button", { name: "Load earlier messages" }).click();
+  await expect(page.getByText(/Older/)).toHaveCount(1);
+  await expect.poll(() => first.evaluate((element) => element.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  await expect(page.getByRole("button", { name: "Load earlier messages" })).toHaveCount(0);
+});
+
+test("saves an edited memory directly from a message", async ({ page, service }, testInfo) => {
+  await page.goto(service.url);
+  const text = "For this project, always send short notes. This is a test.";
+  const edited = "Send short project notes.";
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill(text);
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Completed reply")).toBeVisible();
+  const message = page.locator(".message.user");
+  const save = message.getByRole("button", { name: "Save to memories" });
+  const dialog = page.getByRole("dialog", { name: "Save to memories" });
+  if (testInfo.project.name === "phone") {
+    await message.tap();
+    await expect(save).toHaveCSS("opacity", "1");
+    await save.tap();
+  } else {
+    await save.focus();
+    await expect(save).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Enter");
+  }
+  const editor = dialog.getByRole("textbox", { name: "Memory" });
+  await expect(editor).toHaveValue(text);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await message.click();
+  await save.click();
+  await editor.fill(edited);
+  await page.screenshot({ path: testInfo.outputPath("save-memory.png") });
+  await dialog.getByRole("button", { name: "Save memory" }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("button", { name: "Conversation options" }).click();
+  await page.getByRole("link", { name: "Saved memories" }).click();
+  await expect(page.getByText(edited, { exact: true })).toBeVisible();
+  await expect(page.getByText(text, { exact: true })).toHaveCount(0);
+});
+
+test("checks a public source in ordinary chat without starting a skill", async ({ page, service }) => {
+  await page.goto(service.url);
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("Look up Node.js 24 LTS release schedule");
+  await page.getByRole("button", { name: "Send message" }).click();
+  const source = page.getByRole("link", { name: "April 30, 2028" });
+  await expect(source).toHaveAttribute("href", scheduleUrl);
+  await expect(source).toHaveAttribute("rel", "noreferrer");
+  await expect(page.getByRole("region", { name: "Deep research" })).toHaveCount(0);
 });

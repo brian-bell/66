@@ -1,17 +1,19 @@
 import { useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
-export function Dialog({ id, title, className = "", children }: {
+export function Dialog({ id, title, className = "", onClose, children }: {
   id: string;
   title: string;
   className?: string;
   children: ReactNode;
+  onClose?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
 
   return (
     <dialog
       id={id}
+      onClose={onClose}
       ref={dialog}
       className={className}
       aria-labelledby={`${id}-title`}

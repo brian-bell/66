@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import UniformTypeIdentifiers
 
 struct Chats: View {
@@ -86,6 +87,20 @@ struct Chat: View {
     @State private var sending = false
     @State private var accepted = false
     @State private var pending: Turn?
+    @State private var echo: Turn?
+    @State private var echoBaseline: Int?
+    @State private var echoEntryID: Int?
+    @State private var capabilities: ChatCapabilities?
+    @State private var effort = false
+    @State private var pickerOpen = false
+    @State private var photo: PhotosPickerItem?
+    @State private var image: ChatImage?
+    @State private var importing = false
+    @State private var savingMemory: MemoryDraft?
+    @State private var loadingEarlier = false
+    @State private var historyError: String?
+    @State private var stopping = false
+    @State private var briefingTarget: BriefingRun?
     @State private var failure: String?
     @State private var reload = UUID()
     @State private var briefingID = requestID()
@@ -96,6 +111,7 @@ struct Chat: View {
     @State private var position = ScrollPosition()
     @FocusState private var composerFocused: Bool
 
+    private struct MemoryDraft: Identifiable { let id = UUID(); let text: String }
     private enum Connection { case connecting, connected, reconnecting }
     private struct StreamKey: Hashable { let id: Int?; let wake: Int; let reload: UUID }
     private var id: Int? { conversationID ?? createdID }
@@ -111,11 +127,13 @@ struct Chat: View {
             return current
         }
     }
+    private var ordinary: Bool { !isBriefing && conversation?.kind == nil }
     private var canSend: Bool {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !text.isEmpty && text.unicodeScalars.count <= 8_000 && !sending && progress.status != .running && !accepted
+        return (!text.isEmpty || image != nil) && text.unicodeScalars.count <= 8_000
+            && !sending && !stopping && !importing && progress.status != .running && !accepted
             && (id == nil || connection == .connected || pending != nil)
-            && (!isBriefing || latestBriefing != nil)
+            && (!isBriefing || (briefingTarget?.id == latestBriefing && briefingTarget?.status == "completed"))
     }
 
     var body: some View {
@@ -125,7 +143,7 @@ struct Chat: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if let id, isBriefing {
                         if let target = latestBriefing {
-                            BriefingCard(api: api, conversation: id, requestID: target).id(target)
+                            BriefingCard(api: api, conversation: id, requestID: target) { briefingTarget = $0 }.id(target)
                         } else if connection == .connected {
                             Text("Run a briefing before asking about its results.").foregroundStyle(.secondary)
                         }
@@ -137,13 +155,22 @@ struct Chat: View {
                             }
                         }
                     }
-                    if transcript?.earlier == true { Text("Earlier messages are in the chat export.").font(.footnote).foregroundStyle(.secondary) }
-                    if let transcript, transcript.messages.isEmpty, !isBriefing { Text("No messages yet.").foregroundStyle(.secondary) }
-                    if id == nil {
+                    if transcript?.earlier == true, let first = transcript?.messages.first {
+                        Button(loadingEarlier ? "Loading…" : "Load earlier messages") { earlier(before: first.id) }
+                            .buttonStyle(.bordered).disabled(loadingEarlier)
+                        if let historyError { Text(historyError).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    if let transcript, transcript.messages.isEmpty, !isBriefing, echo == nil { Text("No messages yet.").foregroundStyle(.secondary) }
+                    if id == nil && echo == nil {
                         Card {
                             Skyline().clipShape(.rect(cornerRadius: 8))
                             Text("Start a conversation").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                             Text("Your conversation is saved on the host.").foregroundStyle(.secondary)
+                            if capabilities?.web == true {
+                                Button { draft = "Search the web for "; composerFocused = true } label: {
+                                    Label("Search the web", systemImage: "globe")
+                                }.disabled(!draft.isEmpty)
+                            }
                         }.padding(.top, 28)
                     }
                     if id != nil, transcript == nil, connection == .reconnecting {
@@ -153,13 +180,29 @@ struct Chat: View {
                     if let id {
                         ForEach(visibleMessages) { message in
                             ChatRow(message: message, api: api, conversation: id, open: push)
+                                .id(message.id)
+                                .contextMenu {
+                                    if !message.text.isEmpty {
+                                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
+                                        if ordinary {
+                                            Button("Save to memories", systemImage: "bookmark") {
+                                                savingMemory = MemoryDraft(text: message.text)
+                                            }
+                                        }
+                                        Button("Quote", systemImage: "quote.bubble") {
+                                            draft += (draft.isEmpty ? "" : "\n") + "> " + message.text.replacingOccurrences(of: "\n", with: "\n> ") + "\n\n"
+                                            composerFocused = true
+                                        }
+                                    }
+                                }
                         }
                     }
+                    if let echo { Outgoing(text: echo.text, image: echo.image).opacity(0.8) }
                     if !progress.partial.isEmpty { MarkdownText(text: progress.partial).accessibilityIdentifier("partial-reply") }
                     if let id, conversation?.kind == "skill", !hasSkillReport {
                         SkillProgress(api: api, conversation: id)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                }.scrollTargetLayout().frame(maxWidth: .infinity, alignment: .leading).padding(16)
             }
             .defaultScrollAnchor(isBriefing ? .top : .bottom, for: .initialOffset)
             .scrollPosition($position)
@@ -167,7 +210,10 @@ struct Chat: View {
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentSize.height - geometry.visibleRect.maxY < 56
             } action: { _, nearLatest in bottomVisible = nearLatest }
-            .onChange(of: transcript) { _, _ in if bottomVisible { position.scrollTo(edge: .bottom) } }
+            .onChange(of: transcript?.messages.last?.id) { old, _ in
+                if bottomVisible && (!isBriefing || old != nil) { position.scrollTo(edge: .bottom) }
+            }
+            .onChange(of: echo?.requestId) { _, value in if value != nil { position.scrollTo(edge: .bottom) } }
             .onChange(of: progress.partial) { _, _ in if bottomVisible { position.scrollTo(edge: .bottom) } }
             .overlay(alignment: .bottomTrailing) {
                 if !bottomVisible {
@@ -188,10 +234,37 @@ struct Chat: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if id != nil { Button("New chat", systemImage: "square.and.pencil", action: newChat) }
+                    Button("Memories", systemImage: "bookmark") { savingMemory = MemoryDraft(text: "") }
                     Button("Run briefing", systemImage: "sun.horizon", action: startBriefing)
                     if id != nil { Button("Export chat", systemImage: "square.and.arrow.up", action: loadExport) }
                 } label: { Label("Conversation options", systemImage: "ellipsis.circle") }
             }
+        }
+        .sheet(item: $savingMemory) { memory in
+            NavigationStack {
+                MemorySettings(api: api, draft: memory.text, fromChat: !memory.text.isEmpty)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(memory.text.isEmpty ? "Done" : "Cancel") { savingMemory = nil }
+                        }
+                    }
+            }.tint(.gold)
+        }
+        .photosPicker(isPresented: $pickerOpen, selection: $photo, matching: .images)
+        .task(id: photo) {
+            guard let photo else { return }
+            importing = true
+            defer { if !Task.isCancelled { importing = false; self.photo = nil } }
+            do {
+                guard let data = try await photo.loadTransferable(type: Data.self),
+                      let attachment = await ChatImage.prepare(data) else { throw APIError.response }
+                try Task.checkCancellation()
+                image = attachment
+                failure = nil
+            } catch { if !Task.isCancelled { failure = "Couldn’t attach this image. Try a different photo." } }
+        }
+        .task(id: session.wake) {
+            capabilities = try? await api.get("/api/chat/capabilities")
         }
         .sheet(item: $export) { item in
             ExportSheet(item: item)
@@ -213,14 +286,51 @@ struct Chat: View {
                     VStack(alignment: .leading) { Text(status); retryButton }
                 }.font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("chat-status")
             }
-            HStack(alignment: .bottom) {
+            if isBriefing, let target = briefingTarget, target.id == latestBriefing {
+                Label(target.status == "completed" ? "Briefing · \(target.date)" : "Briefing · \(target.status)",
+                      systemImage: "calendar").font(.caption).foregroundStyle(.secondary)
+            }
+            if importing { ProgressView("Preparing photo…").font(.footnote) }
+            if let image {
+                HStack {
+                    PhotoThumbnail(image: image).frame(width: 64, height: 64)
+                    Text("Attached photo").font(.footnote)
+                    Spacer()
+                    Button("Remove photo", systemImage: "xmark.circle.fill") { self.image = nil }
+                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }.disabled(sending)
+            }
+            if effort {
+                Button { effort = false } label: {
+                    Label("Think harder", systemImage: "xmark.circle").font(.footnote.weight(.medium))
+                }.buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(sending)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                if ordinary, let capabilities, capabilities.images || capabilities.reasoning {
+                    Menu {
+                        if capabilities.images {
+                            Button(image == nil ? "Attach photo" : "Replace photo", systemImage: "photo") { pickerOpen = true }
+                        }
+                        if capabilities.reasoning {
+                            Toggle("Think harder", systemImage: "brain", isOn: $effort)
+                        }
+                    } label: {
+                        Label("Message options", systemImage: "plus").labelStyle(.iconOnly).frame(width: 44, height: 44)
+                            .background(Color.panel, in: .circle)
+                    }.disabled(importing || sending)
+                }
                 TextField(isBriefing ? "Ask a follow-up…" : "Message 66…", text: $draft, axis: .vertical)
                     .accessibilityIdentifier("chat-message").focused($composerFocused).lineLimit(1...5).padding(10)
-                    .background(Color.panel, in: .rect(cornerRadius: 12))
-                Button(action: send) {
-                    Label("Send", systemImage: "arrow.up").labelStyle(.iconOnly).foregroundStyle(Color.ink)
+                    .frame(minHeight: 44).background(Color.panel, in: .rect(cornerRadius: 14)).disabled(sending)
+                if let active = progress.activeSubmissionId, progress.status == .running {
+                    Button { stop(active) } label: {
+                        Label("Stop", systemImage: "stop.fill").labelStyle(.iconOnly).foregroundStyle(Color.ink)
+                    }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).disabled(stopping)
+                } else {
+                    Button(action: send) {
+                        Label("Send", systemImage: "arrow.up").labelStyle(.iconOnly).foregroundStyle(Color.ink)
+                    }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).disabled(!canSend)
                 }
-                    .buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).disabled(!canSend)
             }
         }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
     }
@@ -240,7 +350,9 @@ struct Chat: View {
         }
         if draft.unicodeScalars.count > 8_000 { return "Keep your message to 8,000 characters or fewer." }
         if sending { return "Sending…" }
-        if progress.status == .running { return "66 is replying…" }
+        if stopping { return "Stopping…" }
+        if progress.status == .running { return progress.activity ?? "66 is replying…" }
+        if progress.stopped == true { return "Reply stopped." }
         if accepted { return "Message accepted" }
         if progress.status == .interrupted { return "Reply interrupted by a restart." }
         if progress.historySummaryFailed == true { return "Couldn’t summarize earlier messages. Try again." }
@@ -263,9 +375,15 @@ struct Chat: View {
                 try await api.events(id) { event in
                     try Task.checkCancellation()
                     guard case let .update(snapshot, next) = event else { return }
-                    if let snapshot { transcript = snapshot }
+                    if let snapshot {
+                        transcript = transcript?.merging(snapshot) ?? snapshot
+                        if let echo, snapshot.messages.contains(where: {
+                            if let echoEntryID { return $0.id == echoEntryID }
+                            return $0.id > (echoBaseline ?? 0) && $0.role == "user" && $0.text == echo.text
+                        }) { self.echo = nil }
+                    }
                     progress = next
-                    accepted = false
+                    if echo == nil || next.status == .running { accepted = false }
                     connection = .connected
                     delays.reset()
                 }
@@ -285,9 +403,16 @@ struct Chat: View {
 
     private func send() {
         guard canSend else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let turn = pending.flatMap { $0.text == text && $0.briefingRequestId == latestBriefing ? $0 : nil }
-            ?? Turn(text: text, requestId: requestID(), briefingRequestId: isBriefing ? latestBriefing : nil)
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = trimmed.isEmpty ? "Describe this image" : trimmed
+        let high = ordinary && effort ? "high" : nil
+        let target = isBriefing ? latestBriefing : nil
+        let turn = pending.flatMap {
+            $0.text == text && $0.briefingRequestId == target && $0.image == image && $0.effort == high ? $0 : nil
+        } ?? Turn(text: text, requestId: requestID(), briefingRequestId: target, effort: high, image: image)
+        echoEntryID = nil
+        echoBaseline = transcript?.messages.last?.id
+        echo = turn
         pending = turn
         sending = true
         failure = nil
@@ -302,12 +427,51 @@ struct Chat: View {
                     thread = created.id
                     createdID = thread
                 }
-                let _: TurnAccepted = try await api.post("/api/conversations/\(thread)/turns", turn)
+                let result: TurnAccepted = try await api.post("/api/conversations/\(thread)/turns", turn,
+                                                              timeout: turn.image == nil ? 15 : 60)
+                echoEntryID = result.entryId
+                if let entryID = result.entryId, transcript?.messages.contains(where: { $0.id == entryID }) == true {
+                    echo = nil
+                }
                 pending = nil
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
-                if progress.status != .running && transcript?.messages.last?.text != text { accepted = true }
-                reload = UUID()
-            } catch { failure = error.localizedDescription }
+                draft = ""
+                image = nil
+                effort = false
+                accepted = echo != nil
+                if connection != .connected { reload = UUID() }
+            } catch {
+                echo = nil
+                failure = error.localizedDescription
+            }
+        }
+    }
+
+    private func stop(_ submission: Int) {
+        guard !stopping else { return }
+        stopping = true
+        failure = nil
+        Task {
+            defer { stopping = false }
+            do {
+                let body = try JSONEncoder().encode(RetryTurn(submissionId: submission))
+                _ = try await api.data("\(path)/stop", method: "POST", body: body)
+            } catch { failure = error.localizedDescription; reload = UUID() }
+        }
+    }
+
+    private func earlier(before: Int) {
+        guard !loadingEarlier else { return }
+        loadingEarlier = true
+        historyError = nil
+        Task {
+            defer { loadingEarlier = false }
+            do {
+                let page: Transcript = try await api.get("\(path)/messages?before=\(before)")
+                guard let current = transcript, current.messages.first?.id == before else { return }
+                let anchor = visibleMessages.first?.id
+                transcript = Transcript(messages: page.messages + current.messages, earlier: page.earlier)
+                if let anchor { position.scrollTo(id: anchor, anchor: .top) }
+            } catch { historyError = "Couldn’t load earlier messages. Try again." }
         }
     }
 
@@ -371,8 +535,7 @@ private struct ChatRow: View {
 
     var body: some View {
         if message.role == "user" {
-            Text(message.text).textSelection(.enabled).padding(12).background(Color.outgoing, in: .rect(cornerRadius: 14))
-                .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 24)
+            Outgoing(text: message.text, image: message.image)
         } else if let report = message.skillReport {
             ResearchCard(report: report.report)
         } else if message.skillOffer == true {
@@ -383,6 +546,50 @@ private struct ChatRow: View {
             RoutineDraftCard(api: api, conversation: conversation, entry: message.id, open: open)
         } else {
             MarkdownText(text: message.text)
+            if message.incomplete { Text("Incomplete reply").font(.caption).foregroundStyle(.secondary) }
         }
+    }
+}
+
+private struct Outgoing: View {
+    let text: String
+    let image: ChatImage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let image { PhotoThumbnail(image: image).frame(maxHeight: 240) }
+            Text(text).textSelection(.enabled)
+        }
+        .padding(12).background(Color.outgoing, in: .rect(cornerRadius: 20))
+        .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 24)
+    }
+}
+
+private struct PhotoThumbnail: View {
+    let image: ChatImage
+    var body: some View {
+        if let decoded = UIImage(data: image.data) {
+            Image(uiImage: decoded).resizable().scaledToFit().clipShape(.rect(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.1), lineWidth: 1) }
+                .accessibilityLabel("Attached photo")
+        }
+    }
+}
+
+extension ChatImage {
+    static func prepare(_ data: Data) async -> ChatImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return nil }
+        for size in [2048, 1280] {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: size
+            ]
+            if let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+               let bytes = UIImage(cgImage: thumb).jpegData(compressionQuality: 0.86), bytes.count <= 3_000_000 {
+                return ChatImage(mimeType: "image/jpeg", data: bytes)
+            }
+        }
+        return nil
     }
 }

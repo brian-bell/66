@@ -2,6 +2,7 @@ import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createParser } from "eventsource-parser";
 import { useEffect, useState } from "react";
 import type { Progress, Transcript } from "../../../../shared/contracts/chat.ts";
+import { mergeSnapshot } from "./useHistory.ts";
 import { apiFetch } from "../../api/auth.ts";
 import { eventUrl, transcriptKey } from "../../api/chat.ts";
 
@@ -22,16 +23,25 @@ export function useChatStream(threadId?: number) {
 
     async function connect() {
       let snapshot: Transcript | undefined;
+      let last: Progress | undefined;
       const parser = createParser({
         onEvent({ event, data }) {
           if (signal.aborted) return;
           if (event === "transcript") snapshot = JSON.parse(data) as Transcript;
+          if (event === "delta") {
+            const delta = JSON.parse(data) as { offset: number; text: string };
+            if (!last || last.partial.length !== delta.offset) throw new Error("Missing stream update");
+            last = { ...last, partial: last.partial + delta.text };
+            setProgress(last);
+          }
           if (event === "progress") {
             const next = JSON.parse(data) as Progress;
             if (snapshot) {
-              client.setQueryData(key, snapshot);
+              const nextTranscript = snapshot;
+              client.setQueryData<Transcript>(key, (current) => mergeSnapshot(current, nextTranscript));
               snapshot = undefined;
             }
+            last = next;
             setProgress(next);
             setConnection("connected");
             delay = 1000;
@@ -40,7 +50,7 @@ export function useChatStream(threadId?: number) {
       });
 
       try {
-        const response = await apiFetch(url, { headers: { Accept: "text/event-stream" }, signal });
+        const response = await apiFetch(url, { headers: { Accept: "text/event-stream", "X-66-Deltas": "1" }, signal });
         if (response.status === 401) return;
         if (response.ok && response.body && response.headers.get("content-type")?.startsWith("text/event-stream")) {
           const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();

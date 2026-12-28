@@ -196,6 +196,45 @@ import XCTest
         awaitElement(element(routineName, app), in: app)
     }
 
+    func testMemoryAndInterruption() async throws {
+        continueAfterFailure = false
+        try await control("multimodal")
+        let app = launch()
+        signIn(app)
+        newChat(app)
+        app.buttons["Conversation options"].tap()
+        app.buttons["Memories"].tap()
+        awaitElement(app.navigationBars["Memories"])
+        let input = element("New memory", app)
+        awaitElement(input)
+        let decision = "Use SQLite for the prototype."
+        enter(input, decision)
+        awaitEnabled(app.buttons["Save memory"])
+        app.buttons["Save memory"].tap()
+        awaitElement(app.staticTexts[decision])
+        app.buttons["Done"].tap()
+        app.buttons["Conversation options"].tap()
+        app.buttons["Memories"].tap()
+        awaitElement(app.staticTexts[decision])
+        app.buttons["Forget"].tap()
+        awaitElement(app.alerts.firstMatch)
+        app.alerts.firstMatch.buttons["Forget"].tap()
+        awaitElement(app.staticTexts["No saved memories yet."])
+        app.buttons["Done"].tap()
+        send("Show streamed reply", in: app)
+        awaitElement(app.staticTexts["Streaming Markdown"])
+        let stop = app.buttons["Stop"]
+        awaitEnabled(stop)
+        stop.tap()
+        awaitElement(app.staticTexts["Reply stopped."])
+        app.buttons["Message options"].tap()
+        element("Think harder", app).tap()
+        send("Compare both approaches", in: app)
+        awaitElement(app.staticTexts["High effort received"], in: app)
+        send("Next question", in: app)
+        awaitElement(app.staticTexts["Completed reply"], in: app)
+    }
+
     // Approved native plan: only the signed disposable simulator run may reach the Keychain.
     func testKeychainRelaunchSignOutAndRejection() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SIXTYSIX_TEST_KEYCHAIN"] == "1")

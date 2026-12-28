@@ -2,7 +2,8 @@ import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { buildApp, host } from "./app.ts";
 import { openBriefings, type Briefings } from "./briefings.ts";
-import { createGateway, type GatewaySettings } from "./gateway.ts";
+import { createGateway } from "./gateway.ts";
+import { gatewayConfiguration } from "./gateway-configuration.ts";
 import { startGatewayBilling } from "./gateway-billing.ts";
 import { openModelUsage } from "./model-usage.ts";
 import { openBraveSearch } from "./public-web.ts";
@@ -40,17 +41,7 @@ const google = process.env.GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_SECRET 
   clientId: required("GOOGLE_CLIENT_ID", /^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/),
   clientSecret: required("GOOGLE_CLIENT_SECRET", /^[A-Za-z0-9_-]+$/),
 } : undefined;
-const contextWindow = Number(process.env.GATEWAY_CONTEXT_WINDOW ?? "16384");
-if (!Number.isSafeInteger(contextWindow) || contextWindow < 16_384) {
-  throw new Error("GATEWAY_CONTEXT_WINDOW must be an integer of at least 16384");
-}
-const gatewaySettings: GatewaySettings = {
-  accountId: required("CLOUDFLARE_ACCOUNT_ID", /^[a-f\d]{32}$/i),
-  gatewayId: required("CLOUDFLARE_GATEWAY_ID", /^[a-z\d_-]+$/i),
-  token: required("CLOUDFLARE_API_TOKEN", /^[\x21-\x7e]+$/),
-  modelId: required("GATEWAY_MODEL", /^(?:@cf\/)?[a-z\d._-]+\/[a-z\d._:-]+$/i),
-  contextWindow,
-};
+const gatewaySettings = gatewayConfiguration(process.env);
 const usageReadToken = process.env.CLOUDFLARE_AI_GATEWAY_READ_TOKEN
   ? required("CLOUDFLARE_AI_GATEWAY_READ_TOKEN", /^[\x21-\x7e]+$/) : undefined;
 
@@ -68,7 +59,8 @@ const { models, model, draftReply } = createGateway(gatewaySettings, undefined,
 const search = openBraveSearch(process.env.BRAVE_SEARCH_API_KEY?.trim() || undefined);
 const session = await openPiSession(piPath, models, model,
   (id, runId) => briefings.completedRun(id, runId), (wake) => briefings.checkSchedule(wake),
-  () => briefings.settings().timeZone, { search, verify: verifyRoutineWebSource }, { search });
+  () => briefings.settings().timeZone, { search, verify: verifyRoutineWebSource }, { search }, undefined,
+  (request, signal) => briefings.readChatSource(request, signal));
 const developmentOrigin = process.argv.includes("--web-dev") ? "http://127.0.0.1:5166" : undefined;
 briefings = openBriefings({
   path: hostPath,

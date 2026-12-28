@@ -292,8 +292,11 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
     hooks: [hook(GenerationTask, {
       async beforeProviderRequest({ model, payload }, api) {
         tagUsagePayload(payload, "skill");
-        if (model.api === "openai-completions" && payload && typeof payload === "object" && (await snapshot(api.conversationId))?.work?.writing) {
-          Object.assign(payload, "max_completion_tokens" in payload ? { max_completion_tokens: reportTokens } : { max_tokens: reportTokens });
+        if (!payload || typeof payload !== "object" || !(await snapshot(api.conversationId))?.work?.writing) return;
+        const cap = Math.min(model.maxTokens, reportTokens);
+        if (model.api === "openai-responses") Object.assign(payload, { max_output_tokens: cap });
+        else if (model.api === "openai-completions") {
+          Object.assign(payload, "max_completion_tokens" in payload ? { max_completion_tokens: cap } : { max_tokens: cap });
         }
       },
       async beforeRequest({ messages }, api, ctx) {
@@ -467,6 +470,17 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
     return { offer: { name, question, ...(reason && { unavailable: reason }) }, ...(run && { run }) };
   }
 
+  async function reportContext(entryId: number, page = 1) {
+    const receipt = await getHarness().snapshot(OfferReceipt, String(entryId), context);
+    if (!receipt?.conversationId) return;
+    const state = await snapshot(receipt.conversationId);
+    if (!state?.report) return;
+    const { markdown, partial, shortParts } = state.report;
+    const size = 6000;
+    const end = size * page;
+    return { markdown: markdown.slice(end - size, end), page, nextPage: markdown.length > end ? page + 1 : undefined, partial, shortParts };
+  }
+
   async function start(id: number, entryId: number) {
     const harness = getHarness();
     const allocated = await harness.commit(async (tx) => {
@@ -539,5 +553,5 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
     return submission;
   }
 
-  return { extension, unavailable, card, start, current, stop, followUp };
+  return { extension, unavailable, card, reportContext, start, current, stop, followUp };
 }

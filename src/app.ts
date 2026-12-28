@@ -47,7 +47,7 @@ function digest(value: string) {
   return createHash("sha256").update(value).digest();
 }
 
-function transcript(view: ConversationView, isSkill: boolean): Transcript {
+function transcript(view: Pick<ConversationView, "entries" | "before">, isSkill: boolean): Transcript {
   const messages = view.entries.flatMap((entry): Transcript["messages"] => {
     if (BriefingQuestion.is(entry)) {
       return [{ id: entry.id, role: "user", text: entry.data.text, incomplete: false, briefing: entry.data.briefing }];
@@ -72,12 +72,16 @@ function transcript(view: ConversationView, isSkill: boolean): Transcript {
       const text = typeof message.content === "string"
         ? message.content
         : message.content.map((block) => block.type === "text" ? block.text : "").join("");
+      const image = message.role === "user" && Array.isArray(message.content)
+        ? message.content.find((part) => part.type === "image") : undefined;
       const toolUse = message.role === "assistant" && message.stopReason === "toolUse";
       if (toolUse && !text.trim()) return [];
       return [{
         id: entry.id,
         role: message.role,
         text,
+        ...(image && (image.mimeType === "image/jpeg" || image.mimeType === "image/png") &&
+          { image: { mimeType: image.mimeType, data: image.data } }),
         incomplete: message.role === "assistant" && message.stopReason !== "stop" && !toolUse,
       }];
     });
@@ -92,9 +96,21 @@ function progress(view: ConversationView, isChat: boolean): Progress {
   const failure = live?.runFailure?.reason;
   const status = live?.run ? "running"
     : chatInterrupted(live) ? "interrupted"
-    : failure ? "failed" : "idle";
+    : failure && failure !== "aborted" ? "failed" : "idle";
+  const tool = live?.tools?.find((item) => item.status === "running")?.name;
+  const labels: Record<string, string> = {
+    read_personal_source: "Checking connected sources", lookup_web: "Reading public sources",
+    read_research_report: "Reading a saved report",
+    search_previous_chats: "Searching earlier chats", search_routine_web: "Finding routine sources",
+    run_skill: "Preparing a research brief", draft_briefing_routine: "Drafting a routine",
+  };
+  const activity = live?.compactions?.some((item) => item.blocking) ? "Summarizing earlier messages"
+    : tool ? labels[tool] ?? "Using a tool" : undefined;
   return {
     status,
+    ...(live?.run?.inputs[0] && { activeSubmissionId: live.run.inputs[0] }),
+    ...(activity && { activity }),
+    ...(failure === "aborted" && !live?.run && { stopped: true }),
     partial: status === "running" ? partial : "",
     ...(isChat && status === "failed" && chatCompactionFailed(live) && { historySummaryFailed: true }),
   };
@@ -121,7 +137,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
     const header = request.headers.origin;
     const isProxied = httpsOrigin !== undefined && request.headers.host === httpsOrigin.host;
     const origin = isProxied ? httpsOrigin.origin : localOrigin;
-    if ((header !== undefined || request.method === "POST") && header !== origin
+    if ((header !== undefined || request.method === "POST" || request.method === "DELETE") && header !== origin
       && (isProxied || developmentOrigin === undefined || header !== developmentOrigin)) {
       return reply.code(403).send({ error: "Unexpected request origin" });
     }
@@ -138,6 +154,21 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
     const id = parseConversationId(params.threadId);
     return id === undefined ? undefined : session.getThread(id);
   };
+
+  app.get("/api/chat/capabilities", () => session.capabilities);
+  app.get("/api/chat/memories", () => session.readMemories());
+  app.post<{ Body: { text: string } }>("/api/chat/memories", {
+    bodyLimit: 8192,
+    schema: { body: { type: "object", required: ["text"], additionalProperties: false,
+      properties: { text: { type: "string", minLength: 1, maxLength: 1000, pattern: "\\S" } } } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    return await session.saveMemory(request.body.text.trim()) ??
+      reply.code(409).send({ error: "Memory is full. Remove an earlier note before adding another." });
+  });
+  app.delete<{ Params: { id: string } }>("/api/chat/memories/:id", {
+    schema: { params: { type: "object", properties: { id: { type: "string", pattern: requestIdPattern } } } },
+  }, (request) => session.forgetMemory(request.params.id));
 
   app.get("/api/settings/profile", () => session.readOwnerProfile());
   app.post<{ Body: OwnerProfile }>("/api/settings/profile", {
@@ -180,8 +211,8 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
     return thread ? thread.describe() : reply.callNotFound();
   });
 
-  registerThreadRoutes(app, "/api/chat", "/api/chat", () => session, activeStreams);
-  registerThreadRoutes(app, "/api/conversations/:threadId", "/api/conversations/:threadId/turns", findThread, activeStreams, briefings);
+  registerThreadRoutes(app, "/api/chat", "/api/chat", () => session, activeStreams, session.capabilities);
+  registerThreadRoutes(app, "/api/conversations/:threadId", "/api/conversations/:threadId/turns", findThread, activeStreams, session.capabilities, briefings);
   registerSkillRoutes(app, session.skills, findThread);
   if (briefings) registerBriefings(app, briefings, findThread);
   app.get<{ Querystring: { period?: string; from?: string; to?: string } }>("/api/model-usage", {
@@ -304,9 +335,35 @@ function registerBriefings(app: FastifyInstance, briefings: Briefings, findThrea
 }
 
 function registerThreadRoutes(app: FastifyInstance, path: string, postPath: string,
-  resolveThread: ResolveThread, activeStreams: Set<() => void>, briefings?: Briefings) {
+  resolveThread: ResolveThread, activeStreams: Set<() => void>, capabilities: PiSession["capabilities"], briefings?: Briefings) {
+  app.get<{ Params: ThreadParams; Querystring: { before?: string } }>(`${path}/messages`, async (request, reply) => {
+    const before = request.query.before === undefined ? undefined : parseConversationId(request.query.before);
+    if (request.query.before !== undefined && !before) return reply.code(400).send({ error: "Invalid message ID" });
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    const skill = (await thread.describe()).kind === "skill";
+    let cursor = before;
+    for (;;) {
+      if (cursor === 1) return { messages: [], earlier: false };
+      const page = await thread.messages(cursor);
+      const result = transcript(page, skill);
+      if (result.messages.length || !page.before) return result;
+      cursor = page.before;
+    }
+  });
+  app.post<{ Params: ThreadParams; Body: RetryTurn }>(`${path}/stop`, {
+    bodyLimit: 1024,
+    schema: { body: { type: "object", additionalProperties: false, required: ["submissionId"],
+      properties: { submissionId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } } } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const thread = await resolveThread(request);
+    if (!thread) return reply.callNotFound();
+    if (!await thread.stop(request.body.submissionId)) return reply.code(409).send({ error: "That reply has ended." });
+    return { stopped: true };
+  });
   app.post<{ Body: Turn; Params: ThreadParams }>(postPath, {
-    bodyLimit: 64 * 1024,
+    bodyLimit: 4 * 1024 * 1024 + 64 * 1024,
     schema: {
       body: {
         type: "object",
@@ -315,6 +372,11 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
         properties: {
           text: { type: "string", minLength: 1, maxLength: maxMessageLength, pattern: "\\S" },
           requestId: { type: "string", pattern: requestIdPattern },
+          effort: { type: "string", enum: ["high"] },
+          image: { type: "object", additionalProperties: false, required: ["data", "mimeType"], properties: {
+            data: { type: "string", maxLength: 4 * 1024 * 1024 },
+            mimeType: { type: "string", enum: ["image/png", "image/jpeg"] },
+          } },
           briefingRequestId: { type: "string", pattern: requestIdPattern },
         },
       },
@@ -325,15 +387,26 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     }
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
-    const { text, requestId, briefingRequestId } = request.body;
-    const isBriefing = briefings && (await thread.describe()).kind === "briefing";
+    const { text, requestId, briefingRequestId, image, effort } = request.body;
+    const kind = (await thread.describe()).kind;
+    if (((image || effort) && kind) || (image && !capabilities.images) || (effort && !capabilities.reasoning)) {
+      return reply.code(422).send({ error: "This conversation does not support that input." });
+    }
+    if (image) {
+      const bytes = Buffer.from(image.data, "base64");
+      const signature = Buffer.from(image.mimeType === "image/png" ? "89504e470d0a1a0a" : "ffd8ff", "hex");
+      if (!bytes.subarray(0, signature.length).equals(signature) || bytes.toString("base64") !== image.data) {
+        return reply.code(400).send({ error: "Invalid PNG or JPEG." });
+      }
+    }
+    const isBriefing = briefings && kind === "briefing";
     const run = isBriefing ? briefings.completedRun(thread.conversationId, briefingRequestId) : undefined;
     if (briefingRequestId && !run) return reply.callNotFound();
     if (isBriefing && !run) return reply.code(422).send({ error: "Run a briefing before asking about its results" });
     try {
       const submission = await thread.submit(text.trim(), requestId, run && {
         requestId: run.requestId, requestedAt: run.requestedAt, timeZone: run.timeZone,
-      });
+      }, { image, effort });
       const { entry } = await submission.status(BACKGROUND_CONTEXT);
       return reply.code(202).send({ submissionId: submission.id, entryId: entry } satisfies TurnAccepted);
     } catch (error) {
@@ -398,7 +471,8 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     raw.writeHead(200);
 
     let lastEntries: ConversationView["entries"] | undefined;
-    let lastProgress: string | undefined;
+    let lastProgress: Progress | undefined;
+    const deltas = request.headers["x-66-deltas"] === "1";
     const send = async (view: ConversationView) => {
       let frame = "";
       if (view.entries !== lastEntries) {
@@ -409,11 +483,17 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
       if (!kind && current.status === "interrupted") {
         current.retrySubmissionId = await thread.retryableSubmission(view.docs["pi.live"] as LiveState | undefined);
       }
-      const next = JSON.stringify(current);
-      if (frame || next !== lastProgress) {
-        frame += `event: progress\ndata: ${next}\n\n`;
-        lastProgress = next;
+      const sameRun = lastProgress && current.status === "running" && lastProgress.status === "running"
+        && current.activeSubmissionId === lastProgress.activeSubmissionId && current.activity === lastProgress.activity;
+      if (!frame && deltas && sameRun && lastProgress && current.partial.startsWith(lastProgress.partial)) {
+        const offset = lastProgress.partial.length;
+        if (current.partial.length > offset) {
+          frame = `event: delta\ndata: ${JSON.stringify({ offset, text: current.partial.slice(offset) })}\n\n`;
+        }
+      } else if (frame || JSON.stringify(current) !== JSON.stringify(lastProgress)) {
+        frame += `event: progress\ndata: ${JSON.stringify(current)}\n\n`;
       }
+      lastProgress = current;
       if (frame && !raw.write(frame)) await once(raw, "drain", { signal: controller.signal });
     };
 
@@ -447,7 +527,7 @@ export function buildApp(port: number, logger = false, chat?: ChatOptions, https
       .header("Cache-Control", "no-store")
       .header("X-Content-Type-Options", "nosniff")
       .header("Referrer-Policy", "no-referrer")
-      .header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+      .header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     const requestHost = request.headers.host;
     if (requestHost !== authority && !(port === 80 && requestHost === `${host}:80`)
       && !(httpsOrigin && requestHost === httpsOrigin.host)) {

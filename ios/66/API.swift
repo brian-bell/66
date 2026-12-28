@@ -67,7 +67,7 @@ struct API: Sendable {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("Bearer \(credentials.key)", forHTTPHeaderField: "Authorization")
-        if method == "POST" {
+        if method == "POST" || method == "DELETE" {
             request.setValue(credentials.origin.absoluteString, forHTTPHeaderField: "Origin")
         }
         if let body {
@@ -112,9 +112,10 @@ struct API: Sendable {
         try JSONDecoder().decode(T.self, from: await data(path, method: "POST", body: JSONEncoder().encode(body), timeout: timeout))
     }
 
-    @MainActor func events(_ id: Int, receive: (ChatEvent) throws -> Void) async throws {
+    func events(_ id: Int, receive: @MainActor (ChatEvent) throws -> Void) async throws {
         var request = try request("/api/conversations/\(id)/events", timeout: 35)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue("1", forHTTPHeaderField: "X-66-Deltas")
         let (bytes, response) = try await Self.streamTransport.bytes(for: request)
         defer { bytes.task.cancel() }
         _ = try await checked(response)
@@ -126,7 +127,7 @@ struct API: Sendable {
             switch event {
             case .transcript(let transcript): snapshot = transcript
             case .progress(let progress):
-                try receive(.update(snapshot, progress))
+                try await receive(.update(snapshot, progress))
                 snapshot = nil
             }
         }
@@ -140,6 +141,8 @@ struct EventReader {
         case transcript(Transcript)
         case progress(Progress)
     }
+    private struct Delta: Decodable { let offset: Int; let text: String }
+    private var progress: Progress?
     private var line = Data()
     private var payload = Data()
     private var name = ""
@@ -162,7 +165,18 @@ struct EventReader {
             payload.removeLast()
             switch name {
             case "transcript": return .transcript(try JSONDecoder().decode(Transcript.self, from: payload))
-            case "progress": return .progress(try JSONDecoder().decode(Progress.self, from: payload))
+            case "progress":
+                let next = try JSONDecoder().decode(Progress.self, from: payload)
+                progress = next
+                return .progress(next)
+            case "delta":
+                let delta = try JSONDecoder().decode(Delta.self, from: payload)
+                guard var next = progress, next.status == .running, next.partial.utf16.count == delta.offset else {
+                    throw APIError.response
+                }
+                next.partial += delta.text
+                progress = next
+                return .progress(next)
             default: return nil
             }
         }

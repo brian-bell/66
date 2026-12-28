@@ -1,13 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
-import { ArrowDown, ArrowUp, CalendarDays, Ellipsis, Trash2 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { ArrowDown, ArrowUp, BookmarkPlus, Brain, CalendarDays, Ellipsis, ImagePlus, Square, Trash2, X } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { maxMessageLength, type ChatMessage, type ConversationSummary, type Turn } from "../../../../shared/contracts/chat.ts";
 import type { BriefingReference } from "../../../../shared/contracts/briefing.ts";
 import { briefingRun, briefingRuns } from "../../api/briefing.ts";
-import { ChatRequestError, conversationsQuery, rememberThread, retryTurn, submitTurn } from "../../api/chat.ts";
+import { capabilitiesQuery, ChatRequestError, conversationsQuery, rememberThread, retryTurn, stopTurn, submitTurn, transcriptKey } from "../../api/chat.ts";
 import { skillRunQuery, skillWorking } from "../../api/skill.ts";
 import { Banner } from "../../components/ui/Banner.tsx";
 import { blackAndGold } from "../../themes/black-and-gold/theme.ts";
@@ -15,8 +13,11 @@ import { Briefing, briefingLabel } from "../briefing/Briefing.tsx";
 import { SkillDraftCard } from "../skills/SkillDraftCard.tsx";
 import { SkillRun, SkillRunProgress } from "../skills/SkillRun.tsx";
 import { SkillRunCard } from "../skills/SkillRunCard.tsx";
+import { Reply } from "./Reply.tsx";
+import { SaveMemory } from "./SaveMemory.tsx";
 import { RoutineDraftCard } from "./RoutineDraftCard.tsx";
-import { DownloadChat } from "./DownloadChat.tsx";
+import { imageSource, readImage } from "./image.ts";
+import { useHistory } from "./useHistory.ts";
 import { useChatStream } from "./useChatStream.ts";
 import { useDraft } from "./useDraft.ts";
 
@@ -27,31 +28,30 @@ function Speaker({ role }: { role: ChatMessage["role"] }) {
   </span>;
 }
 
-function Message({ message, threadId }: { message: ChatMessage; threadId?: number }) {
+const Message = memo(function Message({ message, threadId, remember }: {
+  message: ChatMessage;
+  threadId?: number;
+  remember?: (message: ChatMessage) => void;
+}) {
+  const canSave = remember && !!message.text.trim();
   return (
-    <li className={`message ${message.role}`}>
+    <li className={`message ${message.role}`} tabIndex={canSave ? -1 : undefined}>
       <Speaker role={message.role} />
+      {remember && canSave && <button type="button" className="icon-button save-memory" aria-label="Save to memories"
+        aria-haspopup="dialog" title="Save to memories" onClick={() => remember(message)}>
+        <BookmarkPlus />
+      </button>}
+      {message.image && <img className="message-image" src={imageSource(message.image)} alt="Attached image" />}
       {message.briefing && <small className="briefing-reference muted">Briefing · {briefingLabel(message.briefing)}</small>}
       {message.skillOffer && threadId !== undefined ? <SkillRunCard threadId={threadId} entryId={message.id} />
         : message.skillDraft && threadId !== undefined ? <SkillDraftCard threadId={threadId} entryId={message.id} />
         : message.skillReport ? <SkillRun {...message.skillReport} />
         : message.routineDraft && threadId !== undefined ? <RoutineDraftCard threadId={threadId} entryId={message.id} />
-        : message.role === "user" ? <div className="plain-text">{message.text}</div> : (
-        <div className="markdown">
-          <Markdown
-            remarkPlugins={[remarkGfm]}
-            skipHtml
-            disallowedElements={["img"]}
-            urlTransform={(url) => /^(https?:\/\/|mailto:)/i.test(url) ? url : ""}
-          >
-            {message.text}
-          </Markdown>
-        </div>
-      )}
+        : message.role === "user" ? <div className="plain-text">{message.text}</div> : <Reply text={message.text} />}
       {message.incomplete && <small className="muted">Incomplete reply</small>}
     </li>
   );
-}
+});
 
 const progressLabels = {
   idle: "",
@@ -76,6 +76,9 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   const threadId = thread?.id;
   const isBriefing = thread?.kind === "briefing";
   const isSkill = thread?.kind === "skill";
+  const { data: available } = useQuery({ ...capabilitiesQuery, enabled: !thread?.kind });
+  const capabilities = thread?.kind ? undefined : available;
+  const fileInput = useRef<HTMLInputElement>(null);
   const skill = useQuery({ ...skillRunQuery(threadId ?? 0), enabled: isSkill });
   const runs = useQuery({ ...briefingRuns(threadId ?? 0), enabled: isBriefing });
   const linked = useQuery({
@@ -85,7 +88,9 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   const [selectedBriefing, setSelectedBriefing] = useState<BriefingReference>();
   const { transcript, connection, progress } = useChatStream(threadId);
   const { draft, setDraft } = useDraft(thread);
+  const preview = useMemo(() => draft.image && imageSource(draft.image), [draft.image]);
   const [notice, setNotice] = useState("");
+  const [remembering, setRemembering] = useState<ChatMessage>();
   const [awayFromLatest, setAwayFromLatest] = useState(false);
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -97,6 +102,20 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
       if (isSkill && threadId !== undefined) void client.invalidateQueries({ queryKey: skillRunQuery(threadId).queryKey });
     },
   });
+  const stop = useMutation({
+    mutationFn: ({ id, submissionId }: { id: number; submissionId: number }) => stopTurn(id, submissionId),
+    networkMode: "always",
+  });
+  const attach = useMutation({
+    mutationFn: readImage,
+    networkMode: "always",
+    onSuccess: (image) => {
+      setDraft((current) => ({ ...current, image, pending: undefined }));
+      setNotice("");
+      composer.current?.focus();
+    },
+    onError: (error) => setNotice(error.message),
+  });
   const retry = useMutation({
     mutationFn: ({ id, submissionId }: { id: number; submissionId: number }) => retryTurn(id, { submissionId }),
     networkMode: "always",
@@ -106,10 +125,16 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   const composer = useRef<HTMLTextAreaElement>(null);
   const pinned = useRef(!linkedBriefingId);
 
+  const history = useHistory(threadId, transcript, scroll, pinned);
+  const lastBeforeSend = useRef<number | undefined>(undefined);
   const entryId = submit.data?.entryId;
   const acknowledged = entryId !== undefined && !transcript?.messages.some((message) => message.id >= entryId);
+  const echo = (acknowledged || submit.isPending && transcript?.messages.at(-1)?.id === lastBeforeSend.current)
+    ? submit.variables : undefined;
+  const active = progress.status === "running" ? progress.activeSubmissionId : undefined;
+  const stopping = stop.isPending || stop.isSuccess && active !== undefined && stop.variables.submissionId === active;
   const busy = acknowledged || progress.status === "running" || skillWorking(skill.data);
-  const text = draft.text.trim();
+  const text = draft.text.trim() || (draft.image ? "Describe this image" : "");
   const latest = runs.data?.find((run) => run.status === "completed");
   const pendingBriefingId = draft.pending?.text === text ? draft.pending?.briefingRequestId : undefined;
   const linkedTarget = linked.data?.status === "completed" ? linked.data.requestId : undefined;
@@ -118,7 +143,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   const activeBriefing = selectedBriefing ?? (activeBriefingId === linked.data?.requestId
     ? linked.data : runs.data?.find(({ requestId }) => requestId === activeBriefingId));
   const blocked = (threadId !== undefined && connection !== "connected") ||
-    submit.isPending || retry.isPending || busy || (isBriefing && !activeBriefingId) || (isSkill && skill.isPending);
+    submit.isPending || attach.isPending || retry.isPending || busy || (isBriefing && !activeBriefingId) || (isSkill && skill.isPending);
   const retryId = progress.retrySubmissionId;
   const retryError = retry.isError && retry.variables?.submissionId === retryId ? retry.error : null;
   const retryUnavailable = retryError instanceof ChatRequestError && retryError.status === 409;
@@ -128,18 +153,21 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   const reconnecting = threadId !== undefined && connection === "reconnecting";
   const replyStatus = progress.historySummaryFailed
     ? "66 couldn’t summarize this chat. Send a message to continue. Your history stays, but 66 may use less of it."
-    : progressLabels[progress.status];
+    : progress.stopped ? "Reply stopped." : progress.activity || progressLabels[progress.status];
   const status = connecting ? "Connecting to chat…"
     : reconnecting ? "Connection lost. Reconnecting…"
     : submit.isPending ? "Sending…"
+    : stopping ? "Stopping…"
+    : stop.isError && stop.variables.submissionId === active ? "Couldn’t stop the reply. Try again."
+    : attach.isPending ? "Opening image…"
     : retry.isPending ? "Retrying…"
     : retryUnavailable ? "That reply can no longer be retried."
     : retryError ? "Couldn’t confirm the retry."
-    : notice || (acknowledged ? "Message accepted…" : replyStatus);
+    : notice || (acknowledged ? "Message accepted…" : replyStatus || (draft.effort ? "High effort" : ""));
   const statusTone = reconnecting || notice || (!retry.isPending && (progress.status === "interrupted" || progress.status === "failed"))
     ? "attention" : connecting || submit.isPending || retry.isPending || busy ? "working" : undefined;
-  const empty = !isBriefing && !isSkill && !progress.partial && (threadId === undefined || transcript?.messages.length === 0);
-  const hasMessages = Boolean(transcript?.messages.length || progress.partial);
+  const empty = !echo && !isBriefing && !isSkill && !progress.partial && (threadId === undefined || transcript?.messages.length === 0);
+  const hasMessages = Boolean(echo || transcript?.messages.length || progress.partial);
   const showJump = awayFromLatest && hasMessages;
 
   useEffect(() => {
@@ -149,7 +177,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   useLayoutEffect(() => {
     const pane = scroll.current;
     if (hasMessages && pinned.current && pane) pane.scrollTop = pane.scrollHeight;
-  }, [hasMessages, transcript, progress.partial]);
+  }, [hasMessages, transcript, progress.partial, echo]);
 
   useLayoutEffect(() => {
     const pane = scroll.current;
@@ -168,18 +196,24 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (blocked || !text) return;
+    pinned.current = true;
+    lastBeforeSend.current = transcript?.messages.at(-1)?.id;
     const turn = draft.pending?.text === text && draft.pending.briefingRequestId === activeBriefingId
-      ? draft.pending : { text, requestId: crypto.randomUUID(), briefingRequestId: activeBriefingId };
+      ? draft.pending : { text, requestId: crypto.randomUUID(), briefingRequestId: activeBriefingId,
+        image: draft.image, effort: draft.effort };
     setDraft({ ...draft, pending: turn });
     setNotice("");
     submit.mutate(turn, {
-      onSuccess: ({ conversationId }) => {
+      onSuccess: ({ conversationId, entryId }) => {
         pinned.current = true;
         setAwayFromLatest(false);
         const pane = scroll.current;
         if (pane) pane.scrollTop = pane.scrollHeight;
-        setDraft((current) => current.text.trim() === turn.text ? { text: "" } : { text: current.text });
+        setDraft((current) => current.text === draft.text ? { text: "" } : { text: current.text });
         if (threadId === undefined) {
+          if (entryId !== undefined) client.setQueryData(transcriptKey(conversationId), {
+            messages: [{ id: entryId, role: "user", text, incomplete: false, image: turn.image }], earlier: false,
+          });
           void navigate({ to: "/chat/$threadId", params: { threadId: String(conversationId) }, replace: true });
         }
       },
@@ -230,16 +264,17 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
               </div>
             </section>
           )}
-          {transcript?.earlier && threadId !== undefined &&
-            <p className="earlier"><DownloadChat threadId={threadId}>Export chat</DownloadChat> to read earlier messages.</p>}
+          {history.load && <div className="earlier">
+            <button type="button" onClick={history.load} disabled={history.loading}>
+              {history.loading ? "Loading…" : "Load earlier messages"}
+            </button>
+            {history.error && <p role="alert">Couldn’t load earlier messages. Try again.</p>}
+          </div>}
           <ol aria-label="Conversation" className="messages">
-            {transcript?.messages.map((message) => <Message key={message.id} message={message} threadId={threadId} />)}
-            {progress.partial && (
-              <li className="message assistant">
-                <Speaker role="assistant" />
-                <div className="plain-text">{progress.partial}</div>
-              </li>
-            )}
+            {transcript?.messages.map((message) => <Message key={message.id} message={message} threadId={threadId}
+              remember={thread?.kind ? undefined : setRemembering} />)}
+            {echo && <Message message={{ id: -1, role: "user", text: echo.text, image: echo.image, incomplete: false }} />}
+            {progress.partial && <Message message={{ id: -2, role: "assistant", text: progress.partial, incomplete: false }} />}
           </ol>
           {skill.data && <SkillRunProgress run={skill.data} />}
         </div>
@@ -255,7 +290,15 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
             }
             setAwayFromLatest(false);
           }}><ArrowDown /> Jump to latest</button>}
-          <form className="composer" onSubmit={send}>
+          <form className="composer" onSubmit={send}
+            onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+            onDrop={(event) => {
+              const file = event.dataTransfer.files[0];
+              if (!file) return;
+              event.preventDefault();
+              if (capabilities?.images && !submit.isPending && !attach.isPending) attach.mutate(file);
+              else setNotice("Image upload unavailable.");
+            }}>
             {isBriefing && <div className="briefing-target muted">
               <CalendarDays aria-hidden="true" />
               <span id="briefing-target">{activeBriefing ? `Briefing · ${briefingLabel(activeBriefing)}`
@@ -265,6 +308,13 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
                 : "Run a briefing to ask about its results."}</span>
               {latest && activeBriefingId !== latest.requestId &&
                 <button type="button" disabled={submit.isPending} onClick={() => selectBriefing()}>Use latest briefing</button>}
+            </div>}
+            {preview && <div className="attached-image">
+              <img src={preview} alt="Image preview" />
+              <button type="button" className="composer-action" disabled={submit.isPending} onClick={() => {
+                setDraft({ ...draft, image: undefined, pending: undefined });
+                setNotice("");
+              }}><X /> Remove image</button>
             </div>}
             <div className="composer-meta">
               <p role="status" data-tone={statusTone}>{status}</p>
@@ -283,6 +333,17 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
               </button>}
             </div>
             <div className="composer-entry">
+              {capabilities?.images && <>
+                <input hidden type="file" ref={fileInput} accept="image/png,image/jpeg" aria-label="Choose image"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) attach.mutate(file);
+                    event.target.value = "";
+                  }} />
+                <button className="composer-action chat-tool" type="button" aria-label="Attach image"
+                  title="Attach a PNG or JPEG up to 3 MB" disabled={submit.isPending || attach.isPending}
+                  onClick={() => fileInput.current?.click()}><ImagePlus /></button>
+              </>}
               <label htmlFor="message" className="sr-only">Message</label>
               <textarea
                 id="message"
@@ -291,7 +352,14 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
                 maxLength={maxMessageLength}
                 aria-describedby={isBriefing ? "briefing-target" : undefined}
                 value={draft.text}
-                placeholder={isBriefing ? "Ask about this briefing…" : isSkill ? "Ask a follow-up…" : "Message 66…"}
+                placeholder={draft.image ? "Ask about this image…" : isBriefing ? "Ask about this briefing…" : isSkill ? "Ask a follow-up…" : "Message 66…"}
+                onPaste={(event) => {
+                  const image = Array.from(event.clipboardData.files).find((file) => file.type.startsWith("image/"));
+                  if (image && capabilities?.images && !submit.isPending && !attach.isPending) {
+                    event.preventDefault();
+                    attach.mutate(image);
+                  }
+                }}
                 onChange={(event) => {
                   setDraft({ ...draft, text: event.target.value });
                   setNotice("");
@@ -304,15 +372,24 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
                   }
                 }}
               />
-              <button className="send" type="submit" aria-label="Send message"
+              {capabilities?.reasoning && <button type="button" aria-label="Think harder" aria-pressed={draft.effort === "high"}
+                title="Think harder about this message" className="composer-action chat-tool" disabled={submit.isPending}
+                onClick={() => setDraft({ ...draft, effort: draft.effort ? undefined : "high", pending: undefined })}>
+                <Brain />
+              </button>}
+              {threadId !== undefined && active !== undefined ? (
+                <button type="button" className="send" aria-label="Stop reply" title="Stop reply" disabled={stopping}
+                  onClick={() => stop.mutate({ id: threadId, submissionId: active })}><Square fill="currentColor" /></button>
+              ) : <button className="send" type="submit" aria-label="Send message"
                 aria-busy={submit.isPending || retry.isPending || busy} disabled={blocked || !text}>
                 <ArrowUp className="send-arrow" aria-hidden="true" />
                 <Ellipsis className="send-progress" aria-hidden="true" />
-              </button>
+              </button>}
             </div>
           </form>
         </div>
       </footer>
+      {remembering && <SaveMemory text={remembering.text} close={() => setRemembering(undefined)} />}
     </>
   );
 }

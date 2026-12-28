@@ -28,30 +28,68 @@ struct ResearchCard: View {
             Label("Research report", systemImage: "magnifyingglass").font(.headline)
             MarkdownText(text: report.summary)
             NavigationLink("Open report") {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        MarkdownText(text: report.markdown)
-                        if !report.sources.isEmpty { Text("Sources").font(.title3.bold()).accessibilityAddTraits(.isHeader) }
-                        ForEach(report.sources) { source in
-                            if let url = externalURL(source.url) {
-                                Link("\(source.number). \(source.title)", destination: url)
-                                    .accessibilityIdentifier("research-source-\(source.number)")
-                            } else { Text("\(source.number). \(source.title)") }
-                        }
-                        if report.partial || !report.unread.isEmpty || report.shortParts?.isEmpty == false {
-                            Text("What 66 couldn’t cover").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                            ForEach(Array(report.unread.enumerated()), id: \.offset) { _, page in
-                                Text(page.site ?? page.url).font(.headline)
-                                Text(page.reason).foregroundStyle(.secondary)
-                            }
-                            ForEach(Array((report.shortParts ?? []).enumerated()), id: \.offset) { _, part in
-                                Text("\(part.part): \(part.sites) of \(part.required) sites")
-                            }
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding()
-                }.background(Color.ink).navigationTitle("Research report").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ShareLink(item: report.markdown) }
+                ResearchReport(report: report)
             }
+        }
+    }
+}
+
+private struct ResearchReport: View {
+    let report: SkillReport
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                MarkdownText(text: report.markdown)
+                if !report.sources.isEmpty { Text("Sources").font(.title3.bold()).accessibilityAddTraits(.isHeader) }
+                ForEach(report.sources) { source in
+                    if let url = externalURL(source.url) {
+                        Link("\(source.number). \(source.title)", destination: url)
+                            .accessibilityIdentifier("research-source-\(source.number)")
+                    } else { Text("\(source.number). \(source.title)") }
+                }
+                if report.partial || !report.unread.isEmpty || report.shortParts?.isEmpty == false {
+                    Text("What 66 couldn’t cover").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    ForEach(Array(report.unread.enumerated()), id: \.offset) { _, page in
+                        Text(page.site ?? page.url).font(.headline)
+                        Text(page.reason).foregroundStyle(.secondary)
+                    }
+                    ForEach(Array((report.shortParts ?? []).enumerated()), id: \.offset) { _, part in
+                        Text("\(part.part): \(part.sites) of \(part.required) sites")
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding()
+        }.background(Color.ink).navigationTitle("Research report").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ShareLink(item: report.markdown) }
+    }
+}
+
+private struct LinkedResearch: View {
+    let api: API
+    let conversation: Int
+    @State private var report: SkillReport?
+    @State private var error: String?
+    @State private var reload = UUID()
+
+    var body: some View {
+        Group {
+            if let report { ResearchReport(report: report) }
+            else if let error { InlineFailure(text: error) { reload = UUID() } }
+            else { ProgressView("Opening report…") }
+        }.task(id: reload) {
+            error = nil
+            do {
+                var path = "/api/conversations/\(conversation)/messages"
+                let root = path
+                while !Task.isCancelled {
+                    let page: Transcript = try await api.get(path)
+                    if let initial = page.messages.compactMap(\.skillReport).first(where: \.initial) {
+                        report = initial.report
+                        return
+                    }
+                    guard page.earlier, let first = page.messages.first else { throw APIError.response }
+                    path = "\(root)?before=\(first.id)"
+                }
+            } catch { if !Task.isCancelled { self.error = "Couldn’t load the research report." } }
         }
     }
 }
@@ -72,11 +110,18 @@ struct SkillOfferCard: View {
                 Text(card.offer.name).font(.headline)
                 Text(card.offer.question)
                 if let run = card.run {
-                    if !run.progress.isEmpty { Text(run.progress).foregroundStyle(.secondary) }
+                    if let result = run.result {
+                        Divider()
+                        MarkdownText(text: result.summary)
+                        if result.partial { Text("Partial coverage").font(.footnote).foregroundStyle(.secondary) }
+                        NavigationLink("Open report") { LinkedResearch(api: api, conversation: run.conversationId) }
+                    } else if !run.progress.isEmpty { Text(run.progress).foregroundStyle(.secondary) }
                     if run.working { Button("Stop", role: .destructive) { act("stop") }.disabled(acting || run.status == "stopping") }
-                    Button("Open research") { open(run.conversationId, nil) }
+                    Button("Open research chat") { open(run.conversationId, nil) }
                 } else if let reason = card.offer.unavailable { Text(reason).foregroundStyle(.secondary) }
                 else {
+                    Text("Check the brief for private details before starting. Web research sends search terms to public services.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Button { act("start") } label: { Text("Start").foregroundStyle(Color.ink) }
                         .buttonStyle(.borderedProminent).disabled(acting)
                 }
@@ -107,7 +152,6 @@ struct SkillOfferCard: View {
                 card = result
                 error = nil
                 request = UUID()
-                if action == "start", let run = result.run { open(run.conversationId, nil) }
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -275,6 +319,7 @@ struct BriefingCard: View {
     let api: API
     let conversation: Int
     let requestID: String
+    let onUpdate: (BriefingRun) -> Void
     @State private var run: BriefingRun?
     @State private var error: String?
     @State private var reload = UUID()
@@ -343,6 +388,7 @@ struct BriefingCard: View {
                     let value: BriefingRun = try await api.get("/api/conversations/\(conversation)/briefings/\(requestID)")
                     try Task.checkCancellation()
                     run = value
+                    onUpdate(value)
                     error = nil
                     if !value.working { return }
                     try await Task.sleep(for: .seconds(1))

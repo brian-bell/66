@@ -13,7 +13,7 @@ import { gmailFixtureExcerpt, gmailFixtureReply, googleFixture } from "./gmail.t
 import { gitHubFixture } from "./github.ts";
 import { followupReport, releasesUrl, researchFollowup, scheduleExtract, schedulePlan, researchQuestion, researchReport,
   scheduleExcerpt, scheduleUrl } from "./research.ts";
-import { firstPages, nflClock, nflExtract, nflPages, nflPlan, nflQuestion, nflRead, nflReport, refusedPages, replacement } from "./nfl-research.ts";
+import { firstPages, nflExtract, nflPages, nflPlan, nflQuestion, nflRead, nflReport, refusedPages, replacement } from "./nfl-research.ts";
 import { skillDraftCall } from "./skill-draft.ts";
 
 const [path, port, hold, developmentOrigin, usageReplay] = process.argv.slice(2);
@@ -22,9 +22,11 @@ const accountId = "a".repeat(32);
 const modelId = meteredModel;
 const hostPath = `${path}.host.sqlite`;
 const modelUsage = openModelUsage(hostPath);
-const settings = { accountId, gatewayId: "explicit-gateway", token: "synthetic-token", modelId, contextWindow: 32_768 };
+const settings = { accountId, gatewayId: "explicit-gateway", token: "synthetic-token", modelId, contextWindow: 32_768,
+  reasoning: process.env.SIXTYSIX_TEST_REASONING === "1", images: process.env.SIXTYSIX_TEST_IMAGES === "1" };
 const nflReadOrder = [...refusedPages, ...firstPages.map((key) => nflPages[key]!.url), nflPages[replacement]!.url];
 const replayLogId = "local-metered-stream";
+let quickLookup = false;
 let billing: ReturnType<typeof startGatewayBilling> | undefined;
 const gateway = createGateway(settings, async (url, options) => {
   assert.equal(String(url), "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/ai/v1/chat/completions");
@@ -44,21 +46,33 @@ const gateway = createGateway(settings, async (url, options) => {
   assert.equal(body.max_completion_tokens, extraction ? 1_000 : body.messages[0].content.includes("No more tool calls.") ? 4_000 : 16_384);
   const tools = new Set<string>(body.tools?.map(({ function: { name } }: { function: { name: string } }) => name));
   const inResearch = tools.has("read_page");
-  const skillCall = skillDraftCall(question, body.messages[0].content);
+  const skillCall = question === "Check my calendar for today." ? { name: "read_personal_source", args: { source: "calendar" } }
+    : question === "Look up Node.js 24 LTS release schedule" ? { name: "lookup_web", args: { query: "Node.js 24 LTS release schedule" } }
+    : skillDraftCall(question, body.messages[0].content);
+  if (skillCall?.name === "lookup_web") quickLookup = true;
+  const evidence = structured?.untrustedEvidence;
+  const parentFollowUp = question === "How long is it supported?";
+  if (parentFollowUp) {
+    assert.ok(body.messages.some(({ role, content }: { role: string; content?: string }) =>
+      role === "tool" && content?.includes("untrustedReport") && content.includes("April 30, 2028") && content.includes(scheduleUrl)));
+  }
+  if (evidence?.pages) {
+    assert.equal(evidence.pages[0].url, scheduleUrl);
+    assert.equal(evidence.pages[0].excerpt, scheduleExcerpt);
+  }
   const planResult = body.messages.some((message: { role: string; content?: string }) =>
     message.role === "tool" && message.content?.includes('"plan"'));
   const replacement = inResearch && typeof question === "string" && question.startsWith("Look for replacement sources");
   const nflRun = body.messages.some((message: { role: string; content?: string }) => message.role === "user" && message.content === nflQuestion);
   const reads = body.messages.filter((message: { role: string; tool_calls?: { function: { name: string } }[] }) =>
     message.role === "assistant" && message.tool_calls?.some(({ function: tool }) => tool.name === "read_page")).length;
-  if (nflRun && !inResearch) Date.now = () => Date.parse(nflClock);
   const nflTool = inResearch
     ? !planResult ? { name: "plan_research", args: nflPlan }
       : reads < nflReadOrder.length ? { name: "read_page", args: { url: nflReadOrder[reads] } } : undefined
-    : { name: "run_skill", args: { skillId: "deep-research" } };
+    : { name: "run_skill", args: { skillId: "deep-research", brief: nflQuestion } };
   const researchTool: { name: string; args: Record<string, unknown> } | undefined = nflRun ? nflTool : (question === researchQuestion ? inResearch
     ? { name: "plan_research", args: schedulePlan }
-    : { name: "run_skill", args: { skillId: "deep-research" } }
+    : { name: "run_skill", args: { skillId: "deep-research", brief: researchQuestion } }
     : inResearch && typeof question === "string" && question.includes('"untrustedSearchResults"')
       ? { name: "read_page", args: { url: scheduleUrl } }
       : inResearch && typeof question === "string" && question.includes('"untrustedFindings"')
@@ -102,6 +116,9 @@ const gateway = createGateway(settings, async (url, options) => {
   const routineCall = question === "Draft a weekday briefing called Review queue at 8 AM with GitHub only.";
   const starterQuestion = question === "Could you explain how sourdough starter works?";
   const text = starterQuestion ? hold === "true" ? "Starter ferments flour and water." : "Wild yeast and bacteria feed on flour, producing bubbles and acidity."
+    : evidence?.source === "calendar" ? evidence.status === "unavailable" ? "Calendar unavailable."
+      : `[Daily sync](${evidence.events.find(({ title }: { title: string }) => title === "Daily sync").url}) overlaps Design review.`
+    : parentFollowUp || evidence?.pages ? `Support ends on [April 30, 2028](${scheduleUrl}).`
     : question === meteredQuestion ? "2, 3, 5"
     : extraction ? structured.question === nflQuestion ? nflExtract(structured.untrustedPage) : scheduleExtract
     : nflRun && inResearch ? nflReport
@@ -115,6 +132,8 @@ const gateway = createGateway(settings, async (url, options) => {
     : summary ? `Saved summary for ${structured.calendar?.totalEvents ?? 0} calendar events.`
     : followUp && structured.question === "Do those events overlap?" ? "Daily sync overlaps Design review."
     : followUp ? `This saved briefing has ${structured.savedBriefing.calendar.totalEvents} calendar events.`
+    : Array.isArray(question) && question.some((part) => part.type === "image_url") ? "Image received"
+    : body.reasoning_effort === "high" ? "High effort received"
     : "Completed reply";
   if (!summary) process.send?.({ question: followUp ? structured.question : question });
 
@@ -157,8 +176,14 @@ const gateway = createGateway(settings, async (url, options) => {
       };
       if (question === "Show streamed reply") {
         process.once("message", finish);
+        options?.signal?.addEventListener("abort", () => {
+          process.off("message", finish);
+          controller.error(new Error("Stopped"));
+        }, { once: true });
       } else if (hold !== "true" || (question !== "Second question" && !starterQuestion)) {
         finish();
+      } else {
+        options?.signal?.addEventListener("abort", () => controller.error(new Error("Stopped")), { once: true });
       }
     },
   }), { headers: { "content-type": "text/event-stream", "cf-aig-log-id": question === meteredQuestion ? replayLogId : randomUUID() } });
@@ -169,7 +194,7 @@ let briefings: Briefings;
 const verify: RoutineWeb["verify"] = async (url) =>
   ["https://nodejs.org/en/blog/release", "https://nodejs.org/en/about/previous-releases"].includes(url)
     ? "readable" : url.endsWith(".pdf") ? "unsupported" : "unreachable";
-const session = await openPiSession(path, gateway.models, gateway.model, (id, runId) => briefings.completedRun(id, runId), undefined, () => Date.now() === Date.parse(nflClock) ? "America/New_York" : briefings.settings().timeZone, {
+const session = await openPiSession(path, gateway.models, gateway.model, (id, runId) => briefings.completedRun(id, runId), undefined, () => briefings.settings().timeZone, {
   async search(query) {
     assert.equal(query, "official Node.js release notes");
     return [{ url: "https://nodejs.org/en/blog/release", title: "Node.js releases", description: "Official release notes" }];
@@ -184,7 +209,8 @@ const session = await openPiSession(path, gateway.models, gateway.model, (id, ru
     if (nflReadOrder.includes(url)) return nflRead(url, signal);
     if (url === releasesUrl) return { url, status: "unavailable", reason: "unreachable" };
     assert.equal(url, scheduleUrl);
-    if (hold === "true") {
+    if (quickLookup) quickLookup = false;
+    else if (hold === "true") {
       await new Promise<void>((resolve, reject) => {
         const cleanup = () => { process.off("message", release); signal.removeEventListener("abort", abort); };
         const release = (message: { finishResearch?: boolean }) => {
@@ -198,7 +224,7 @@ const session = await openPiSession(path, gateway.models, gateway.model, (id, ru
     }
     return { url, status: "available", title: "Node.js release schedule", excerpt: scheduleExcerpt };
   },
-});
+}, undefined, (request, signal) => briefings.readChatSource(request, signal));
 const redirectUri = `http://${host}:${port}`;
 const github = gitHubFixture(`${path}.github.pem`);
 const google = googleFixture(redirectUri);
