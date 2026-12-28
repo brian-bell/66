@@ -16,6 +16,8 @@ import { followupReport, releasesUrl, researchFollowup, scheduleExtract, schedul
 import { firstPages, nflExtract, nflPages, nflPlan, nflQuestion, nflRead, nflReport, refusedPages, replacement } from "./nfl-research.ts";
 import { skillDraftCall } from "./skill-draft.ts";
 import { continuedAnswer, steerAnswer, steerCorrection, steerPrompt, truncatedAnswer, truncatePrompt } from "./conversation-controls.ts";
+import { openWatches } from "../../src/watches.ts";
+import { watchDraftCall, watchNow, watchUrl, type FixtureWatchVersion } from "./watch.ts";
 
 const [path, port, hold, developmentOrigin, usageReplay] = process.argv.slice(2);
 assert.ok(path && port);
@@ -53,7 +55,7 @@ const gateway = createGateway(settings, async (url, options) => {
   const skillCall = question === steerPrompt ? { name: "read_personal_source", args: { source: "calendar", date: "2031-05-07" } }
     : question === "Check my calendar for today." ? { name: "read_personal_source", args: { source: "calendar" } }
     : question === "Look up Node.js 24 LTS release schedule" ? { name: "lookup_web", args: { query: "Node.js 24 LTS release schedule" } }
-    : skillDraftCall(question, body.messages[0].content);
+    : watchDraftCall(question) ?? skillDraftCall(question, body.messages[0].content);
   if (skillCall?.name === "lookup_web") quickLookup = true;
   const evidence = structured?.untrustedEvidence;
   const parentFollowUp = question === "How long is it supported?";
@@ -253,11 +255,22 @@ const session = await openPiSession(path, gateway.models, gateway.model, (id, ru
     signal.addEventListener("abort", abort, { once: true });
   });
   return { status: "available", fixtures: ["Finch", "Lark", "Kite"] };
-});
+}, true);
 const redirectUri = `http://${host}:${port}`;
 const github = gitHubFixture(`${path}.github.pem`);
 const google = googleFixture(redirectUri);
 let briefingTime = calendarNow();
+let watchTime = new Date(watchNow);
+let watchVersion: FixtureWatchVersion = "v4";
+const watches = openWatches({
+  path: hostPath, now: () => watchTime,
+  publish: session.publishWatchAlert,
+  async readPage(url) {
+    assert.equal(new URL(url).origin, new URL(watchUrl).origin);
+    return watchVersion === "unavailable" ? { url, status: "unavailable", reason: "unreachable" }
+      : { url, status: "available", title: `Release ${watchVersion}`, excerpt: `Official release notes for ${watchVersion}.` };
+  },
+});
 briefings = openBriefings({
   path: hostPath, keyPath: `${path}.google.key`, redirectUri,
   google: googleCredentials, github: github.credentials, now: () => briefingTime, draftReply: gateway.draftReply,
@@ -274,7 +287,7 @@ briefings = openBriefings({
   fetch: (url, options) => new URL(String(url)).hostname === "api.github.com" ? github.fetch(url, options) : google(url, options),
 });
 const app = buildApp(Number(port), false, { session, ownerToken: "synthetic-owner-token",
-  developmentOrigin: developmentOrigin || undefined, briefings, modelUsage,
+  developmentOrigin: developmentOrigin || undefined, briefings, modelUsage, watches,
   async closeUsage() { try { await billing?.close(); } finally { modelUsage.close(); } },
 });
 modelUsage.recoverInterrupted();
@@ -288,7 +301,14 @@ if (usageReplay) billing = startGatewayBilling(settings, "local-read-token", mod
 session.resume();
 briefings.resume();
 await app.listen({ host, port: Number(port) });
-process.on("message", (message: { briefingTime?: string }) => {
+process.on("message", (message: { briefingTime?: string; watchTime?: string; watchVersion?: FixtureWatchVersion; watchCheckId?: string }) => {
+  if (message.watchTime && message.watchVersion) {
+    watchTime = new Date(message.watchTime);
+    watchVersion = message.watchVersion;
+    void watches.checkSchedule().then(() => process.send?.({ watchChecked: true, watchCheckId: message.watchCheckId }),
+      (error) => process.send?.({ watchChecked: false, watchCheckId: message.watchCheckId, watchError: String(error) }));
+    return;
+  }
   if (typeof message?.briefingTime !== "string") return;
   briefingTime = new Date(message.briefingTime);
   briefings.checkSchedule();

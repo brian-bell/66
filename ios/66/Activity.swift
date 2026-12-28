@@ -9,6 +9,9 @@ struct Activity: View {
     @State private var usageError: String?
     @State private var runs: [RoutineActivity]?
     @State private var runsError: String?
+    @State private var watches: [Watch]?
+    @State private var watchesError: String?
+    @State private var watchesSupported = false
     @State private var usageReload = UUID()
     @State private var runsReload = UUID()
     private enum Period: String, CaseIterable {
@@ -58,6 +61,22 @@ struct Activity: View {
                 }
             } else if let usageError { InlineFailure(text: usageError) { usageReload = UUID() } }
             else { ProgressView("Loading usage…") }
+            if watchesSupported {
+                Section("Watches") {
+                    if let watches {
+                        if watches.isEmpty { Text("No watches yet.").foregroundStyle(.secondary) }
+                        ForEach(watches) { watch in
+                            NavigationLink {
+                                WatchDetail(api: api, id: watch.id, open: open)
+                            } label: { WatchRow(watch: watch) }
+                        }
+                    } else if let watchesError {
+                        InlineFailure(text: watchesError) { Task { await loadWatches() } }
+                    } else {
+                        ProgressView("Loading watches…")
+                    }
+                }
+            }
             Section("Briefing runs") {
                 if let runs {
                     if runs.isEmpty { Text("No briefing runs yet.").foregroundStyle(.secondary) }
@@ -68,7 +87,8 @@ struct Activity: View {
         }.navigationTitle("Activity")
             .task(id: Request(period: period, reload: usageReload)) { await loadUsage() }
             .task(id: runsReload) { await loadRuns() }
-            .refreshable { await loadUsage(); await loadRuns() }
+            .task { await watchActivity() }
+            .refreshable { await loadUsage(); await loadRuns(); await loadWatches() }
     }
     private func money(_ amount: Double?) -> String { amount?.formatted(.currency(code: "USD")) ?? "Unavailable" }
     private func loadUsage() async {
@@ -84,5 +104,24 @@ struct Activity: View {
             try Task.checkCancellation()
             runs = result; runsError = nil
         } catch { if !Task.isCancelled { runsError = "Couldn’t load briefing runs." } }
+    }
+    private func watchActivity() async {
+        guard let capabilities: ChatCapabilities = try? await api.get("/api/chat/capabilities"),
+              capabilities.watches == true else { return }
+        watchesSupported = true
+        repeat {
+            await loadWatches()
+            try? await Task.sleep(for: .seconds(5))
+        } while !Task.isCancelled
+    }
+
+    private func loadWatches() async {
+        guard watchesSupported else { return }
+        do {
+            let result: WatchCollection = try await api.get("/api/watches")
+            try Task.checkCancellation()
+            watches = result.watches
+            watchesError = nil
+        } catch { if !Task.isCancelled { watchesError = "Couldn’t load watches." } }
     }
 }

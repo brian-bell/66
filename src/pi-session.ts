@@ -34,6 +34,9 @@ import { chatCompactionRecovery } from "./chat-compaction.ts";
 import { chatSources, type ReadChatSource } from "./chat-sources.ts";
 import { chatMemory, memoryStore } from "./chat-memory.ts";
 import { ChatProjects, ChatScope, InternalBriefing } from "./chat-scope.ts";
+import { WatchAlertEntry, WatchDeliveryReceipt, WatchDraftEdit, watchDraftResult, watchDrafting } from "./watch-draft.ts";
+import type { WatchAlert, WatchConfiguration } from "../shared/contracts/watch.ts";
+import { WatchConflict } from "./watches.ts";
 
 const context = BACKGROUND_CONTEXT;
 const maxTurns = 1;
@@ -96,7 +99,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
   followUps: ReturnType<typeof briefingFollowUps>, web: RoutineWeb, skills: ReturnType<typeof skillRunner>,
   skillInvoking: ReturnType<typeof invoking>, sources: ReturnType<typeof chatSources>,
   controls: ReturnType<typeof chatControls>, chatContent: ChatContent, images: boolean, memory: ReturnType<typeof chatMemory>,
-  drafting?: ReturnType<typeof routineDrafting>) {
+  drafting?: ReturnType<typeof routineDrafting>, watching?: ReturnType<typeof watchDrafting>) {
   const readScope = () => harness.snapshot(ChatScope, conversation.id, context);
   async function describeThread() {
     const [summary, scope] = await Promise.all([describe(conversation), readScope()]);
@@ -108,6 +111,27 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
     if (!result || !("draft" in result) || !result.draft) return;
     const edit = await harness.snapshot(RoutineDraftEdit, conversation.id, String(entryId), context);
     return { draft: edit?.draft ?? result.draft, revision: edit?.revision ?? 0 };
+  }
+
+  async function readWatchDraft(entryId: number) {
+    const entry = await conversation.commit((tx) => tx.entry(entryId as EntryId), context);
+    const draft = entry?.conversationId === conversation.id && watchDraftResult(entry);
+    if (!draft) return;
+    const edit = await harness.snapshot(WatchDraftEdit, conversation.id, String(entryId), context);
+    return { configuration: edit?.configuration ?? draft, revision: edit?.revision ?? 0 };
+  }
+
+  async function editWatchDraft(entryId: number, configuration: WatchConfiguration, expected: number) {
+    return conversation.commit(async (tx) => {
+      const entry = await tx.entry(entryId as EntryId);
+      const draft = entry?.conversationId === conversation.id && watchDraftResult(entry);
+      if (!draft) return;
+      const edit = await tx.doc(WatchDraftEdit, conversation.id, String(entryId), null);
+      if (edit.revision !== expected) throw new WatchConflict("This watch draft changed. Review the latest revision.");
+      edit.configuration = configuration;
+      edit.revision += 1;
+      return { configuration, revision: edit.revision };
+    }, context);
   }
 
   function checkDraftRevision(current: number, expected: number) {
@@ -140,6 +164,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
       extensions.set(chatCompactionRecovery.name, chatCompactionRecovery);
       extensions.set(controls.extension.name, controls.extension);
       if (drafting) extensions.set(drafting.name, drafting);
+      if (watching) extensions.set(watching.name, watching);
       extensions.set(skillInvoking.name, skillInvoking);
       extensions.set(skillDrafting.name, skillDrafting);
       extensions.set(sources.name, sources);
@@ -159,6 +184,8 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
     conversationId: conversation.id,
     ...skillDrafts(conversation),
     describe: describeThread,
+    readWatchDraft,
+    editWatchDraft,
     readControls: () => controls.read(conversation.id),
     watchControls: (signal: AbortSignal) => controls.watch(conversation.id, signal),
     async updateControls(control: ChatControl) {
@@ -337,7 +364,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
 export async function openPiSession(path: string, models: Models, model: ModelRef, readBriefing: ReadBriefing = () => undefined,
   onRoutineWake: (wake: RoutineWake) => void = () => {}, routineTimeZone?: () => string, web = openRoutineWeb(),
   skillWeb: SkillWeb = { search: web.search }, summaryProfile: SummaryProfilePolicy = { use: "form", scope: "all" },
-  readChatSource?: ReadChatSource) {
+  readChatSource?: ReadChatSource, enableWatches = false, onWatchWake: (wake: RoutineWake) => void = () => {}) {
   const lock = new DatabaseSync(`${path}.writer.sqlite`);
   try {
     lock.exec("BEGIN EXCLUSIVE");
@@ -361,6 +388,10 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     if (drafting) registry.install(drafting);
     const routineWake = createRoutineWakeExtension(onRoutineWake);
     registry.install(routineWake.extension);
+    const watchWake = createRoutineWakeExtension(onWatchWake, "watch");
+    registry.install(watchWake.extension);
+    const watching = enableWatches ? watchDrafting(routineTimeZone) : undefined;
+    if (watching) registry.install(watching);
     const reasoning = models.getModel(model.provider, model.modelId)?.reasoning ?? false;
     const controls = chatControls(() => harness, reasoning);
     registry.install(controls.extension);
@@ -489,7 +520,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       const images = models.getModel(model.provider, model.modelId)?.input.includes("image") ?? false;
       return {
         chatContent: content,
-        ...openThread(harness, root, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, drafting),
+        ...openThread(harness, root, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, drafting, watching),
         skills,
         ...memoryStore(harness, content),
         capabilities: {
@@ -503,6 +534,19 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         },
         resume: () => harness.resume(),
         armRoutineWake: (wake: RoutineWake | null) => routineWake.arm(harness, root, wake),
+        armWatchWake: (wake: RoutineWake | null) => watchWake.arm(harness, root, wake),
+        async publishWatchAlert(conversationId: number, alert: WatchAlert) {
+          const target = await harness.conversation(conversationId as ConversationId, context);
+          if (!target || (await harness.snapshot(ChatScope, target.id, context))?.mode === "temporary") {
+            throw new WatchConflict("The watch destination is unavailable.");
+          }
+          await target.commit(async (tx) => {
+            const receipt = await tx.doc(WatchDeliveryReceipt, target.id, alert.id, null);
+            if (receipt.delivered) return;
+            await tx.appendEntry(WatchAlertEntry, target.id, { data: alert });
+            receipt.delivered = true;
+          }, context);
+        },
         closed: harness.closed,
         async getThread(id: number) {
           const record = await harness.commit((tx) => tx.conversation(id as ConversationId), context);
@@ -510,7 +554,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
               || !(await harness.snapshot(ChatScope, record.id, context))?.mode &&
                 await harness.snapshot(InternalBriefing, record.id, context)) return undefined;
           const conversation = await harness.conversation(record.id, context);
-          return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, drafting);
+          return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, drafting, watching);
         },
         async listThreads(): Promise<ConversationList> {
           const conversations: ConversationSummary[] = [];

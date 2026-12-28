@@ -9,6 +9,7 @@ import { openModelUsage } from "./model-usage.ts";
 import { openBraveSearch } from "./public-web.ts";
 import { verifyRoutineWebSource } from "./routine-web.ts";
 import { openPiSession } from "./pi-session.ts";
+import { openWatches, type Watches } from "./watches.ts";
 
 function required(name: string, pattern: RegExp) {
   const value = process.env[name];
@@ -53,6 +54,7 @@ const hostPath = `${piPath}.host.sqlite`;
 const modelUsage = openModelUsage(hostPath);
 let billing: ReturnType<typeof startGatewayBilling> | undefined;
 let briefings: Briefings;
+let watches: Watches;
 const { models, model, draftReply } = createGateway(gatewaySettings, undefined,
   async (): Promise<string> => (await session.readOwnerProfile()).profile,
   { store: modelUsage, logReady: () => billing?.wakeLogs(), onError: () => app.log.error("Could not record model usage") },
@@ -61,7 +63,7 @@ const search = openBraveSearch(process.env.BRAVE_SEARCH_API_KEY?.trim() || undef
 const session = await openPiSession(piPath, models, model,
   (id, runId) => briefings.completedRun(id, runId), (wake) => briefings.checkSchedule(wake),
   () => briefings.settings().timeZone, { search, verify: verifyRoutineWebSource }, { search }, undefined,
-  (request, signal) => briefings.readChatSource(request, signal));
+  (request, signal) => briefings.readChatSource(request, signal), true, () => watches.resume());
 const developmentOrigin = process.argv.includes("--web-dev") ? "http://127.0.0.1:5166" : undefined;
 briefings = openBriefings({
   path: hostPath,
@@ -80,7 +82,12 @@ briefings = openBriefings({
   onScheduleError: () => app.log.error("Could not process the briefing schedule"),
   onError: () => app.log.error("Could not persist briefing result"),
 });
-const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings, modelUsage,
+watches = openWatches({
+  path: hostPath, publish: session.publishWatchAlert, arm: session.armWatchWake,
+  readPullRequest: briefings.readWatchPullRequest,
+  onError: () => app.log.error("Could not process watch schedules"),
+});
+const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings, watches, modelUsage,
   async closeUsage() {
     try { await billing?.close(); } finally { modelUsage.close(); }
   },
@@ -111,6 +118,7 @@ try {
     () => briefings.settings().timeZone, () => app.log.warn("Could not refresh Cloudflare billing"));
   session.resume();
   briefings.resume();
+  watches.resume();
   await app.listen({ host, port });
 } catch {
   app.log.error("Service startup failed");

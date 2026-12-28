@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freePort } from "../fixtures/free-port.ts";
+import type { FixtureWatchVersion } from "../fixtures/watch.ts";
 
 type ChatService = {
   url: string;
@@ -13,6 +14,7 @@ type ChatService = {
   releaseResearch: () => void;
   releaseSteer: () => void;
   setBriefingTime: (instant: string) => void;
+  checkWatch: (instant: string, version: FixtureWatchVersion) => Promise<void>;
   restart: (hold?: boolean) => Promise<void>;
 };
 
@@ -51,6 +53,27 @@ export const test = base.extend<{ service: ChatService; saveTestKey: boolean; mu
       await exited;
     }
 
+    async function checkWatch(watchTime: string, watchVersion: FixtureWatchVersion) {
+      const worker = child;
+      if (!worker?.connected) throw new Error("Watch fixture is offline");
+      const watchCheckId = crypto.randomUUID();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => finish(new Error("Watch check timed out")), 10_000);
+        function finish(error?: Error) {
+          clearTimeout(timer);
+          worker!.off("message", complete);
+          if (error) reject(error);
+          else resolve();
+        }
+        function complete(message: { watchCheckId?: string; watchChecked?: boolean; watchError?: string }) {
+          if (message.watchCheckId !== watchCheckId) return;
+          finish(message.watchChecked ? undefined : new Error(message.watchError ?? "Watch check failed"));
+        }
+        worker.on("message", complete);
+        worker.send({ watchTime, watchVersion, watchCheckId }, (error) => { if (error) finish(error); });
+      });
+    }
+
     try {
       await start(true);
       if (saveTestKey) {
@@ -65,6 +88,7 @@ export const test = base.extend<{ service: ChatService; saveTestKey: boolean; mu
         releaseResearch: () => child?.send({ finishResearch: true }),
         releaseSteer: () => child?.send({ finishSteer: true }),
         setBriefingTime: (briefingTime) => child?.send({ briefingTime }),
+        checkWatch,
         restart: async (hold = false) => {
           await stop();
           await start(hold);

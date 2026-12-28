@@ -113,7 +113,13 @@ const routine = createRoute({
   component: lazyRouteComponent(() => import("../features/routines/Routines.tsx"), "RoutineDetail"),
 });
 
-const routeTree = root.addChildren([index, chat, newChat, thread, settings, profile, connections, activity, routines, routine]);
+const watch = createRoute({
+  getParentRoute: () => root,
+  path: "/watches/$watchId",
+  component: lazyRouteComponent(() => import("../features/watches/WatchDetails.tsx"), "WatchDetail"),
+});
+
+const routeTree = root.addChildren([index, chat, newChat, thread, settings, profile, connections, activity, routines, routine, watch]);
 export const createAppRouter = () => createRouter({ routeTree });
 
 declare module "@tanstack/react-router" {

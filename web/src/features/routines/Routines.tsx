@@ -7,6 +7,7 @@ import { briefingSourceIds, defaultBriefingSchedule, morningBriefingId, routineN
 import { createRoutine, morningRoutine, pauseSchedule, routineQuery, routinesQuery, saveSchedule, schedulePreview } from "../../api/routine.ts";
 import { BriefingRunList, briefingStatusLabels } from "../activity/Activity.tsx";
 import { RunBriefing } from "../briefing/RunBriefing.tsx";
+import { RoutineWatches } from "../watches/WatchDetails.tsx";
 import { occurrenceLabel } from "./occurrenceLabel.ts";
 import { SourceCheckboxes, WeekdayCheckboxes } from "./RoutineCheckboxes.tsx";
 
@@ -52,6 +53,7 @@ export function Routines() {
             </Link>
           );
         })}
+        <RoutineWatches />
       </div>
     </main>
   );

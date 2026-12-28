@@ -14,6 +14,12 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Cho
 const origin = `http://127.0.0.1:${port}`;
 const upstreamPort = await freePort();
 const worker = fileURLToPath(new URL('../test/fixtures/chat-worker.ts', import.meta.url));
+const watchTicks = new Map([
+  ['/test/watch-unchanged', ['2031-05-05T13:00:00.000Z', 'v4']],
+  ['/test/watch-unavailable', ['2031-05-06T13:00:00.000Z', 'unavailable']],
+  ['/test/watch-changed', ['2031-05-07T13:00:00.000Z', 'v5']],
+  ['/test/watch-repeat', ['2031-05-08T13:00:00.000Z', 'v5']],
+]);
 let child;
 let state = await mkdtemp(join(scratch, 'run-'));
 let rejected = false;
@@ -39,10 +45,36 @@ async function start(hold = false) {
   });
 }
 
+function advanceWatch(watchTime, watchVersion) {
+  const fixture = child;
+  const watchCheckId = crypto.randomUUID();
+  return new Promise((resolve, reject) => {
+    const deadline = setTimeout(() => finish(new Error('Watch check timed out')), 10_000);
+    const receive = (message) => {
+      if (message.watchCheckId !== watchCheckId) return;
+      finish(message.watchChecked ? undefined : new Error(message.watchError ?? 'Watch check failed'));
+    };
+    const finish = (error) => {
+      clearTimeout(deadline);
+      fixture.off('message', receive);
+      if (error) reject(error);
+      else resolve();
+    };
+    fixture.on('message', receive);
+    fixture.send({ watchTime, watchVersion, watchCheckId }, (error) => { if (error) finish(error); });
+  });
+}
+
 const server = createServer(async (request, response) => {
   try {
     if (request.url?.startsWith('/test/')) {
       if (request.method !== 'POST') { response.writeHead(405).end(); return; }
+      const watchTick = watchTicks.get(request.url);
+      if (watchTick) {
+        await advanceWatch(...watchTick);
+        response.writeHead(204).end();
+        return;
+      }
       switch (request.url) {
         case '/test/multimodal':
         case '/test/reset':

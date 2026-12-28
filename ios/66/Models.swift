@@ -21,6 +21,7 @@ struct ChatCapabilities: Decodable {
     let images, reasoning, web: Bool
     let conversationControls, files, artifacts: Bool?
     let privateContext: Bool?
+    let watches: Bool?
 }
 struct ChatImage: Codable, Equatable {
     let mimeType: String
@@ -177,6 +178,8 @@ struct Message: Decodable, Identifiable, Equatable {
     var parts: MessageParts?
     var completion: String?
     var continuationOf: Int?
+    var watchDraft: Bool?
+    var watchAlert: Bool?
 }
 struct Progress: Decodable, Equatable {
     enum Status: String, Decodable { case idle, running, interrupted, failed }

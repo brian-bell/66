@@ -14,6 +14,87 @@ import XCTest
         XCTAssertEqual((input.value as? String)?.count, token.count)
     }
 
+    func testWatchReviewAndActivity() async throws {
+        continueAfterFailure = false
+        try await control("reset")
+        let app = launch()
+        signIn(app)
+        newChat(app)
+        send("Watch https://example.com/releases every weekday at 9 and only tell me when the version changes.", in: app)
+        let review = app.buttons["Review watch"]
+        awaitElement(review, timeout: 15, in: app)
+        review.tap()
+        awaitElement(app.navigationBars["Review watch"])
+        let thread = try await latestThread()
+        let offer = try await messages(thread).first { $0["watchDraft"] as? Bool == true }
+        let entry = try XCTUnwrap(offer?["id"] as? Int)
+        let path = "/api/conversations/\(thread)/watch-drafts/\(entry)"
+
+        let activate = app.buttons["Activate watch"]
+        XCTAssertFalse(activate.exists)
+        let friday = app.buttons["Friday"]
+        reveal(friday, in: app)
+        friday.tap()
+        let preview = app.buttons["Check source and preview"]
+        reveal(preview, in: app)
+        preview.tap()
+        let baseline = app.staticTexts["watch-baseline"]
+        awaitElement(baseline, timeout: 15)
+        XCTAssertTrue(baseline.label.contains("v4"))
+        let reviewed = try await serviceJSON(path)
+        let schedule = (reviewed["configuration"] as? [String: Any])?["schedule"] as? [String: Any]
+        XCTAssertEqual(schedule?["weekdays"] as? [Int], [1, 2, 3, 4])
+        XCTAssertNil(reviewed["watch"])
+        reveal(activate, in: app)
+        activate.tap()
+        awaitElement(app.staticTexts["Active"], timeout: 15, in: app)
+        app.buttons["Done"].tap()
+
+        let started = try await serviceJSON(path)
+        let watch = try XCTUnwrap(started["watch"] as? [String: Any])
+        let watchId = try XCTUnwrap(watch["id"] as? String)
+        let watchPath = "/api/watches/\(watchId)"
+        try await control("watch-unchanged")
+        try await control("watch-unavailable")
+        let impaired = try await serviceJSON(watchPath)
+        XCTAssertNotNil(impaired["coverageGap"])
+        XCTAssertEqual((impaired["baseline"] as? [String: Any])?["value"] as? String, "v4")
+        XCTAssertEqual((impaired["alerts"] as? [[String: Any]])?.count, 0)
+
+        let details = element("Watch details", app)
+        awaitElement(details, in: app)
+        details.tap()
+        awaitElement(app.navigationBars["Watch details"])
+        awaitElement(app.staticTexts["Coverage gap"], in: app)
+        try await control("watch-changed")
+        try await control("watch-repeat")
+        let changed = try await serviceJSON(watchPath)
+        XCTAssertEqual((changed["baseline"] as? [String: Any])?["value"] as? String, "v5")
+        let alerts = try XCTUnwrap(changed["alerts"] as? [[String: Any]])
+        let alert = try XCTUnwrap(alerts.first?["text"] as? String)
+        XCTAssertEqual(alerts.count, 1)
+        let chatAlerts = try await messages(thread).filter {
+            $0["watchAlert"] as? Bool == true && ($0["text"] as? String)?.contains(alert) == true
+        }
+        XCTAssertEqual(chatAlerts.count, 1)
+
+        back(app)
+        back(app)
+        awaitElement(app.navigationBars["Chats"])
+        app.tabBars.buttons["Activity"].tap()
+        let row = app.buttons.containing(.staticText, identifier: "Release page").firstMatch
+        reveal(row, in: app)
+        row.tap()
+        awaitElement(app.navigationBars["Watch details"])
+        let cancel = app.buttons["Cancel watch"]
+        reveal(cancel, in: app)
+        cancel.tap()
+        app.buttons["Stop checks"].tap()
+        awaitElement(app.staticTexts["Cancelled"], timeout: 12)
+        let cancelled = try await serviceJSON(watchPath)
+        XCTAssertEqual(cancelled["state"] as? String, "cancelled")
+    }
+
     // Approved native plan: authentication, chat, streaming, restart, retry and export use the real 66 test service.
     func testChatAndRecovery() async throws {
         continueAfterFailure = false
@@ -595,8 +676,12 @@ import XCTest
     }
     private func send(_ text: String, in app: XCUIApplication, button: String = "Send") {
         let composer = app.descendants(matching: .any)["chat-message"].firstMatch
-        awaitElement(composer)
-        enter(composer, text)
+        awaitHittable(composer)
+        composer.tap()
+        if !composer.hasFocus && !app.keyboards.firstMatch.waitForExistence(timeout: 2) {
+            composer.tap()
+        }
+        composer.typeText(text)
         let send = app.buttons[button]
         awaitEnabled(send); send.tap()
     }
@@ -628,6 +713,11 @@ import XCTest
     private func awaitEnabled(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 15), .completed, element.debugDescription, file: file, line: line)
+    }
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication,
+                        file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<8 where !element.isHittable { app.swipeUp() }
+        awaitHittable(element, file: file, line: line)
     }
     private func control(_ action: String) async throws {
         var request = URLRequest(url: URL(string: "\(service)/test/\(action)")!)

@@ -299,7 +299,7 @@ struct Chat: View {
                     }
                     Button("Memories", systemImage: "bookmark") { savingMemory = MemoryDraft(text: "") }
                     if ordinary, !isTemporary, capabilities?.privateContext == true,
-                       let reply = transcript?.messages.last(where: { $0.role == "assistant" }) {
+                       let reply = transcript?.messages.last(where: { $0.role == "assistant" && $0.watchAlert != true && $0.watchDraft != true }) {
                         Button("Memories used for latest reply", systemImage: "text.magnifyingglass") { inspectingContext = reply }
                     }
                     Button("Run briefing", systemImage: "sun.horizon", action: startBriefing)
@@ -843,9 +843,10 @@ struct Chat: View {
     }
 
     @ViewBuilder private func messageActions(_ message: Message) -> some View {
+        let watchEntry = message.watchDraft == true || message.watchAlert == true
         if !message.text.isEmpty {
             Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
-            if ordinary, !isTemporary {
+            if ordinary, !isTemporary, !watchEntry {
                 Button("Save to memories", systemImage: "bookmark") {
                     let source = id.flatMap { value in
                         capabilities?.privateContext == true ? MemorySource(conversationId: value, entryId: message.id) : nil
@@ -858,10 +859,10 @@ struct Chat: View {
                 composerFocused = true
             }
         }
-        if ordinary, !isTemporary, capabilities?.privateContext == true, message.role == "assistant" {
+        if ordinary, !isTemporary, !watchEntry, capabilities?.privateContext == true, message.role == "assistant" {
             Button("Why did 66 remember this?", systemImage: "bookmark") { inspectingContext = message }
         }
-        if controlsEnabled, !isTemporary {
+        if controlsEnabled, !isTemporary, !watchEntry {
             Button("Branch here", systemImage: "arrow.triangle.branch") { revise("branch", message: message) }
                 .disabled(sending)
             if message.role == "user" {
@@ -871,7 +872,7 @@ struct Chat: View {
             }
         }
         if artifactEnabled, message.role == "assistant", !message.text.isEmpty,
-           message.skillOffer != true, message.routineDraft != true, message.skillDraft != true {
+           message.skillOffer != true, message.routineDraft != true, message.skillDraft != true, !watchEntry {
             Button("Save as draft", systemImage: "doc.text") { makingArtifact = ArtifactDraft(message: message, kind: "draft") }
             Button("Save as comparison", systemImage: "tablecells") { makingArtifact = ArtifactDraft(message: message, kind: "comparison") }
         }
@@ -1142,6 +1143,8 @@ private struct ChatRow: View {
             SkillDraftCard(api: api, conversation: conversation, entry: message.id)
         } else if message.routineDraft == true {
             RoutineDraftCard(api: api, conversation: conversation, entry: message.id, open: open)
+        } else if message.watchDraft == true {
+            WatchDraftCard(api: api, conversation: conversation, entry: message.id, open: open)
         } else {
             MarkdownText(text: message.text)
             if let label = completionLabel { Text(label).font(.caption).foregroundStyle(.secondary) }

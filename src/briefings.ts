@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  maxCalendarIdLength, maxCalendars, type BriefingRun, type CalendarPreferences, type GitHubPreferences,
+  maxCalendarIdLength, maxCalendars, type BriefingRun, type CalendarEvent, type CalendarPreferences, type CalendarResult, type GitHubPreferences,
 } from "../shared/contracts/briefing.ts";
 import type { BriefingActivity } from "../shared/contracts/activity.ts";
 import { briefingActivity } from "./briefing-activity.ts";
@@ -26,6 +26,30 @@ function agendaEvidence({ status, reason, events, conflictIds }: CompletedBriefi
 function reviewEvidence({ status, reason, reviews }: NonNullable<CompletedBriefing["github"]>) {
   return { status, reason, total: reviews.length, reviews: reviews.slice(0, 16).map(({ teams, ...review }) =>
     ({ ...review, teams: teams.slice(0, 3) })) };
+}
+
+function calendarChanges(before: CalendarResult, after: CalendarResult, sameZone: boolean) {
+  if (before.status === "unavailable" || after.status === "unavailable") {
+    return { status: "unavailable", reason: "The saved or live calendar is unavailable. Calendar changes could not be compared." };
+  }
+  const oldCalendarIds = new Set(before.coverage.map(({ calendarId }) => calendarId));
+  const complete = sameZone && before.status === "available" && after.status === "available" &&
+    oldCalendarIds.size === after.coverage.length && after.coverage.every(({ calendarId }) => oldCalendarIds.has(calendarId));
+  const old = new Map(before.events.map((event) => [event.id, event]));
+  const live = new Map(after.events.map((event) => [event.id, event]));
+  const eventEvidence = ({ title, start, end, allDay, url }: CalendarEvent) => ({ title, start, end, allDay, url });
+  type EventEvidence = ReturnType<typeof eventEvidence>;
+  const changes = after.events.flatMap<{ kind: string; before?: EventEvidence; after?: EventEvidence }>((event) => {
+    const previous = old.get(event.id);
+    if (!previous) return complete ? [{ kind: "added", after: eventEvidence(event) }] : [];
+    const moved = event.start !== previous.start || event.end !== previous.end || event.allDay !== previous.allDay;
+    if (!moved && event.title === previous.title) return [];
+    return [{ kind: moved ? "rescheduled" : "renamed", before: eventEvidence(previous), after: eventEvidence(event) }];
+  });
+  if (complete) changes.push(...before.events.filter(({ id }) => !live.has(id))
+    .map((event) => ({ kind: "no-longer-listed", before: eventEvidence(event) })));
+  return { status: complete ? "available" : "partial", changes: changes.slice(0, 24), total: changes.length,
+    ...(!complete && { reason: "Calendar coverage or settings differ. Missing events cannot be confirmed." }) };
 }
 
 const runLifetimeMs = 2 * githubCollectionTimeoutMs;
@@ -118,7 +142,7 @@ export function openBriefings(options: OpenOptions) {
   `);
   const readRun = database.prepare("SELECT value, gmail_grant_id FROM briefing_runs WHERE request_id = ?");
   const savedBriefing = database.prepare(`
-    SELECT value FROM briefing_runs WHERE json_extract(value, '$.status') = 'completed'
+    SELECT value, gmail_grant_id FROM briefing_runs WHERE json_extract(value, '$.status') = 'completed'
       AND ($date IS NULL OR json_extract(value, '$.date') = $date)
       AND ($name IS NULL OR coalesce(json_extract(value, '$.routineName'), $morning) = $name COLLATE NOCASE)
     ORDER BY requested_at DESC, rowid DESC LIMIT 1
@@ -445,17 +469,53 @@ export function openBriefings(options: OpenOptions) {
       if (run?.status === "completed" && run.conversationId === conversationId) return run;
       return undefined;
     },
-    async readChatSource({ source, date, query, messageId, routineName }: ChatSourceRequest, signal: AbortSignal) {
+    readWatchPullRequest(owner: string, repo: string, number: number, signal: AbortSignal) {
+      return github.readWatchPullRequest(githubPreferences().login, owner, repo, number, AbortSignal.any([stop.signal, signal]));
+    },
+    async readChatSource({ source, date, query, messageId, routineName, compare, pullRequest }: ChatSourceRequest, signal: AbortSignal) {
       const checkedAt = now().toISOString();
       const preferences = settings();
-      const current = { source, checkedAt, timeZone: preferences.timeZone };
+      const current = { source, evidence: "live", checkedAt, timeZone: preferences.timeZone };
       const scoped = AbortSignal.any([stop.signal, signal]);
-      if (source === "briefing") {
-        const row = savedBriefing.get({ date: date ?? null, name: routineName?.trim() || null, morning: morningBriefingName });
+      if (source === "briefing" || source === "briefing_changes") {
+        const comparison = source === "briefing_changes";
+        const row = savedBriefing.get({ date: date ?? (comparison ? briefingDate(checkedAt, preferences.timeZone) : null),
+          name: routineName?.trim() || (comparison ? morningBriefingName : null), morning: morningBriefingName });
         const run = row && visibleRun(row.value);
-        if (run?.status !== "completed") return { source, status: "unavailable", reason: "No matching saved briefing." };
-        return { source, status: run.status, date: run.date, timeZone: run.timeZone, requestedAt: run.requestedAt,
-          name: run.routineName ?? morningBriefingName, summary: run.summary?.status === "ready" ? run.summary.text.slice(0, 3000) : undefined,
+        if (!row || run?.status !== "completed") return { source, status: "unavailable", reason: "No matching saved briefing." };
+        const baseline = { evidence: "snapshot", date: run.date, timeZone: run.timeZone, requestedAt: run.requestedAt,
+          name: run.routineName ?? morningBriefingName, link: `/chat/${run.conversationId}` };
+        if (comparison) {
+          if (!compare?.length) return { source, status: "unavailable", reason: "Specify which sources to compare." };
+          const [calendar, gmail] = await Promise.all([
+            compare.includes("calendar") && collectAgenda(google.calendar, preferences, run.date, checkedAt, scoped),
+            compare.includes("gmail") && (async () => {
+              const grant = google.gmail.grantId();
+              const before = run.gmail;
+              if (!grant || row.gmail_grant_id !== grant || before?.status === "unavailable" || !before) {
+                return { status: "unavailable", reason: "There is no comparable Gmail snapshot for the current connection." };
+              }
+              if (before.query !== gmailQuery()) return { status: "unavailable", reason: "The Gmail query changed after the briefing." };
+              const live = await collectGmail(google.gmail, before.query, scoped);
+              if (grant !== google.gmail.grantId() || live.status === "unavailable") {
+                return { status: "unavailable", reason: "Live Gmail was unavailable. Mail changes could not be checked." };
+              }
+              const known = new Set(before.candidates.map(({ id }) => id));
+              const newer = live.candidates.filter(({ id, receivedAt }) =>
+                !known.has(id) && receivedAt && Date.parse(receivedAt) > Date.parse(run.requestedAt));
+              const status = before.status === "available" && live.status === "available" ? "available" : "partial";
+              return { status, newer, ...(status === "partial" && { reason: "Gmail search results had incomplete coverage." }) };
+            })(),
+          ]);
+          const agenda = calendar ? calendarChanges(run.calendar, calendar, run.timeZone === preferences.timeZone) : undefined;
+          const mail = gmail || undefined;
+          const statuses = [agenda?.status, mail?.status].filter(Boolean);
+          const status = statuses.every((value) => value === "available") ? "available"
+            : statuses.every((value) => value === "unavailable") ? "unavailable" : "partial";
+          return { ...current, status, baseline, calendar: agenda, gmail: mail };
+        }
+        return { source, status: run.status, ...baseline,
+          summary: run.summary?.status === "ready" ? run.summary.text.slice(0, 3000) : undefined,
           calendar: agendaEvidence(run.calendar), gmail: run.gmail && { status: run.gmail.status, candidates: run.gmail.candidates },
           github: run.github && reviewEvidence(run.github), web: run.web?.map(({ url, status, title }) => ({ url, status, title })) };
       }
@@ -465,6 +525,15 @@ export function openBriefings(options: OpenOptions) {
         return { ...current, date: day, ...agendaEvidence(agenda) };
       }
       if (source === "github") return { ...current, ...reviewEvidence(await github.collect(githubPreferences(), scoped)) };
+      if (source === "github_checks") {
+        if (!pullRequest) return { ...current, status: "unavailable", reason: "Specify the pull request repository and number." };
+        const { owner, repo, number } = pullRequest;
+        const checks = await github.readWatchPullRequest(githubPreferences().login, owner, repo, number, scoped);
+        if (checks.kind === "unavailable") return { ...current, status: "unavailable", reason: checks.reason };
+        if (!checks.checks.length) return { ...current, status: "unavailable", url: checks.url, reason: "GitHub listed no checks for this commit." };
+        return { ...current, status: "available", pullRequest, head: checks.head,
+          checks: checks.checks.slice(0, 32), total: checks.checks.length, url: checks.url };
+      }
       const grant = google.gmail.grantId();
       if (!grant) return { ...current, status: "unavailable", reason: "connect" };
       const data = messageId ? { messageId, excerpt: await gmailReplyExcerpt(google.gmail, messageId, scoped) }

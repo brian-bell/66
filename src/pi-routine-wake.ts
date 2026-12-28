@@ -2,17 +2,20 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, defineExtension, defineTask, type Conversation, type Harness, type TaskId } from "@earendil-works/pi-durable";
 import { sameRoutineWake, type RoutineWake } from "./routine-dispatch.ts";
 
-const CurrentRoutineWake = defineDoc<{ taskId: number | null; wake: RoutineWake | null }>({
-  kind: "66.routine-wake",
-  scope: "session",
-  version: 1,
-  initial: () => ({ taskId: null, wake: null }),
-  checkpointWhen: () => true,
-});
+function wakeRecord(kind: string) {
+  return defineDoc<{ taskId: number | null; wake: RoutineWake | null }>({
+    kind,
+    scope: "session",
+    version: 1,
+    initial: () => ({ taskId: null, wake: null }),
+    checkpointWhen: () => true,
+  });
+}
 
-export function createRoutineWakeExtension(onWake: (wake: RoutineWake) => void) {
+export function createRoutineWakeExtension(onWake: (wake: RoutineWake) => void, kind: "routine" | "watch" = "routine") {
+  const currentWake = wakeRecord(`66.${kind}-wake`);
   const task = defineTask<RoutineWake, { phase: "wait" } | { phase: "wake" }, null>({
-    name: "66.occurrence-wake",
+    name: kind === "routine" ? "66.occurrence-wake" : "66.watch-occurrence-wake",
     version: 1,
     initial: () => ({ phase: "wait" }),
     phases: {
@@ -26,10 +29,10 @@ export function createRoutineWakeExtension(onWake: (wake: RoutineWake) => void) 
   });
 
   return {
-    extension: defineExtension({ name: "66-routine-wake", tasks: [task] }),
+    extension: defineExtension({ name: `66-${kind}-wake`, tasks: [task] }),
     async arm(harness: Harness, root: Conversation, wake: RoutineWake | null) {
       const replaced = await root.commit(async (tx) => {
-        const current = await tx.doc(CurrentRoutineWake);
+        const current = await tx.doc(currentWake);
         const previous = current.taskId as TaskId | null;
         if (!previous && !wake) return null;
         if (previous && wake && sameRoutineWake(current.wake, wake)) {

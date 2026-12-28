@@ -49,6 +49,8 @@ For Gmail, enable the Gmail API in the same project and use **Connections → Co
 
 For GitHub, register a private GitHub App under your personal account. Disable the webhook and grant **Pull requests: Read-only**. Choose the repositories the installation can access. Generate its private key and store it outside the repository in a file readable by the service account. Set `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY_PATH` in the service environment, restart 66, and enter your login under **Connections → GitHub**. Each briefing discovers the repositories the app can access under that account. Use the GitHub App installation settings to change repository access. [Install your GitHub App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)
 
+Pull request check watches also need **Checks: Read-only** and **Commit statuses: Read-only**. Review and accept the permission update on the existing installation. The watch preview shows a coverage gap if the app cannot read either check feed. [Check runs](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) · [Commit statuses](https://docs.github.com/en/rest/commits/statuses#list-commit-statuses-for-a-reference)
+
 ## Model usage and billing
 
 **Activity → Model usage** shows request counts, reported tokens, and Cloudflare’s estimated cost by model and purpose. For a custom interval, the authenticated `GET /api/model-usage` accepts `from` and `to` as ISO timestamps with offsets (`from` inclusive, `to` exclusive). Activity’s preset dates follow the briefing time zone.

@@ -19,6 +19,7 @@ import { Briefing, briefingLabel } from "../briefing/Briefing.tsx";
 import { SkillDraftCard } from "../skills/SkillDraftCard.tsx";
 import { SkillRun, SkillRunProgress } from "../skills/SkillRun.tsx";
 import { SkillRunCard } from "../skills/SkillRunCard.tsx";
+import { WatchDraftCard } from "../watches/WatchDraftCard.tsx";
 import { Reply } from "./Reply.tsx";
 import { ReplyActivity } from "./ReplyActivity.tsx";
 import { RetrievedContext } from "./MemoryDetails.tsx";
@@ -58,6 +59,7 @@ const Message = memo(function Message({ message, threadId, remember, actions, co
         : message.skillDraft && threadId !== undefined ? <SkillDraftCard threadId={threadId} entryId={message.id} />
         : message.skillReport ? <SkillRun {...message.skillReport} />
         : message.routineDraft && threadId !== undefined ? <RoutineDraftCard threadId={threadId} entryId={message.id} />
+        : message.watchDraft && threadId !== undefined ? <WatchDraftCard threadId={threadId} entryId={message.id} />
         : message.role === "user" ? <div className="plain-text">{message.text}</div> : <Reply text={message.text} />}
       {control && <small className="muted">{control === "applied" ? "Correction applied" : "Queued message sent"}</small>}
       {message.incomplete && <small className="muted">{message.completion === "stopped" ? "Stopped reply"
@@ -407,12 +409,12 @@ function Chat({ thread, linkedBriefingId, sourceEntryId, mode = thread?.mode, pr
           <ol aria-label="Conversation" className="messages">
             {visibleTranscript?.messages.map((message) => {
               const status = controls?.items.find(({ entryId }) => entryId === message.id)?.status;
-              const hasActions = threadId !== undefined && (capabilities?.conversationControls || capabilities?.artifacts);
+              const hasActions = threadId !== undefined && !message.watchAlert && (capabilities?.conversationControls || capabilities?.artifacts);
               return <Message key={message.id} message={message} threadId={threadId}
                 control={status === "applied" || status === "sent" ? status : undefined}
-                remember={thread?.kind || temporary ? undefined : setRemembering}
+                remember={thread?.kind || temporary || message.watchAlert ? undefined : setRemembering}
                 actions={hasActions ? <MessageActions message={message} busy={busy || revision.isPending || saveArtifact.isPending}
-                  context={capabilities?.privateContext && message.role === "assistant" && !message.skillOffer && !message.skillDraft && !message.routineDraft
+                  context={capabilities?.privateContext && message.role === "assistant" && !message.skillOffer && !message.skillDraft && !message.routineDraft && !message.watchDraft
                     ? <RetrievedContext threadId={threadId} entryId={message.id} /> : undefined}
                   quote={() => {
                     const quoted = message.text.split("\n").map((line) => `> ${line}`).join("\n");

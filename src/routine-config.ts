@@ -26,7 +26,7 @@ export function orderedRoutineSchedule(schedule: Schedule): Schedule {
   return { localTime: schedule.localTime, weekdays: [...schedule.weekdays].sort((a, b) => a - b) };
 }
 
-function validTimeZone(zone: string) {
+export function validTimeZone(zone: string) {
   if (!/^[A-Za-z][A-Za-z0-9_+/-]{0,99}$/.test(zone)) return false;
   try {
     Temporal.Instant.fromEpochMilliseconds(0).toZonedDateTimeISO(zone);
@@ -36,15 +36,19 @@ function validTimeZone(zone: string) {
   }
 }
 
+export function validRoutineSchedule(schedule: Schedule | undefined): schedule is Schedule {
+  return Boolean(schedule && typeof schedule.localTime === "string" && new RegExp(scheduleTimePattern).test(schedule.localTime) &&
+    Array.isArray(schedule.weekdays) && schedule.weekdays.length &&
+    schedule.weekdays.every((day) => Number.isInteger(day) && day >= 1 && day <= 7) &&
+    new Set(schedule.weekdays).size === schedule.weekdays.length);
+}
+
 export function normalizeRoutineConfiguration(input: unknown, defaultTimeZone?: string): RoutineConfiguration | undefined {
   if (!input || typeof input !== "object") return;
   const { name, timeZone, schedule, sourceIds, instructions, webSources = [] } = input as Partial<RoutineConfiguration>;
   const zone = typeof timeZone === "string" ? timeZone.trim() : timeZone === undefined ? defaultTimeZone : undefined;
   if (typeof name !== "string" || !name.trim() || name.length > routineNameLimit ||
-    !zone || !validTimeZone(zone) || !schedule || typeof schedule.localTime !== "string" ||
-    !new RegExp(scheduleTimePattern).test(schedule.localTime) || !Array.isArray(schedule.weekdays) ||
-    !schedule.weekdays.length || schedule.weekdays.some((day) => !Number.isInteger(day) || day < 1 || day > 7) ||
-    new Set(schedule.weekdays).size !== schedule.weekdays.length || !Array.isArray(sourceIds) || sourceIds.some((source) => !briefingSourceIds.includes(source)) || new Set(sourceIds).size !== sourceIds.length ||
+    !zone || !validTimeZone(zone) || !validRoutineSchedule(schedule) || !Array.isArray(sourceIds) || sourceIds.some((source) => !briefingSourceIds.includes(source)) || new Set(sourceIds).size !== sourceIds.length ||
     (instructions !== undefined && (typeof instructions !== "string" || instructions.length > maxRoutineInstructions)) ||
     !Array.isArray(webSources) || webSources.length > maxRoutineWebSources || (!sourceIds.length && !webSources.length)) return;
   const urls = webSources.map((source) => routineSourceUrl(source?.url));

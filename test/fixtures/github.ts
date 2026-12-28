@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { writeFileSync } from "node:fs";
 
-type FixtureOptions = { pages?: string[][]; failedPage?: number };
+type FixtureOptions = { pages?: string[][]; failedPage?: number; watch?: "available" | "missing-checks" | "moving-head" };
+export const watchFixtureHead = "f".repeat(40);
 
 export function gitHubFixture(privateKeyPath: string, calls: string[] = [], discovery: FixtureOptions = {}) {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   writeFileSync(privateKeyPath, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
   const appId = "123456";
   let tokens = 0;
+  let watched = 0;
 
   function checkJwt(token: string) {
     const [header, payload, signature, ...extra] = token.split(".");
@@ -45,14 +47,32 @@ export function gitHubFixture(privateKeyPath: string, calls: string[] = [], disc
     if (path === "/app/installations/42/access_tokens") {
       assert.equal(options?.method, "POST");
       checkJwt(token);
-      assert.deepEqual(JSON.parse(String(options?.body)), { permissions: { pull_requests: "read" } });
+      assert.deepEqual(JSON.parse(String(options?.body)), discovery.watch
+        ? { permissions: { pull_requests: "read", checks: "read", statuses: "read" }, repositories: ["app"] }
+        : { permissions: { pull_requests: "read" } });
       return Response.json({ token: `fixture-installation-${++tokens}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
     }
 
     assert.equal(options?.method, "GET");
     assert.match(token, /^fixture-installation-\d+$/);
+    if (discovery.watch && path === "/repos/owner/app/pulls/7") {
+      const head = ++watched > 1 && discovery.watch === "moving-head" ? "e".repeat(40) : watchFixtureHead;
+      return Response.json({ state: "open", head: { sha: head } });
+    }
     const page = Number(url.searchParams.get("page"));
     assert.ok(page >= 1);
+    if (discovery.watch && path === `/repos/owner/app/commits/${watchFixtureHead}/check-runs`) {
+      assert.equal(url.searchParams.get("filter"), "latest");
+      if (discovery.watch === "missing-checks") return Response.json({}, { status: 403 });
+      return Response.json({ check_runs: page === 1 ? [
+        { name: "Build", status: "completed", conclusion: "failure" },
+        { name: "Lint", status: "completed", conclusion: "skipped" },
+      ] : [{ name: "Simulator", status: "in_progress" }] }, { headers: pageHeaders(url, page, 2) });
+    }
+    if (discovery.watch && path === `/repos/owner/app/commits/${watchFixtureHead}/statuses`) {
+      return Response.json(page === 1 ? [{ context: "deploy preview", state: "success" }] :
+        [{ context: "deploy preview", state: "failure" }], { headers: pageHeaders(url, page, 2) });
+    }
     if (path === "/installation/repositories") {
       const pages = discovery.pages ?? [["owner/app", "other/foreign"], ["owner/missing"]];
       if (page === discovery.failedPage) return Response.json({}, { status: 429, headers: { "Retry-After": "60" } });

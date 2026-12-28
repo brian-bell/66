@@ -23,6 +23,7 @@
 		F5110F0493C6CAAAB7573E1E /* TransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879C53865EEE4DE3D3C4D445 /* TransportTests.swift */; };
 		264CC2F727182BAEC838715B /* ChatFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69E3CE02BF1194FCE3779600 /* ChatFiles.swift */; };
 		1713C292F699A23415240B83 /* ChatOutputs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AB8A3108C521588228D4E7C /* ChatOutputs.swift */; };
+		2F67D46D4B5BA804E9D337BD /* Watches.swift in Sources */ = {isa = PBXBuildFile; fileRef = B430F21520A2435290AF59B2 /* Watches.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -62,6 +63,7 @@
 		F1F45BC7F531570A66A707C6 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		69E3CE02BF1194FCE3779600 /* ChatFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatFiles.swift; sourceTree = "<group>"; };
 		7AB8A3108C521588228D4E7C /* ChatOutputs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatOutputs.swift; sourceTree = "<group>"; };
+		B430F21520A2435290AF59B2 /* Watches.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Watches.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -81,6 +83,7 @@
 				DAC93C752A6D87D6F086AB7A /* Routines.swift */,
 				BADC55736C5C4F334C4B1BC5 /* Session.swift */,
 				4D5783F752194A08485376BF /* Settings.swift */,
+				B430F21520A2435290AF59B2 /* Watches.swift */,
 			);
 			path = 66;
 			sourceTree = "<group>";
@@ -269,6 +272,7 @@
 				87014E99D43681E60D6E5BE7 /* Chat.swift in Sources */,
 				E82414BF1E6145462BA01E96 /* ChatCards.swift in Sources */,
 				1713C292F699A23415240B83 /* ChatOutputs.swift in Sources */,
+				2F67D46D4B5BA804E9D337BD /* Watches.swift in Sources */,
 				264CC2F727182BAEC838715B /* ChatFiles.swift in Sources */,
 				0F353B5592DCEA59198E2CD2 /* MarkdownText.swift in Sources */,
 				9A3403517E1322054A3A77AD /* Models.swift in Sources */,
@@ -300,7 +304,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = Tint;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				INFOPLIST_FILE = "Debug-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = 66;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -480,7 +484,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = Tint;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				INFOPLIST_FILE = "Release-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = 66;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

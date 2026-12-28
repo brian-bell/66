@@ -28,6 +28,11 @@ import { morningBriefingId } from "../shared/contracts/routine.ts";
 import { routineDraftResult } from "./routine-draft.ts";
 import { registerRoutineDraftRoutes } from "./routine-draft-routes.ts";
 import { registerRoutineRoutes } from "./routine-routes.ts";
+import { registerWatchRoutes } from "./watch-routes.ts";
+import { WatchAlertEntry, watchDraftResult } from "./watch-draft.ts";
+import type { Watches } from "./watches.ts";
+import { literalMarkdown } from "./skills/research.ts";
+import { routineSourceUrl } from "../shared/contracts/routine-web.ts";
 import { registerWeb } from "./web.ts";
 import { skillDraftResult } from "./skills/drafting.ts";
 import { skillOffer } from "./skills/invoking.ts";
@@ -38,7 +43,7 @@ import { usageRange, type ModelUsageStore } from "./model-usage.ts";
 
 export const host = "127.0.0.1";
 
-type ChatOptions = { session: PiSession; ownerToken: string; developmentOrigin?: string; briefings?: Briefings;
+type ChatOptions = { session: PiSession; ownerToken: string; developmentOrigin?: string; briefings?: Briefings; watches?: Watches;
   modelUsage?: ModelUsageStore; closeUsage?: () => Promise<void>; usageClock?: () => number };
 type ThreadParams = { threadId: string };
 export type ResolveThread = (request: FastifyRequest<{ Params: ThreadParams }>) =>
@@ -66,6 +71,12 @@ function transcript(view: Pick<ConversationView, "entries" | "before">, isSkill:
     if (SkillAnswer.is(entry)) {
       return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillReport: entry.data }];
     }
+    if (WatchAlertEntry.is(entry)) {
+      const url = routineSourceUrl(entry.data.url);
+      return [{ id: entry.id, role: "assistant", incomplete: false, watchAlert: true,
+        text: literalMarkdown(entry.data.text) + (url ? ` [Source](<${url}>)` : "") }];
+    }
+    if (watchDraftResult(entry)) return [{ id: entry.id, role: "assistant", text: "", incomplete: false, watchDraft: true }];
     if (isSkill && entry.kind === "pi.assistant") return [];
     if (skillOffer(entry)) return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillOffer: true }];
     if (skillDraftResult(entry)) return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillDraft: true }];
@@ -127,12 +138,13 @@ function progress(view: ConversationView, isChat: boolean): Progress {
   const tool = live?.tools?.find((item) => item.status === "running");
   const source = tool?.details;
   const personal = source === "calendar" ? "Checking your calendar" : source === "gmail" ? "Reading Gmail"
-    : source === "github" ? "Checking GitHub reviews" : source === "briefing" ? "Reading your briefing" : "Checking connected sources";
+    : source === "github" ? "Checking GitHub reviews" : source === "github_checks" ? "Checking pull request status" : source === "briefing" ? "Reading your briefing"
+    : source === "briefing_changes" ? "Comparing saved and live sources" : "Checking connected sources";
   const labels: Record<string, string> = {
     read_personal_source: personal, lookup_web: "Reading public sources",
     read_research_report: "Reading a saved report",
     search_previous_chats: "Searching earlier chats", search_routine_web: "Finding routine sources",
-    run_skill: "Preparing a research brief", draft_briefing_routine: "Drafting a routine",
+    run_skill: "Preparing a research brief", draft_briefing_routine: "Drafting a routine", draft_watch: "Drafting a watch",
   };
   const activity = live?.compactions?.some((item) => item.blocking) ? "Summarizing earlier messages"
     : live?.generation?.retry ? "Retrying connection"
@@ -148,7 +160,7 @@ function progress(view: ConversationView, isChat: boolean): Progress {
   };
 }
 
-function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin, briefings, modelUsage, closeUsage,
+function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin, briefings, watches, modelUsage, closeUsage,
   usageClock = Date.now }: ChatOptions,
   localOrigin: string, httpsOrigin?: URL) {
   const expected = digest(ownerToken);
@@ -158,7 +170,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   });
   app.addHook("onClose", async () => {
     try {
-      await briefings?.close();
+      try { await watches?.close(); } finally { await briefings?.close(); }
     } finally {
       try { await session.close(); } finally { await closeUsage?.(); }
     }
@@ -187,7 +199,8 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
     return id === undefined ? undefined : session.getThread(id);
   };
 
-  app.get("/api/chat/capabilities", () => session.capabilities);
+  app.get("/api/chat/capabilities", () => ({ ...session.capabilities, ...(watches && { watches: true }) }));
+  if (watches) registerWatchRoutes(app, watches, session, findThread);
   registerChatContextRoutes(app, session, jsonRequest);
 
   app.get("/api/settings/profile", () => session.readOwnerProfile());

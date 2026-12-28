@@ -6,12 +6,17 @@ import {
   maxGitHubTeams, type GitHubCoverage, type GitHubPreferences, type GitHubResult, type GitHubReview,
   type GitHubSettings,
 } from "../shared/contracts/briefing.ts";
+import type { WatchPullRequest } from "../shared/contracts/watch.ts";
 
 const githubApi = "https://api.github.com";
 const parallelRepositoryReads = 4;
 const renewalBufferMs = 60_000;
 const loginPattern = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i;
 const namePattern = /^[a-z\d_.-]{1,100}$/i;
+const commitPattern = /^[a-f\d]{40}$/i;
+const readPermissions = { pull_requests: "read" } as const;
+const checkPermissions = { ...readPermissions, checks: "read", statuses: "read" } as const;
+const maximumCheckPages = 10;
 
 type Failure = NonNullable<GitHubCoverage["reason"]>;
 type Installation = { id?: number; account?: { login?: string; type?: string } };
@@ -24,6 +29,10 @@ type Pull = {
   requested_reviewers?: { login?: string }[] | null;
   requested_teams?: { slug?: string; organization?: { login?: string } }[] | null;
 };
+type LivePull = { state?: string; head?: { sha?: string } };
+type CheckRun = { name?: string; status?: string; conclusion?: string | null; app?: { slug?: string } };
+type CommitStatus = { context?: string; state?: string };
+type WatchCheck = Extract<WatchPullRequest, { kind: "available" }>["checks"][number];
 
 export const defaultGitHubPreferences: GitHubPreferences = { login: "", teams: [] };
 
@@ -144,10 +153,11 @@ export function openGitHub(credentials?: GitHubCredentials, fetchRequest = globa
     return id;
   }
 
-  async function mint(installation: number, signal: AbortSignal) {
+  async function mint(installation: number, signal: AbortSignal,
+    permissions: typeof readPermissions | typeof checkPermissions, repository?: string) {
     if (!key) throw new GitHubFailure("credentials");
     const response = await request(`/app/installations/${installation}/access_tokens`, appJwt(appId, key), signal, {
-      permissions: { pull_requests: "read" },
+      permissions, ...(repository && { repositories: [repository] }),
     });
     if (!response.ok) return responseFailure(response);
     const { token, expires_at } = await response.json() as { token?: string; expires_at?: string };
@@ -156,12 +166,13 @@ export function openGitHub(credentials?: GitHubCredentials, fetchRequest = globa
     return { value: token, expiresAt };
   }
 
-  function forInstallation(installation: number, signal: AbortSignal) {
+  function forInstallation(installation: number, signal: AbortSignal,
+    permissions: typeof readPermissions | typeof checkPermissions = readPermissions, repository?: string) {
     let saved: Token | undefined;
     let pending: Promise<Token> | undefined;
     async function access(rejected?: string) {
       if (saved && saved.value !== rejected && saved.expiresAt > Date.now() + renewalBufferMs) return saved.value;
-      pending ??= mint(installation, signal).then((token) => { saved = token; return token; })
+      pending ??= mint(installation, signal, permissions, repository).then((token) => { saved = token; return token; })
         .finally(() => { pending = undefined; });
       return (await pending).value;
     }
@@ -175,6 +186,72 @@ export function openGitHub(credentials?: GitHubCredentials, fetchRequest = globa
   }
 
   type InstallationGet = ReturnType<typeof forInstallation>;
+
+  async function checkPages<T, S>(get: InstallationGet, path: string, items: (response: T) => S[] | undefined) {
+    const results: S[] = [];
+    for (let page = 1; page <= maximumCheckPages; page++) {
+      const response = await get(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+      if (!response.ok) await responseFailure(response);
+      const batch = items(await response.json() as T);
+      if (!Array.isArray(batch)) throw new GitHubFailure("unavailable");
+      results.push(...batch);
+      if (!nextPage(response)) return results;
+    }
+    throw new GitHubFailure("unavailable");
+  }
+
+  async function readWatchPullRequest(login: string, owner: string, repo: string, number: number, signal: AbortSignal): Promise<WatchPullRequest> {
+    if (!validSlug(`${owner}/${repo}`) || !Number.isSafeInteger(number) || number <= 0 || !login ||
+        owner.toLowerCase() !== login.toLowerCase()) {
+      return { kind: "unavailable", reason: "This repository is outside the configured GitHub App account." };
+    }
+    if (credentialsStatus !== "configured") return { kind: "unavailable", reason: "Connect the GitHub App to read pull request checks." };
+    const path = `/repos/${owner}/${repo}`;
+    const url = `https://github.com/${owner}/${repo}/pull/${number}/checks`;
+    try {
+      const get = forInstallation(await userInstallation(login.toLowerCase(), signal), signal, checkPermissions, repo);
+      async function pull() {
+        const response = await get(`${path}/pulls/${number}`);
+        if (!response.ok) await responseFailure(response);
+        return await response.json() as LivePull;
+      }
+      const first = await pull();
+      const head = first.head?.sha;
+      if (first.state === "closed") return { kind: "unavailable", reason: "The pull request is closed." };
+      if (first.state !== "open" || !head || !commitPattern.test(head)) throw new GitHubFailure("unavailable");
+      const [runs, statuses] = await Promise.all([
+        checkPages<{ check_runs?: CheckRun[] }, CheckRun>(get, `${path}/commits/${head}/check-runs?filter=latest`, (data) => data.check_runs),
+        checkPages<CommitStatus[], CommitStatus>(get, `${path}/commits/${head}/statuses`, (data) => data),
+      ]);
+      const latest = await pull();
+      if (latest.state !== "open" || latest.head?.sha !== head) {
+        return { kind: "unavailable", reason: "The pull request changed during the check. The last complete result remains the baseline." };
+      }
+      const checks: WatchCheck[] = [];
+      for (const run of runs) {
+        if (typeof run.name !== "string" || !run.name.trim() || typeof run.status !== "string") throw new GitHubFailure("unavailable");
+        if (run.status === "completed" && (run.conclusion === "neutral" || run.conclusion === "skipped")) continue;
+        const failed = ["failure", "timed_out", "startup_failure", "action_required", "stale"].includes(run.conclusion ?? "");
+        const status = run.status !== "completed" ? "pending" : failed ? "failed" : run.conclusion === "success" ? "passed" : "pending";
+        checks.push({ name: run.name.trim().slice(0, 160), status, url });
+      }
+      const contexts = new Set<string>();
+      for (const { context, state } of statuses) {
+        if (typeof context !== "string" || !context.trim() || !["success", "failure", "error", "pending"].includes(state ?? "")) {
+          throw new GitHubFailure("unavailable");
+        }
+        if (contexts.has(context)) continue;
+        contexts.add(context);
+        checks.push({ name: context.trim().slice(0, 160), status: state === "success" ? "passed" : state === "pending" ? "pending" : "failed", url });
+      }
+      return { kind: "available", head, checks, url };
+    } catch (error) {
+      const reason = failure(error, signal);
+      return { kind: "unavailable", reason: reason === "permissions" || reason === "installation"
+        ? "The GitHub App needs access to this repository and read permissions for Pull requests, Checks, and Commit statuses."
+        : reason === "rate_limited" ? "GitHub rate limited the check." : "GitHub checks could not be read completely." };
+    }
+  }
 
   async function discover(get: InstallationGet, login: string, signal: AbortSignal) {
     const repositories = new Map<string, string>();
@@ -227,6 +304,7 @@ export function openGitHub(credentials?: GitHubCredentials, fetchRequest = globa
 
   return {
     status: credentialsStatus,
+    readWatchPullRequest,
     async collect({ login, teams }: GitHubPreferences, signal: AbortSignal): Promise<GitHubResult> {
       if (credentialsStatus !== "configured" || !login) {
         return { status: "unavailable", reason: credentialsStatus === "invalid" ? "credentials" : "setup", coverage: [], reviews: [] };

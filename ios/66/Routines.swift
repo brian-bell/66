@@ -360,7 +360,7 @@ private struct SourceControls: View {
     }
 }
 
-private struct ScheduleControls: View {
+struct ScheduleControls: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @Binding var schedule: Schedule
     var timeZone: String? = nil

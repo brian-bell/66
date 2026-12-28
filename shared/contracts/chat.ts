@@ -17,7 +17,7 @@ export function parseConversationId(value: string) {
 }
 
 export type ChatImage = { mimeType: "image/png" | "image/jpeg"; data: string };
-export type ChatCapabilities = { images: boolean; reasoning: boolean; web: boolean; files?: boolean; artifacts?: boolean; conversationControls?: true; privateContext?: true };
+export type ChatCapabilities = { images: boolean; reasoning: boolean; web: boolean; files?: boolean; artifacts?: boolean; conversationControls?: true; privateContext?: true; watches?: true };
 export type MemorySource = { conversationId: number; entryId: number };
 export type CreateMemory = {
   text: string;
@@ -77,6 +77,8 @@ export type ChatMessage = {
   parts?: ChatParts;
   briefing?: BriefingReference;
   routineDraft?: true;
+  watchDraft?: true;
+  watchAlert?: true;
   skillOffer?: true;
   skillDraft?: true;
   skillReport?: { report: SkillReport; initial: boolean };

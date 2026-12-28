@@ -13,21 +13,25 @@ import { calendarNow, googleCredentials } from "./fixtures/google-calendar.ts";
 import { gitHubFixture } from "./fixtures/github.ts";
 import { gmailFixtureExcerpt, googleFixture } from "./fixtures/gmail.ts";
 
-const use = (name: string, args: Record<string, string>) =>
+const use = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
   fauxAssistantMessage(fauxToolCall(name, args, { id: crypto.randomUUID() }), { stopReason: "toolUse" });
 const personal = (source: string, args: Record<string, string> = {}) => use("read_personal_source", { source, ...args });
 
-async function setup(t: TestContext, web: SkillWeb = {}, withGitHub = false) {
+async function setup(t: TestContext, web: SkillWeb = {}, withGitHub = false, fixture: {
+  now?: () => Date;
+  override?: (url: URL) => Response | undefined;
+  githubWatch?: "available" | "missing-checks";
+} = {}) {
   const folder = await mkdtemp(join(tmpdir(), "66-chat-sources-"));
   const redirectUri = "http://127.0.0.1:3066";
   const requests: string[] = [];
   const verified: string[] = [];
   const google = googleFixture(redirectUri, requests);
-  const github = withGitHub ? gitHubFixture(join(folder, "github.pem")) : undefined;
+  const github = withGitHub ? gitHubFixture(join(folder, "github.pem"), [], { watch: fixture.githubWatch }) : undefined;
   const service = openBriefings({ path: join(folder, "host.sqlite"), keyPath: join(folder, "oauth.key"),
-    redirectUri, now: calendarNow, google: googleCredentials, github: github?.credentials,
-    fetch: (input, options) => github && new URL(String(input)).hostname === "api.github.com"
-      ? github.fetch(input, options) : google(input, options) });
+    redirectUri, now: fixture.now ?? calendarNow, google: googleCredentials, github: github?.credentials,
+    fetch: async (input, options) => fixture.override?.(new URL(String(input))) ??
+      (github && new URL(String(input)).hostname === "api.github.com" ? github.fetch(input, options) : google(input, options)) });
   if (github) service.saveGitHubSettings({ login: "owner", teams: ["owner/front-end"] });
   service.saveSettings({ calendarIds: ["primary"], timeZone: "America/New_York" });
   const models = createModels();
@@ -79,6 +83,55 @@ test("ordinary chat checks connected sources, selects a Gmail result and disting
   assert.equal(service.list(10).length, 1);
 });
 
+test("changes since the morning briefing cite the saved and live times without inferring no mail changes", async (t) => {
+  let live = false;
+  const { service, faux, run, connect } = await setup(t, {}, false, {
+    now: () => new Date(live ? "2026-03-08T13:30:00Z" : "2026-03-08T12:00:00Z"),
+    override(url) {
+      if (url.hostname === "www.googleapis.com" && url.pathname.endsWith("/events")) {
+        return Response.json({ items: [{
+          id: "design", summary: "Design review", htmlLink: "https://calendar.google.com/calendar/event?eid=design",
+          start: { dateTime: live ? "2026-03-08T14:00:00Z" : "2026-03-08T15:00:00Z" },
+          end: { dateTime: live ? "2026-03-08T14:30:00Z" : "2026-03-08T15:30:00Z" },
+        }] });
+      }
+      if (live && url.hostname === "gmail.googleapis.com") return Response.json({}, { status: 403 });
+    },
+  });
+  await connect();
+  const saved = crypto.randomUUID();
+  service.start(saved, 10);
+  for (let attempt = 0; attempt < 100 && !service.completedRun(10, saved); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(service.completedRun(10, saved));
+  live = true;
+  let evidence: Record<string, unknown> | undefined;
+  faux.setResponses([
+    use("read_personal_source", { source: "briefing_changes", compare: ["calendar", "gmail"] }),
+    ({ messages }) => {
+      const result = messages.findLast((message) => message.role === "toolResult");
+      const item = result?.role === "toolResult" && result.content.find(({ type }) => type === "text");
+      if (item && item.type === "text") evidence = JSON.parse(item.text).untrustedEvidence;
+      return fauxAssistantMessage("Design review moved from 11 to 10. Live mail coverage is unavailable.");
+    },
+  ]);
+  await run("What changed since my morning briefing? Check calendar and mail.");
+  assert.ok(evidence);
+  assert.equal(evidence.evidence, "live");
+  assert.equal(evidence.status, "partial");
+  assert.equal(evidence.checkedAt, "2026-03-08T13:30:00.000Z");
+  assert.deepEqual(evidence.baseline, { evidence: "snapshot", date: "2026-03-08", requestedAt: "2026-03-08T12:00:00.000Z",
+    timeZone: "America/New_York", name: "Morning briefing", link: "/chat/10" });
+  const url = "https://calendar.google.com/calendar/event?eid=design";
+  assert.deepEqual(evidence.calendar, { status: "available", total: 1, changes: [{
+    kind: "rescheduled",
+    before: { title: "Design review", start: "2026-03-08T15:00:00.000Z", end: "2026-03-08T15:30:00.000Z", allDay: false, url },
+    after: { title: "Design review", start: "2026-03-08T14:00:00.000Z", end: "2026-03-08T14:30:00.000Z", allDay: false, url },
+  }] });
+  assert.deepEqual(evidence.gmail, { status: "unavailable", reason: "Live Gmail was unavailable. Mail changes could not be checked." });
+});
+
 test("ordinary web lookup reads pages for citations, ignores snippets and excludes blocked URLs", async (t) => {
   const reads: string[] = [];
   const searches: string[] = [];
@@ -104,6 +157,23 @@ test("ordinary web lookup reads pages for citations, ignores snippets and exclud
   assert.deepEqual(reads, [page, "https://failed.org/"]);
   assert.ok(input.includes("Offline sync was added.") && input.includes(page));
   assert.doesNotMatch(input, /Misleading claim|127\.0\.0\.1/);
+});
+
+test("chat reads live pull request checks with timestamp and a source link", async (t) => {
+  const { faux, run } = await setup(t, {}, true, { githubWatch: "available" });
+  let evidence: unknown;
+  faux.setResponses([
+    use("read_personal_source", { source: "github_checks", pullRequest: { owner: "owner", repo: "app", number: 7 } }),
+    ({ messages }) => {
+      const result = messages.findLast((message) => message.role === "toolResult");
+      const item = result?.role === "toolResult" && result.content.find(({ type }) => type === "text");
+      if (item && item.type === "text") evidence = JSON.parse(item.text).untrustedEvidence;
+      return fauxAssistantMessage("Build failed. Simulator is still pending.");
+    },
+  ]);
+  await run("Which checks failed on owner/app PR #7?");
+  assert.match(JSON.stringify(evidence), /"evidence":"live".*"checkedAt":"2026-03-08T14:00:00.000Z"/);
+  assert.match(JSON.stringify(evidence), /"name":"Build","status":"failed","url":"https:\/\/github.com\/owner\/app\/pull\/7\/checks"/);
 });
 
 test("private tool data cannot become public queries or routine verification URLs, and arbitrary mail IDs fail closed", async (t) => {
