@@ -49,12 +49,17 @@ const gateway = createGateway(settings, async (url, options) => {
   const verifyFindings = body.messages[0].content.includes("Verify extracted evidence");
   const verifyReport = body.messages[0].content.includes("Audit this draft research report");
   const verification = verifyFindings || verifyReport;
-  assert.equal(body.max_completion_tokens, verification ? 300 : extraction ? 2_000 : body.messages[0].content.includes("No more tool calls.") ? 4_000 : 16_384);
+  const lookupPlanning = body.messages[0].content.includes("Plan an ordinary public web lookup");
+  assert.equal(body.max_completion_tokens, lookupPlanning ? 512 : verification ? 300 : extraction ? 2_000 : body.messages[0].content.includes("No more tool calls.") ? 4_000 : 16_384);
+  if (lookupPlanning) {
+    assert.equal(structured.ownerMessage, "Look up Node.js 24 LTS release schedule");
+    assert.equal(body.tools, undefined);
+  }
   const tools = new Set<string>(body.tools?.map(({ function: { name } }: { function: { name: string } }) => name));
   const inResearch = tools.has("read_page");
   const skillCall = question === steerPrompt ? { name: "read_personal_source", args: { source: "calendar", date: "2031-05-07" } }
     : question === "Check my calendar for today." ? { name: "read_personal_source", args: { source: "calendar" } }
-    : question === "Look up Node.js 24 LTS release schedule" ? { name: "lookup_web", args: { query: "Node.js 24 LTS release schedule" } }
+    : question === "Look up Node.js 24 LTS release schedule" ? { name: "lookup_web", args: {} }
     : watchDraftCall(question) ?? skillDraftCall(question, body.messages[0].content);
   if (skillCall?.name === "lookup_web") quickLookup = true;
   const evidence = structured?.untrustedEvidence;
@@ -90,7 +95,7 @@ const gateway = createGateway(settings, async (url, options) => {
   if (extraction && structured.question !== nflQuestion) assert.equal(structured.untrustedPage, scheduleExcerpt);
   if (inResearch) assert.deepEqual([...tools].sort(), ["plan_research", "read_page", "web_search"]);
   const followUp = !extraction && !verification && typeof structured?.question === "string" && !structured.untrustedEvidence;
-  const summary = !drafting && !extraction && !verification && !followUp && structured?.date;
+  const summary = !drafting && !extraction && !verification && !lookupPlanning && !followUp && structured?.date;
   const webResults = typeof question === "string" && question.includes('"untrustedSearchResults"');
   const purpose = drafting ? "reply-suggestion" : extraction || verification || inResearch ? "skill"
     : followUp ? "briefing-question" : summary ? "briefing-summary" : webResults ? "routine-draft" : "chat";
@@ -136,6 +141,7 @@ const gateway = createGateway(settings, async (url, options) => {
       : `[Daily sync](${evidence.events.find(({ title }: { title: string }) => title === "Daily sync").url}) overlaps Design review.`
     : parentFollowUp || evidence?.pages ? `Support ends on [April 30, 2028](${scheduleUrl}).`
     : question === meteredQuestion ? "2, 3, 5"
+    : lookupPlanning ? JSON.stringify({ query: "Node.js 24 LTS release schedule" })
     : verifyFindings ? JSON.stringify({ supported: structured.findings.map((_: unknown, index: number) => index) })
     : verifyReport ? JSON.stringify({ supported: true })
     : extraction ? structured.question === nflQuestion ? nflExtract(structured.untrustedPage) : scheduleExtract
@@ -153,7 +159,7 @@ const gateway = createGateway(settings, async (url, options) => {
     : Array.isArray(question) && question.some((part) => part.type === "image_url") ? "Image received"
     : body.reasoning_effort === "high" ? "High effort received"
     : "Completed reply";
-  if (!summary) process.send?.({ question: followUp ? structured.question : question });
+  if (!summary && !lookupPlanning) process.send?.({ question: followUp ? structured.question : question });
 
   const chunk = (delta: Record<string, unknown>, finish_reason: "stop" | "length" | "tool_calls" | null = null) => "data: " + JSON.stringify({
     id: "test-response", model: modelId, choices: [{ index: 0, delta, finish_reason }],

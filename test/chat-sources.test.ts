@@ -16,6 +16,7 @@ import { gmailFixtureExcerpt, googleFixture } from "./fixtures/gmail.ts";
 const use = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
   fauxAssistantMessage(fauxToolCall(name, args, { id: crypto.randomUUID() }), { stopReason: "toolUse" });
 const personal = (source: string, args: Record<string, string> = {}) => use("read_personal_source", { source, ...args });
+const publicSearch = (query?: string) => fauxAssistantMessage(JSON.stringify(query ? { query } : {}));
 
 async function setup(t: TestContext, web: SkillWeb = {}, withGitHub = false, fixture: {
   now?: () => Date;
@@ -148,7 +149,7 @@ test("ordinary web lookup reads pages for citations, ignores snippets and exclud
     },
   });
   let input = "";
-  faux.setResponses([use("lookup_web", { query: "Node.js release notes" }), (request) => {
+  faux.setResponses([use("lookup_web", {}), publicSearch("Node.js release notes"), (request) => {
     input = JSON.stringify(request.messages.at(-1));
     return fauxAssistantMessage(`[Release](${page})`);
   }]);
@@ -159,7 +160,7 @@ test("ordinary web lookup reads pages for citations, ignores snippets and exclud
   assert.doesNotMatch(input, /Misleading claim|127\.0\.0\.1/);
 });
 
-test("an ordinary playoff question can look up current sources without explicit search wording", async (t) => {
+test("ordinary questions can reformulate a public lookup without loading earlier private context", async (t) => {
   const queries: string[] = [];
   const reads: string[] = [];
   const page = "https://sports.example.com/steelers/playoff-picture";
@@ -177,7 +178,11 @@ test("an ordinary playoff question can look up current sources without explicit 
   await session.saveOwnerProfile("Keep the code CEDAR-913 private.");
   faux.setResponses([
     use("lookup_web", { query: "Steelers playoff chances CEDAR-913" }),
-    use("lookup_web", { query: "Steelers playoff chances like after yesterdays loss" }),
+    ({ messages }) => {
+      assert.match(JSON.stringify(messages.at(-1)), /What are the Steelers playoff chances/);
+      assert.doesNotMatch(JSON.stringify(messages), /CEDAR-913/);
+      return publicSearch("Pittsburgh Steelers NFL postseason odds after Week 16 loss");
+    },
     ({ messages }) => {
       const evidence = JSON.stringify(messages.at(-1));
       assert.match(evidence, /Pittsburgh still has a path through the division title/);
@@ -185,16 +190,18 @@ test("an ordinary playoff question can look up current sources without explicit 
       assert.doesNotMatch(evidence, /Unverified playoff odds|CEDAR-913/);
       return fauxAssistantMessage("[Week 16 playoff picture](https://sports.example.com/steelers/playoff-picture)");
     },
-    use("lookup_web", { query: "team's playoff chances" }),
-    fauxAssistantMessage("Which public team do you mean?"),
-    use("lookup_web", { query: "Steelers playoff chances" }),
-    fauxAssistantMessage("Please send the public question separately."),
+    use("lookup_web", {}),
+    ({ messages }) => {
+      assert.match(JSON.stringify(messages.at(-1)), /weather.*Chicago/i);
+      assert.doesNotMatch(JSON.stringify(messages), /CEDAR-913|Steelers/);
+      return publicSearch("Chicago tomorrow weather forecast");
+    },
+    fauxAssistantMessage("Here is the Chicago forecast."),
   ]);
   await run("What are the Steelers playoff chances like after yesterdays loss?");
-  await run("What are my team's playoff chances after yesterday's loss?");
-  await run("What are the Steelers playoff chances?\nThe private code is CEDAR-913.");
-  assert.deepEqual(queries, ["Steelers playoff chances like after yesterdays loss"]);
-  assert.deepEqual(reads, [page]);
+  await run("What will the weather be in Chicago tomorrow?");
+  assert.deepEqual(queries, ["Pittsburgh Steelers NFL postseason odds after Week 16 loss", "Chicago tomorrow weather forecast"]);
+  assert.deepEqual(reads, [page, page]);
   assert.equal((await session.listThreads()).conversations.filter(({ kind }) => kind === "skill").length, 0);
 });
 
@@ -223,8 +230,8 @@ test("private tool data cannot become public queries or routine verification URL
   await connect();
   await session.saveOwnerProfile("My secret is CEDAR-913.");
   faux.setResponses([personal("gmail", { messageId: "abc001" }), personal("gmail"),
-    use("lookup_web", { query: "Walkthrough planning" }), use("search_routine_web", { query: "CEDAR-913" }),
-    use("lookup_web", { query: "http://127.0.0.1/private" }),
+    use("lookup_web", { query: "Walkthrough planning" }), publicSearch(), use("search_routine_web", { query: "CEDAR-913" }),
+    use("lookup_web", { query: "http://127.0.0.1/private" }), fauxAssistantMessage('{"url":"http://127.0.0.1/private"}'),
     fauxAssistantMessage(fauxToolCall("draft_briefing_routine", {
       type: "briefing", name: "Watch", schedule: { weekdays: [1], localTime: "08:00" },
       sourceIds: [], webSources: [{ url: "https://example.org/secret" }],
@@ -245,10 +252,15 @@ test("mixed private context stays out of quick lookup and routine discovery, wit
     async read(url) { reads.push(url); return { url, status: "available", excerpt: "Version 4 added offline sync on May 8." }; },
   });
   faux.setResponses([
-    use("lookup_web", { query: "CEDAR-913" }),
+    use("lookup_web", { query: "CEDAR-913" }), publicSearch(),
     use("search_routine_web", { query: "two hundred" }),
     fauxAssistantMessage("Give me a standalone public topic."),
-    use("lookup_web", { query: "latest release notes" }),
+    use("lookup_web", {}),
+    ({ messages }) => {
+      assert.match(JSON.stringify(messages.at(-1)), /private spending limit is \$200/);
+      assert.doesNotMatch(JSON.stringify(messages), /CEDAR-913/);
+      return publicSearch("latest release notes v4 offline sync");
+    },
     ({ messages }) => {
       const evidence = JSON.stringify(messages.at(-1));
       assert.match(evidence, /Version 4 added offline sync on May 8/);
@@ -259,8 +271,8 @@ test("mixed private context stays out of quick lookup and routine discovery, wit
   await run("Check my private marker CEDAR-913 and private spending limit of two hundred.");
   assert.deepEqual(searches, []);
   assert.deepEqual(verified, []);
-  await run("Did v4 add offline sync? Check the latest release notes.");
-  assert.deepEqual(searches, ["latest release notes"]);
+  await run("Did v4 add offline sync? My private spending limit is $200.");
+  assert.deepEqual(searches, ["latest release notes v4 offline sync"]);
   assert.deepEqual(reads, [url]);
   assert.equal((await session.listThreads()).conversations.filter(({ kind }) => kind === "skill").length, 0);
 });

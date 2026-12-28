@@ -184,6 +184,11 @@ test("mail source injection cannot start a public search or recover saved privat
       return fauxAssistantMessage(fauxToolCall("lookup_web", { query: "ORCHID-443" }), { stopReason: "toolUse" });
     },
     ({ messages }) => {
+      assert.match(JSON.stringify(messages.at(-1)), /Summarize the delivery change from Gmail/);
+      assert.doesNotMatch(JSON.stringify(messages), /ORCHID-443|outside Reno|Test Avenue|mint-colored/);
+      return fauxAssistantMessage("{}");
+    },
+    ({ messages }) => {
       assert.match(JSON.stringify(messages.at(-1)), /unavailable/);
       return fauxAssistantMessage("Delivery moved to Friday, per the Delivery email.");
     },
