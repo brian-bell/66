@@ -21,7 +21,7 @@ export function Memories() {
   return (
     <section className="memories" aria-labelledby="memory-title">
       <h3 id="memory-title">Saved memories</h3>
-      <p id="memory-help" className="muted">Save preferences or decisions for 66 to use across chats. Forgetting a memory leaves past messages intact.</p>
+      <p id="memory-help" className="muted">Save preferences and decisions for future chats. Keep secrets out of memories. When 66 recognizes a draft request, it skips saved memories. Past messages can still contain private details, even after you forget a memory.</p>
       {isError && <p role="alert">Couldn’t load memories. <button type="button" onClick={() => void refetch()}>Try again</button></p>}
       {!isError && !data && <p role="status">Loading memories…</p>}
       {data && <>

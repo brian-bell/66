@@ -55,8 +55,25 @@ struct Progress: Decodable, Equatable {
     let historySummaryFailed: Bool?
     var activeSubmissionId: Int?
     var activity: String?
+    var effort: String?
     var stopped: Bool?
     static let idle = Self(status: .idle, partial: "", retrySubmissionId: nil, historySummaryFailed: nil)
+
+    var liveActivity: String? {
+        guard status == .running else { return nil }
+        if let activity, !activity.isEmpty { return activity }
+        return partial.isEmpty ? "Thinking…" : "Writing reply…"
+    }
+
+    var reasoningLabel: String? {
+        guard status == .running else { return nil }
+        switch effort {
+        case "low": return "Quick"
+        case "medium": return "Standard"
+        case "high": return "Deep"
+        default: return nil
+        }
+    }
 }
 enum ChatEvent { case update(Transcript?, Progress) }
 

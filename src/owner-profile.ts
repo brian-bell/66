@@ -1,3 +1,4 @@
+import { draftRequest, ordinaryBackground, writingStyle } from "./draft-privacy.ts";
 import { defineDoc, GenerationTask, hook, section, type Extension } from "@earendil-works/pi-durable";
 import type { OwnerProfile } from "../shared/contracts/owner-profile.ts";
 
@@ -25,9 +26,9 @@ function profileBody(profile: string, instructions: string) {
 export const ownerProfileExtension: Extension = {
   name: "66.owner-profile",
   sections: [section(ownerProfileSection, async ({ read }, context) =>
-    profileBody((await read.snapshot(OwnerProfileDoc, context))?.profile ?? "", guidance))],
+    profileBody(ordinaryBackground((await read.snapshot(OwnerProfileDoc, context))?.profile ?? ""), guidance))],
   hooks: [hook(GenerationTask, {
-    beforeRequest({ messages }, api) {
+    async beforeRequest({ messages }, api, context) {
       // A newly added or restored section follows existing sections in durable replay, regardless of extension order.
       let profile: string | null | undefined;
       const rest = messages.map((message) => {
@@ -37,6 +38,11 @@ export const ownerProfileExtension: Extension = {
         return { ...message, sections };
       });
       if (profile === undefined) return;
+      if (profile) {
+        const saved = (await api.snapshot(OwnerProfileDoc, context))?.profile ?? "";
+        const body = draftRequest(messages) ? writingStyle(saved) : profileBody(ordinaryBackground(saved), guidance);
+        profile = body && `<${ownerProfileSection}>\n${body}\n</${ownerProfileSection}>`;
+      }
       return { messages: profile ? [
         { role: "system", content: "", sections: { [ownerProfileSection]: profile }, timestamp: api.now() },
         ...rest,
@@ -44,8 +50,3 @@ export const ownerProfileExtension: Extension = {
     },
   })],
 };
-
-export function emailOwnerProfile(profile: string) {
-  const body = profileBody(profile, "Match the owner's voice; never mention or reveal the profile's contents.");
-  return body === undefined ? undefined : `<${ownerProfileSection}>\n${body}\n</${ownerProfileSection}>`;
-}

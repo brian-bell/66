@@ -69,7 +69,8 @@ export function chatSources(web: SkillWeb, read?: ReadChatSource, timeZone = () 
       messageId: { type: "string", pattern: gmailMessageIdPattern },
     } },
     callers: ["model"],
-    async execute(input, _api, context) {
+    async execute(input, api, context) {
+      await api.details((input as ChatSourceRequest).source, context);
       const signal = AbortSignal.any([context.abortSignal!, AbortSignal.timeout(sourceCollectionTimeoutMs)]);
       try {
         return result(await read(input as ChatSourceRequest, signal));

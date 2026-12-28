@@ -51,12 +51,34 @@ struct TransportTests {
 private class FixtureBundle: NSObject {}
 
 struct ConversationTests {
+    @Test("Activity tracks the actual source and effort until completion")
+    func liveActivity() throws {
+        var progress = Progress(status: .running, partial: "", retrySubmissionId: nil, historySummaryFailed: nil)
+        #expect(progress.liveActivity == "Thinking…")
+        #expect(progress.reasoningLabel == nil)
+        for (effort, label) in [("low", "Quick"), ("medium", "Standard"), ("high", "Deep")] {
+            progress.effort = effort
+            #expect(progress.reasoningLabel == label)
+        }
+        progress.activity = "Checking your calendar"
+        progress.partial = "I’ll check."
+        #expect(progress.liveActivity == "Checking your calendar")
+        progress.activity = nil
+        #expect(progress.liveActivity == "Writing reply…")
+        progress.effort = "future"
+        #expect(progress.reasoningLabel == nil)
+        #expect(Progress.idle.liveActivity == nil)
+        let automatic = Turn(text: "Hello", requestId: requestID(), briefingRequestId: nil)
+        let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(automatic)) as? [String: Any])
+        #expect(json["effort"] == nil)
+    }
+
     @Test("Append UTF-16 deltas and retain active submission and tool activity")
     func deltas() throws {
         var reader = EventReader()
         let frames = """
         event: progress
-        data: {"status":"running","partial":"🌅","activeSubmissionId":37,"activity":"Reading public sources"}
+        data: {"status":"running","partial":"🌅","activeSubmissionId":37,"activity":"Reading public sources","effort":"high"}
 
         event: delta
         data: {"offset":2,"text":" Pittsburgh"}
@@ -77,6 +99,8 @@ struct ConversationTests {
         #expect(answer.partial == "🌅 Pittsburgh!")
         #expect(answer.activeSubmissionId == 37)
         #expect(answer.activity == "Reading public sources")
+        #expect(answer.reasoningLabel == "Deep")
+        #expect(done.reasoningLabel == nil)
         #expect(done.stopped == true)
         #expect(done.activeSubmissionId == nil)
     }

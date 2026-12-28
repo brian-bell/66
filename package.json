@@ -16,7 +16,8 @@
     "mock": "npm --prefix mock run dev",
     "dev:api": "node --watch --env-file-if-exists=.env src/main.ts --web-dev",
     "dev:web": "npm run dev -w web",
-    "test:browser": "npm run build && playwright test"
+    "test:browser": "npm run build && playwright test",
+    "test:continuity": "node --env-file-if-exists=.env --test test/continuity-live.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.12.0",

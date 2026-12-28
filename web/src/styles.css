@@ -856,3 +856,25 @@ a.routine-card:hover { background: var(--surface-raised); }
 .message.user .save-memory { top: 0; right: 100%; }
 .message:is(:hover, :focus-within) .save-memory { opacity: 1; pointer-events: auto; }
 #save-memory [role="status"] { margin-block-end: 1rem; }
+
+.chat-tool.effort-toggle { width: auto; font-size: .8125rem; font-weight: 550; }
+.reply-activity {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .5rem .875rem .875rem;
+  color: var(--text-muted);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.reply-activity p { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: .125rem .75rem; min-width: 0; }
+.reply-activity p > :first-child { color: var(--text); font-weight: 550; overflow-wrap: anywhere; }
+.reply-effort { margin-inline-start: auto; }
+.reply-pulse { display: flex; align-items: center; gap: .1875rem; height: 1.125rem; }
+.reply-pulse i { width: .1875rem; height: .5rem; border-radius: 1rem; background: var(--accent); }
+.reply-pulse i:nth-child(2) { height: 1rem; animation-delay: -.8s; }
+.reply-pulse i:last-child { animation-delay: -.6s; }
+@media (prefers-reduced-motion: no-preference) {
+  .reply-pulse i { animation: reply-wave 1.2s ease-in-out infinite; }
+  @keyframes reply-wave { 50% { transform: scaleY(.4); opacity: .55; } }
+}

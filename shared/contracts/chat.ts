@@ -40,6 +40,7 @@ export type Progress = {
   partial: string;
   activeSubmissionId?: number;
   activity?: string;
+  effort?: "low" | "medium" | "high";
   stopped?: true;
   retrySubmissionId?: number;
   historySummaryFailed?: true;

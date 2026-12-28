@@ -355,6 +355,10 @@ struct BriefingCard: View {
                         if let gmail = run.gmail {
                             if gmail.status != "available" { coverage(gmail.reason) }
                             if gmail.candidates.isEmpty && gmail.status == "available" { Text("No matching messages.") }
+                            if !gmail.candidates.isEmpty {
+                                Label("Suggestions use the subject, email excerpt and general writing style. Review before sharing.",
+                                      systemImage: "lock").font(.footnote).foregroundStyle(.secondary)
+                            }
                             ForEach(gmail.candidates) { candidate in
                                 MailRow(api: api, requestID: requestID, message: candidate)
                             }

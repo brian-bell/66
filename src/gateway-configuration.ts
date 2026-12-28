@@ -17,7 +17,7 @@ export function gatewayConfiguration(env: NodeJS.ProcessEnv): GatewaySettings {
   const modelId = required("GATEWAY_MODEL", /^(?:@cf\/)?[a-z\d._-]+\/[a-z\d._:-]+$/i);
   const api = env.GATEWAY_API || undefined;
   if (api !== undefined && api !== "responses" && api !== "completions") throw new Error("Invalid GATEWAY_API");
-  const contextWindow = Number(env.GATEWAY_CONTEXT_WINDOW || (modelId === "openai/gpt-6.3-astra" ? 128_000 : 16_384));
+  const contextWindow = Number(env.GATEWAY_CONTEXT_WINDOW || (["openai/gpt-6.1-terra", "openai/gpt-6.3-astra"].includes(modelId) ? 128_000 : 16_384));
   if (!Number.isSafeInteger(contextWindow) || contextWindow < 16_384) {
     throw new Error("GATEWAY_CONTEXT_WINDOW must be an integer of at least 16384");
   }

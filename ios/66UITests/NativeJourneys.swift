@@ -223,11 +223,15 @@ import XCTest
         app.buttons["Done"].tap()
         send("Show streamed reply", in: app)
         awaitElement(app.staticTexts["Streaming Markdown"])
+        let activity = app.descendants(matching: .any)["live-activity"].firstMatch
+        awaitElement(activity)
         let stop = app.buttons["Stop"]
         awaitEnabled(stop)
         stop.tap()
         awaitElement(app.staticTexts["Reply stopped."])
+        XCTAssertFalse(activity.exists)
         app.buttons["Message options"].tap()
+        awaitElement(element("Automatic", app))
         element("Think harder", app).tap()
         send("Compare both approaches", in: app)
         awaitElement(app.staticTexts["High effort received"], in: app)

@@ -31,7 +31,7 @@ function ReplySuggestion({ requestId, candidate }: { requestId: string; candidat
   return (
     <details className="gmail-suggestion">
       <summary>Reply suggestion</summary>
-      <p className="muted">Generating a suggestion sends an excerpt of this email to your configured AI model.</p>
+      <p className="muted">Your AI model gets the subject, an email excerpt and general writing preferences. Your full profile and saved memories stay out of this request. Review the reply before sharing.</p>
       {suggest.isSuccess ? (
         <div className="connection-form">
           <label htmlFor={id}>Suggested reply</label>

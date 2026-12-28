@@ -598,6 +598,7 @@ test("briefs Calendar, Gmail, and GitHub and generates an editable reply only on
   expect(service.questions).toEqual([]);
 
   await candidate.getByText("Reply suggestion", { exact: true }).click();
+  await expect(candidate.getByText(/full profile and saved memories/)).toBeVisible();
   await candidate.getByRole("button", { name: "Generate reply suggestion" }).click();
   const suggestion = candidate.getByLabel("Suggested reply");
   await expect(suggestion).toHaveValue(gmailFixtureReply);
@@ -1053,9 +1054,11 @@ test("stops a live reply and keeps a correction ready to send", async ({ page, s
   await input.fill("Second question");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Partial reply")).toBeVisible();
+  await expect(page.getByText("Writing reply")).toBeVisible();
   await input.fill("Only the short version");
   await page.getByRole("button", { name: "Stop reply" }).click();
   await expect(page.getByText("Reply stopped.")).toBeVisible();
+  await expect(page.getByText("Writing reply")).toHaveCount(0);
   await expect(input).toHaveValue("Only the short version");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Completed reply")).toBeVisible();
@@ -1084,6 +1087,66 @@ test("saves a memory across reloads and forgets it after confirmation", async ({
 
 test.describe("Multimodal chat", () => {
   test.use({ multimodal: true });
+  test("uses high effort for one reply and resumes automatic reasoning after reload", async ({ page, service }) => {
+    await page.goto(service.url);
+    const input = page.getByRole("textbox", { name: "Message", exact: true });
+    const send = page.getByRole("button", { name: "Send message" });
+    const effort = page.getByRole("button", { name: "Think harder" });
+    await effort.click();
+    await input.fill("Show streamed reply");
+    await send.click();
+    await expect(page.getByRole("status").getByText("Deep", { exact: true })).toBeVisible();
+    await expect(effort).toHaveText("Auto");
+    await page.reload();
+    await expect(page.getByRole("status").getByText("Deep", { exact: true })).toBeVisible();
+    service.releaseReply();
+    await expect(page.locator(".markdown code")).toHaveText("example()");
+    await input.fill("Second question");
+    await send.click();
+    await expect(page.getByText("Standard", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Stop reply" }).click();
+    await expect(page.getByText("Standard", { exact: true })).toHaveCount(0);
+  });
+
+  test("shows live source and effort changes separately from the next draft", async ({ page, service }, testInfo) => {
+    await page.addInitScript(() => {
+      const original = window.fetch;
+      window.fetch = (url, options) => {
+        if (!String(url).endsWith("/events")) return original(url, options);
+        const stream = new ReadableStream({
+          start(controller) {
+            const send = (event: string, data: unknown) =>
+              controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+            send("transcript", { messages: [{ id: 1, role: "user", text: "Check my day", incomplete: false }], earlier: false });
+            send("progress", { status: "running", activeSubmissionId: 7, partial: "", effort: "medium" });
+            window.addEventListener("test-progress", (event) => send("progress", (event as CustomEvent).detail),
+              { signal: options?.signal ?? undefined });
+          },
+        });
+        return Promise.resolve(new Response(stream, { headers: { "Content-Type": "text/event-stream" } }));
+      };
+    });
+    if (testInfo.project.name === "phone") await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(service.url);
+    const status = page.getByRole("status").filter({ hasText: "Standard" });
+    await expect(status).toContainText("Thinking");
+    const effort = page.getByRole("button", { name: "Think harder" });
+    await effort.click();
+    await expect(effort).toHaveText("Deep");
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("test-progress", {
+      detail: { status: "running", activeSubmissionId: 7, partial: "", activity: "Checking your calendar", effort: "medium" },
+    })));
+    await expect(status).toContainText("Checking your calendar");
+    await expect(status).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath("reply-activity.png") });
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("test-progress", {
+      detail: { status: "idle", partial: "" },
+    })));
+    await expect(page.getByText("Checking your calendar")).toHaveCount(0);
+    await expect(effort).toHaveText("Deep");
+  });
+
   test("previews an image, requests high effort, and echoes exactly one pending message", async ({ page, service }, testInfo) => {
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xw1sAAAAASUVORK5CYII=";
     if (testInfo.project.name === "phone") await page.setViewportSize({ width: 320, height: 640 });
@@ -1096,7 +1159,10 @@ test.describe("Multimodal chat", () => {
     const file = page.locator('input[type="file"]');
     await file.setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
     await expect(page.getByRole("img", { name: "Image preview" })).toBeVisible();
-    await page.getByRole("button", { name: "Think harder" }).click();
+    const effort = page.getByRole("button", { name: "Think harder" });
+    await expect(effort).toHaveText("Auto");
+    await effort.click();
+    await expect(effort).toHaveText("Deep");
     await page.getByRole("textbox", { name: "Message", exact: true }).fill("What do you see?");
     await page.screenshot({ path: testInfo.outputPath("attachment.png") });
     expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
@@ -1104,6 +1170,7 @@ test.describe("Multimodal chat", () => {
     await page.getByRole("button", { name: "Send message" }).click();
     expect((await request).postDataJSON()).toMatchObject({ image: { data: png, mimeType: "image/png" }, effort: "high" });
     await expect(page.getByRole("img", { name: "Attached image" })).toHaveCount(1);
+    await expect(page.getByText("Sending message…")).toBeInViewport();
     hold.resolve();
     await expect(page.getByText("Couldn’t send the message. Try again.")).toBeVisible();
     await expect(page.getByRole("img", { name: "Attached image" })).toHaveCount(0);
@@ -1113,7 +1180,8 @@ test.describe("Multimodal chat", () => {
     const send = page.getByRole("button", { name: "Send message" });
     await send.click();
     await expect(page.getByText("High effort received")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Think harder" })).toHaveAttribute("aria-pressed", "false");
+    await expect(effort).toHaveAttribute("aria-pressed", "false");
+    await expect(effort).toHaveText("Auto");
     await file.setInputFiles({ name: "sample.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
     await expect(page.getByRole("img", { name: "Image preview" })).toBeVisible();
     await page.reload();
@@ -1178,6 +1246,7 @@ test("saves an edited memory directly from a message", async ({ page, service },
   }
   const editor = dialog.getByRole("textbox", { name: "Memory" });
   await expect(editor).toHaveValue(text);
+  await expect(editor).toHaveAccessibleDescription(/Remove secrets/);
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
   await message.click();

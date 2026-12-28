@@ -26,6 +26,7 @@ import { skillDrafting, skillDrafts } from "./skills/drafting.ts";
 import { invoking } from "./skills/invoking.ts";
 import { skillRunner } from "./skills/runner.ts";
 import { seedSkills } from "./skills/store.ts";
+import { chatEffort } from "./chat-effort.ts";
 import { chatCompactionRecovery } from "./chat-compaction.ts";
 import { chatSources, type ReadChatSource } from "./chat-sources.ts";
 import { chatMemory, InternalBriefing, memoryStore } from "./chat-memory.ts";
@@ -88,7 +89,7 @@ async function interruptedInput(tx: Tx, live: LiveState | undefined) {
   }
 }
 
-function openThread(harness: Harness, conversation: Conversation, model: ModelRef,
+function openThread(harness: Harness, conversation: Conversation, model: ModelRef, reasoning: boolean,
   followUps: ReturnType<typeof briefingFollowUps>, web: RoutineWeb, skills: ReturnType<typeof skillRunner>,
   skillInvoking: ReturnType<typeof invoking>, sources: ReturnType<typeof chatSources>, drafting?: ReturnType<typeof routineDrafting>) {
   async function readRoutineDraft(entryId: number) {
@@ -158,7 +159,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
       }
       const id = await conversation.commit(async (tx) => {
         if (isChat && !await tx.submissionByRequest(conversation.id, requestId)) {
-          await configure(tx, conversation.id, { thinkingLevel: options?.effort ?? null });
+          await configure(tx, conversation.id, { thinkingLevel: reasoning ? chatEffort(content, options) : null });
         }
         return conversation.admit(tx, {
           type: "input", requestId, whenBusy: "reject",
@@ -330,13 +331,14 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
         return (await generate(`briefing-summary-unprofiled:${run.requestId}`, false)).text;
       };
 
+      const reasoning = models.getModel(model.provider, model.modelId)?.reasoning ?? false;
       return {
-        ...openThread(harness, root, model, followUps, web, skills, skillInvoking, sources, drafting),
+        ...openThread(harness, root, model, reasoning, followUps, web, skills, skillInvoking, sources, drafting),
         skills,
         ...memoryStore(harness),
         capabilities: {
           images: models.getModel(model.provider, model.modelId)?.input.includes("image") ?? false,
-          reasoning: models.getModel(model.provider, model.modelId)?.reasoning ?? false,
+          reasoning,
           web: !!skillWeb.search,
         },
         resume: () => harness.resume(),
@@ -346,7 +348,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           const record = await harness.commit((tx) => tx.conversation(id as ConversationId), context);
           if (!record || record.owner || record.parent || await harness.snapshot(InternalBriefing, record.id, context)) return undefined;
           const conversation = await harness.conversation(record.id, context);
-          return conversation && openThread(harness, conversation, model, followUps, web, skills, skillInvoking, sources, drafting);
+          return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, drafting);
         },
         async listThreads(): Promise<ConversationList> {
           const conversations: ConversationSummary[] = [];

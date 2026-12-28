@@ -44,7 +44,7 @@ export function OwnerProfile() {
       <div className="chat-content profile-settings">
         <h2>Settings</h2>
         <h3>About you</h3>
-        <p id="profile-help" className="muted">66 reads this before every chat reply and uses it for email reply suggestions.</p>
+        <p id="profile-help" className="muted">66 uses your profile to personalize chats. Gmail reply suggestions use only general writing preferences from it.</p>
         {!data && (isError
           ? <p role="alert">Couldn’t load your profile. <button type="button" onClick={() => void refetch()}>Try again</button></p>
           : <p role="status">Loading profile…</p>)}

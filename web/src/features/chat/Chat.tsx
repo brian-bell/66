@@ -14,6 +14,7 @@ import { SkillDraftCard } from "../skills/SkillDraftCard.tsx";
 import { SkillRun, SkillRunProgress } from "../skills/SkillRun.tsx";
 import { SkillRunCard } from "../skills/SkillRunCard.tsx";
 import { Reply } from "./Reply.tsx";
+import { ReplyActivity } from "./ReplyActivity.tsx";
 import { SaveMemory } from "./SaveMemory.tsx";
 import { RoutineDraftCard } from "./RoutineDraftCard.tsx";
 import { imageSource, readImage } from "./image.ts";
@@ -55,7 +56,7 @@ const Message = memo(function Message({ message, threadId, remember }: {
 
 const progressLabels = {
   idle: "",
-  running: "66 is replying…",
+  running: "",
   interrupted: "Reply interrupted by a restart.",
   failed: "66 couldn’t finish the reply. Send a message to try again.",
 };
@@ -151,19 +152,18 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
     && !(retry.isSuccess && retry.variables.submissionId === retryId);
   const connecting = threadId !== undefined && connection === "connecting";
   const reconnecting = threadId !== undefined && connection === "reconnecting";
+  const showActivity = !connecting && !reconnecting && (submit.isPending || acknowledged || progress.status === "running");
   const replyStatus = progress.historySummaryFailed
     ? "66 couldn’t summarize this chat. Send a message to continue. Your history stays, but 66 may use less of it."
-    : progress.stopped ? "Reply stopped." : progress.activity || progressLabels[progress.status];
+    : progress.stopped ? "Reply stopped." : progressLabels[progress.status];
   const status = connecting ? "Connecting to chat…"
     : reconnecting ? "Connection lost. Reconnecting…"
-    : submit.isPending ? "Sending…"
-    : stopping ? "Stopping…"
     : stop.isError && stop.variables.submissionId === active ? "Couldn’t stop the reply. Try again."
     : attach.isPending ? "Opening image…"
     : retry.isPending ? "Retrying…"
     : retryUnavailable ? "That reply can no longer be retried."
     : retryError ? "Couldn’t confirm the retry."
-    : notice || (acknowledged ? "Message accepted…" : replyStatus || (draft.effort ? "High effort" : ""));
+    : notice || (showActivity ? "" : replyStatus);
   const statusTone = reconnecting || notice || (!retry.isPending && (progress.status === "interrupted" || progress.status === "failed"))
     ? "attention" : connecting || submit.isPending || retry.isPending || busy ? "working" : undefined;
   const empty = !echo && !isBriefing && !isSkill && !progress.partial && (threadId === undefined || transcript?.messages.length === 0);
@@ -290,6 +290,7 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
             }
             setAwayFromLatest(false);
           }}><ArrowDown /> Jump to latest</button>}
+          {showActivity && <ReplyActivity progress={progress} sending={submit.isPending} stopping={stopping} />}
           <form className="composer" onSubmit={send}
             onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
             onDrop={(event) => {
@@ -372,10 +373,11 @@ function Chat({ thread, linkedBriefingId }: { thread?: ConversationSummary; link
                   }
                 }}
               />
-              {capabilities?.reasoning && <button type="button" aria-label="Think harder" aria-pressed={draft.effort === "high"}
-                title="Think harder about this message" className="composer-action chat-tool" disabled={submit.isPending}
+              {capabilities?.reasoning && <button type="button" aria-label={draft.effort ? "Think harder · Deep" : "Think harder · Auto"} aria-pressed={draft.effort === "high"}
+                title={draft.effort ? "Switch back to automatic reasoning" : "Reasoning adjusts automatically. Use high effort for this message."}
+                className="composer-action chat-tool effort-toggle" disabled={submit.isPending}
                 onClick={() => setDraft({ ...draft, effort: draft.effort ? undefined : "high", pending: undefined })}>
-                <Brain />
+                <Brain /> {draft.effort ? "Deep" : "Auto"}
               </button>}
               {threadId !== undefined && active !== undefined ? (
                 <button type="button" className="send" aria-label="Stop reply" title="Stop reply" disabled={stopping}

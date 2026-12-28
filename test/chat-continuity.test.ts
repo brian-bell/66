@@ -9,6 +9,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
+import { chatEffort } from "../src/chat-effort.ts";
 import { buildApp } from "../src/app.ts";
 import { gatewayConfiguration } from "../src/gateway-configuration.ts";
 import { createGateway } from "../src/gateway.ts";
@@ -20,7 +21,7 @@ const host = "127.0.0.1:3066";
 const headers = { host, authorization: "Bearer " + ownerToken, origin: "http://" + host };
 const settings = { accountId: "a".repeat(32), gatewayId: "testing", token: "test-only",
   modelId: "openai/gpt-6.3-astra", contextWindow: 128_000 };
-const image = { mimeType: "image/png",
+const image = { mimeType: "image/png" as const,
   data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lT8AAAAASUVORK5CYII=" };
 
 async function scratch(t: TestContext) {
@@ -29,10 +30,22 @@ async function scratch(t: TestContext) {
   return join(path, "pi.sqlite");
 }
 
+test("adaptive effort conserves simple turns and escalates compound work", () => {
+  assert.equal(chatEffort("Text Sam I'm outside."), "low");
+  assert.equal(chatEffort("Thanks!", { effort: "high" }), "high");
+  assert.equal(chatEffort("Thanks!"), "low");
+  assert.equal(chatEffort("Translate the caption", { image }), "medium");
+  assert.equal(chatEffort("Compare these two plots", { image }), "high");
+  assert.equal(chatEffort("What changed since lunch?"), "medium");
+  assert.equal(chatEffort("Plan a route with these constraints"), "high");
+  assert.equal(chatEffort("Rewrite the proof and debug my reasoning"), "high");
+});
+
 test("model defaults respect explicit deployments and reject malformed overrides", () => {
   const env = { CLOUDFLARE_ACCOUNT_ID: settings.accountId, CLOUDFLARE_GATEWAY_ID: settings.gatewayId,
     CLOUDFLARE_API_TOKEN: settings.token, GATEWAY_MODEL: settings.modelId };
   assert.equal(gatewayConfiguration(env).contextWindow, settings.contextWindow);
+  assert.equal(gatewayConfiguration({ ...env, GATEWAY_MODEL: "openai/gpt-6.1-terra" }).contextWindow, 128_000);
   for (const override of [{ GATEWAY_IMAGES: "yes" }, { GATEWAY_REASONING: "false " }, { GATEWAY_OUTPUT_TOKENS: "0" },
     { GATEWAY_OUTPUT_TOKENS: "200000" }, { GATEWAY_API: "custom" }, { GATEWAY_MODEL: "" }]) {
     assert.throws(() => gatewayConfiguration({ ...env, ...override }));
@@ -113,6 +126,14 @@ test("Responses transports a photo, effort, tools and stateless reasoning throug
   assert.match(JSON.stringify(result.output), /recentMatches/);
   assert.equal(calls[2]?.body.reasoning.effort, "medium");
   assert.match(JSON.stringify(calls[2]?.body.input), /private-provider-state/);
+  const requestId = randomUUID();
+  assert.equal((await post({ text: "Thanks!", requestId })).statusCode, 202);
+  await history(6);
+  assert.equal(calls[3]?.body.reasoning.effort, "low");
+  assert.equal((await post({ requestId, effort: "high" })).statusCode, 202);
+  assert.equal((await post({ text: "Debug this code" })).statusCode, 202);
+  await history(8);
+  assert.equal(calls[4]?.body.reasoning.effort, "high");
   const archive = await app.inject({ url: base + "/export", headers });
   assert.doesNotMatch(archive.body, /private-provider-state/);
   assert.match(archive.body, /I see a pixel/);
@@ -137,8 +158,9 @@ test("memories survive restart, stay owner-only and can be forgotten while chat 
     assert.equal((await save()).statusCode, 200);
     assert.equal((await save()).json().memories.length, 1);
     assert.equal((await original.inject({ method: "POST", url, headers, payload: { text: " " } })).statusCode, 400);
-    faux.setResponses([fauxAssistantMessage("Use SQLite for portability."), fauxAssistantMessage("Juniper internal marker")]);
+    faux.setResponses([fauxAssistantMessage("Use SQLite for portability."), fauxAssistantMessage("Updated."), fauxAssistantMessage("Juniper internal marker")]);
     await (await old.submit("Which storage engine for Juniper?", "old")).wait(BACKGROUND_CONTEXT);
+    await (await old.submit("Correction, use Postgres. Confidential code CANARY-1234.", "edit")).wait(BACKGROUND_CONTEXT);
     await old.summarizeBriefing({
       status: "completed", date: "2026-12-26", requestedAt: "2026-12-26T12:00:00Z", timeZone: "UTC",
       conversationId: 99, requestId: randomUUID(), calendar: { status: "available", coverage: [], events: [], conflictIds: [] },
@@ -169,7 +191,8 @@ test("memories survive restart, stay owner-only and can be forgotten while chat 
   assert.ok(prompt.includes(text));
   assert.match(evidence, /SQLite for portability/);
   assert.ok(!evidence.includes(text));
-  assert.doesNotMatch(evidence, /internal marker/);
+  assert.match(evidence, /Correction, use Postgres/);
+  assert.doesNotMatch(evidence, /internal marker|CANARY-1234/);
   const remove = { method: "DELETE" as const, url: url + "/" + saved.id };
   assert.equal((await app.inject({ ...remove, headers: { host, authorization: headers.authorization } })).statusCode, 403);
   assert.deepEqual((await app.inject({ ...remove, headers })).json(), { memories: [] });
@@ -183,7 +206,7 @@ test("memories survive restart, stay owner-only and can be forgotten while chat 
 
 test("two clients rejoin the same partial, stop only its submission, and receive a durable partial", { timeout: 20_000 }, async (t) => {
   const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
-  const gateway = createGateway({ ...settings, modelId: "test/streaming" }, async (_, options) =>
+  const gateway = createGateway({ ...settings, modelId: "test/streaming", reasoning: true }, async (_, options) =>
     new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         started.resolve(controller);
@@ -233,14 +256,14 @@ test("two clients rejoin the same partial, stop only its submission, and receive
       id: "test", choices: [{ index: 0, delta: { content }, finish_reason: null }],
     }) + "\n\n"));
   }
-  await client("progress", (data) => data.activeSubmissionId === submissionId);
+  assert.equal((await client("progress", (data) => data.activeSubmissionId === submissionId)).effort, "medium");
   write("🌱");
   const first = await client("delta", () => true);
   assert.deepEqual(first, { offset: 0, text: "🌱" });
   write(" seedlings");
   assert.deepEqual(await client("delta", () => true), { offset: 2, text: " seedlings" });
   const second = await stream(false);
-  await second("progress", (data) => data.partial === "🌱 seedlings");
+  assert.equal((await second("progress", (data) => data.partial === "🌱 seedlings")).effort, "medium");
   assert.equal((await send("/stop", { submissionId: submissionId + 1 })).status, 409);
   assert.equal((await send("/stop", { submissionId })).status, 200);
   await client("progress", (data) => data.stopped === true && data.status === "idle");
@@ -249,4 +272,47 @@ test("two clients rejoin the same partial, stop only its submission, and receive
   assert.equal(transcript.messages.at(-1)?.text, "🌱 seedlings");
   assert.equal(transcript.messages.at(-1)?.incomplete, true);
   assert.equal((await send("/stop", { submissionId })).status, 409);
+});
+
+test("a client joining mid-tool sees the calendar label and selected effort without tool arguments", { timeout: 15_000 }, async (t) => {
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  const model = { provider: faux.provider.id, modelId: faux.getModel().id };
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const session = await openPiSession(await scratch(t), models, model, undefined, undefined, () => "UTC",
+    { verify: async () => "unreachable" }, {}, undefined, async () => {
+      started.resolve();
+      await resume.promise;
+      return { status: "available", events: [] };
+    });
+  const { freePort } = await import("./fixtures/free-port.ts");
+  const port = await freePort();
+  const app = buildApp(port, false, { session, ownerToken });
+  await app.listen({ host: "127.0.0.1", port });
+  session.resume();
+  const controller = new AbortController();
+  t.after(async () => { resume.resolve(); controller.abort(); await app.close(); });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("read_personal_source", { source: "calendar", date: "2031-05-07" }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("All clear."),
+  ]);
+  const turn = await session.submit("Check my calendar.", randomUUID());
+  await started.promise;
+  const response = await fetch("http://127.0.0.1:" + port + "/api/chat/events", {
+    headers: { authorization: headers.authorization, "X-66-Deltas": "1" },
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]),
+  });
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let data = "";
+  while (!data.includes("Checking your calendar")) {
+    const chunk = await reader.read();
+    assert.ok(!chunk.done);
+    data += chunk.value;
+  }
+  assert.doesNotMatch(data, /2031-05-07/);
+  if (session.capabilities.reasoning) assert.match(data, /"effort":"medium"/);
+  resume.resolve();
+  assert.equal((await turn.wait(BACKGROUND_CONTEXT)).status, "done");
 });

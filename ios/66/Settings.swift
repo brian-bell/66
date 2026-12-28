@@ -53,7 +53,7 @@ private struct ProfileSettings: View {
                     TextEditor(text: Binding(get: { self.profile?.profile ?? "" }, set: { self.profile?.profile = $0; message = nil }))
                         .frame(minHeight: 140).accessibilityLabel("Your profile")
                     Text("\(profile.profile.unicodeScalars.count) of \(limit.formatted()) characters").font(.footnote).foregroundStyle(.secondary)
-                } footer: { Text("66 reads this before each reply.") }
+                } footer: { Text("66 can share your profile with the model to personalize replies. Keep secrets out of your profile.") }
                 Section {
                     Button("Save profile", action: save).disabled(busy || profile.profile == original || profile.profile.unicodeScalars.count > limit)
                     if let message { Text(message).font(.footnote) }
@@ -212,7 +212,7 @@ struct MemorySettings: View {
                 Button("Save memory") { Task { await update(.save(text)) } }
                     .disabled(saved == nil || busy || text.isEmpty || text.unicodeScalars.count > 1_000)
             } footer: {
-                Text("66 can use these details in future chats. Saved memories can be sent to the model.")
+                Text("66 can share memories with the model in future chats. Recognized draft requests omit saved notes, but chat history can still contain personal details. Keep secrets out of memories.")
             }
             if let failure { InlineFailure(text: failure) { Task { await update(.load) } } }
             if let saved {

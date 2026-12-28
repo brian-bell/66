@@ -97,19 +97,25 @@ function progress(view: ConversationView, isChat: boolean): Progress {
   const status = live?.run ? "running"
     : chatInterrupted(live) ? "interrupted"
     : failure && failure !== "aborted" ? "failed" : "idle";
-  const tool = live?.tools?.find((item) => item.status === "running")?.name;
+  const effort = isChat && live?.run ? view.docs["pi.agent"]?.thinkingLevel : undefined;
+  const tool = live?.tools?.find((item) => item.status === "running");
+  const source = tool?.details;
+  const personal = source === "calendar" ? "Checking your calendar" : source === "gmail" ? "Reading Gmail"
+    : source === "github" ? "Checking GitHub reviews" : source === "briefing" ? "Reading your briefing" : "Checking connected sources";
   const labels: Record<string, string> = {
-    read_personal_source: "Checking connected sources", lookup_web: "Reading public sources",
+    read_personal_source: personal, lookup_web: "Reading public sources",
     read_research_report: "Reading a saved report",
     search_previous_chats: "Searching earlier chats", search_routine_web: "Finding routine sources",
     run_skill: "Preparing a research brief", draft_briefing_routine: "Drafting a routine",
   };
   const activity = live?.compactions?.some((item) => item.blocking) ? "Summarizing earlier messages"
-    : tool ? labels[tool] ?? "Using a tool" : undefined;
+    : live?.generation?.retry ? "Retrying connection"
+    : tool ? labels[tool.name] ?? "Using a tool" : undefined;
   return {
     status,
     ...(live?.run?.inputs[0] && { activeSubmissionId: live.run.inputs[0] }),
     ...(activity && { activity }),
+    ...((effort === "low" || effort === "medium" || effort === "high") && { effort }),
     ...(failure === "aborted" && !live?.run && { stopped: true }),
     partial: status === "running" ? partial : "",
     ...(isChat && status === "failed" && chatCompactionFailed(live) && { historySummaryFailed: true }),
@@ -484,7 +490,8 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
         current.retrySubmissionId = await thread.retryableSubmission(view.docs["pi.live"] as LiveState | undefined);
       }
       const sameRun = lastProgress && current.status === "running" && lastProgress.status === "running"
-        && current.activeSubmissionId === lastProgress.activeSubmissionId && current.activity === lastProgress.activity;
+        && current.activeSubmissionId === lastProgress.activeSubmissionId && current.activity === lastProgress.activity
+        && current.effort === lastProgress.effort;
       if (!frame && deltas && sameRun && lastProgress && current.partial.startsWith(lastProgress.partial)) {
         const offset = lastProgress.partial.length;
         if (current.partial.length > offset) {

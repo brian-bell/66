@@ -280,6 +280,9 @@ struct Chat: View {
     private var hasSkillReport: Bool { transcript?.messages.contains { $0.skillReport != nil } == true }
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let activity = liveActivity {
+                ReplyActivity(title: activity, effort: stopping ? nil : progress.reasoningLabel)
+            }
             if let status = failure ?? statusText {
                 ViewThatFits(in: .horizontal) {
                     HStack { Text(status); retryButton }
@@ -312,7 +315,10 @@ struct Chat: View {
                             Button(image == nil ? "Attach photo" : "Replace photo", systemImage: "photo") { pickerOpen = true }
                         }
                         if capabilities.reasoning {
-                            Toggle("Think harder", systemImage: "brain", isOn: $effort)
+                            Picker("Reasoning for this message", selection: $effort) {
+                                Label("Automatic", systemImage: "sparkles").tag(false)
+                                Label("Think harder", systemImage: "brain").tag(true)
+                            }.pickerStyle(.inline)
                         }
                     } label: {
                         Label("Message options", systemImage: "plus").labelStyle(.iconOnly).frame(width: 44, height: 44)
@@ -343,17 +349,21 @@ struct Chat: View {
         }
     }
 
-    private var statusText: String? {
-        if id != nil {
-            if connection == .reconnecting { return "Connection lost. Reconnecting…" }
-            if connection == .connecting { return "Connecting…" }
-        }
-        if draft.unicodeScalars.count > 8_000 { return "Keep your message to 8,000 characters or fewer." }
-        if sending { return "Sending…" }
+    private var liveActivity: String? {
+        guard failure == nil, connection != .reconnecting else { return nil }
         if stopping { return "Stopping…" }
-        if progress.status == .running { return progress.activity ?? "66 is replying…" }
+        if let activity = progress.liveActivity { return activity }
+        if sending { return echo?.image == nil ? "Sending message…" : "Sending photo…" }
+        if accepted { return "Waiting for reply…" }
+        return nil
+    }
+
+    private var statusText: String? {
+        if id != nil && connection == .reconnecting { return "Connection lost. Reconnecting…" }
+        if liveActivity != nil { return nil }
+        if id != nil && connection == .connecting { return "Connecting…" }
+        if draft.unicodeScalars.count > 8_000 { return "Keep your message to 8,000 characters or fewer." }
         if progress.stopped == true { return "Reply stopped." }
-        if accepted { return "Message accepted" }
         if progress.status == .interrupted { return "Reply interrupted by a restart." }
         if progress.historySummaryFailed == true { return "Couldn’t summarize earlier messages. Try again." }
         if progress.status == .failed { return "66 couldn’t finish the reply. Try again." }
@@ -502,6 +512,31 @@ struct Chat: View {
             do { export = ChatExport(data: try await api.data("\(path)/export", timeout: 30)) }
             catch { failure = error.localizedDescription }
         }
+    }
+}
+
+private struct ReplyActivity: View {
+    let title: String
+    let effort: String?
+    @State private var started = Date()
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).tint(.gold).accessibilityHidden(true)
+            Text(title).font(.footnote.weight(.medium))
+            Spacer(minLength: 0)
+            if let effort {
+                Text(effort).font(.caption.weight(.medium)).foregroundStyle(Color.gold)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.gold.opacity(0.12), in: .capsule)
+            }
+            TimelineView(.periodic(from: started, by: 1)) { context in
+                let seconds = Int(context.date.timeIntervalSince(started))
+                if seconds >= 5 {
+                    Text("\(seconds)s").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }.accessibilityHidden(true)
+        }.accessibilityElement(children: .combine).accessibilityIdentifier("live-activity")
     }
 }
 

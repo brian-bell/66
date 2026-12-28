@@ -1,3 +1,4 @@
+import { ordinaryBackground } from "./draft-privacy.ts";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import { defineDoc, GenerationTask, hook, type ConversationId, type Extension, type HookApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
@@ -35,7 +36,7 @@ export function briefingSummaryProfile(use: SummaryProfilePolicy["use"],
     name: "66.briefing-summary-profile",
     hooks: [hook(GenerationTask, {
       async beforeRequest({ messages }, api, context) {
-        const profile = (await api.snapshot(OwnerProfileDoc, context))?.profile;
+        const profile = ordinaryBackground((await api.snapshot(OwnerProfileDoc, context))?.profile ?? "");
         if (!profile?.trim()) return;
         const { model: ref } = await api.agent(context);
         const model = ref && api.models.getModel(ref.provider, ref.modelId);

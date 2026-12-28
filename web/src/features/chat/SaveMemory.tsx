@@ -25,7 +25,7 @@ export function SaveMemory({ text, close }: { text: string; close: () => void })
       <p role="status">Memory saved. Manage it in Settings.</p>
       <form method="dialog"><button className="briefing-button">Done</button></form>
     </> : <div className="profile-settings">
-      <p className="muted" id="memory-context">Keep only what you want 66 to remember across chats.</p>
+      <p className="muted" id="memory-context">Remove secrets and personal details you don’t want 66 to use in other chats.</p>
       <textarea ref={editor} aria-label="Memory" aria-describedby="memory-context memory-size" rows={5}
         value={draft} readOnly={save.isPending} onChange={(event) => { setDraft(event.target.value); save.reset(); }} />
       <p id="memory-size" className="muted">{length > 1000 ? "Shorten to 1,000 characters to save." : `${length} / 1,000 characters`}</p>

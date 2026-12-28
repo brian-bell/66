@@ -55,7 +55,8 @@ let billing: ReturnType<typeof startGatewayBilling> | undefined;
 let briefings: Briefings;
 const { models, model, draftReply } = createGateway(gatewaySettings, undefined,
   async (): Promise<string> => (await session.readOwnerProfile()).profile,
-  { store: modelUsage, logReady: () => billing?.wakeLogs(), onError: () => app.log.error("Could not record model usage") });
+  { store: modelUsage, logReady: () => billing?.wakeLogs(), onError: () => app.log.error("Could not record model usage") },
+  async (): Promise<string[]> => (await session.readMemories()).memories.map(({ text }) => text));
 const search = openBraveSearch(process.env.BRAVE_SEARCH_API_KEY?.trim() || undefined);
 const session = await openPiSession(piPath, models, model,
   (id, runId) => briefings.completedRun(id, runId), (wake) => briefings.checkSchedule(wake),
