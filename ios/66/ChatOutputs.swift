@@ -130,7 +130,7 @@ struct CreateArtifactEditor: View {
 
 struct ArtifactEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(Session.self) private var session
+    @Environment(\.scenePhase) private var phase
     let api: API
     let path: String
     let updated: (ChatArtifact) -> Void
@@ -139,10 +139,13 @@ struct ArtifactEditor: View {
     @State private var conflict: ChatArtifact?
     @State private var busy = false
     @State private var error: String?
+    @State private var refreshError: String?
+    @State private var waitingForLatest = false
     @State private var pending: ReviseArtifact?
     @State private var restore: ChatArtifact.Revision?
     private var endpoint: String { "\(path)/artifacts/\(artifact.id)" }
     private var changed: Bool { draft != artifact.current.text }
+    private var blocked: Bool { busy || waitingForLatest || conflict != nil }
 
     init(api: API, path: String, initial: ChatArtifact, updated: @escaping (ChatArtifact) -> Void) {
         self.api = api
@@ -169,17 +172,20 @@ struct ArtifactEditor: View {
             if !prior.isEmpty {
                 Section("Earlier revisions") {
                     ForEach(prior.sorted { $0.revision > $1.revision }) { revision in
-                        Button("Restore revision \(revision.revision)") { restore = revision }.disabled(changed || conflict != nil)
+                        Button("Restore revision \(revision.revision)") { restore = revision }.disabled(changed || blocked)
                     }
                 }
             }
-            if let error { Text(error).foregroundStyle(.secondary) }
+            if conflict != nil || waitingForLatest {
+                Text("This output changed on another device. Review both versions before saving.").foregroundStyle(.secondary)
+            }
+            if let message = error ?? refreshError { Text(message).foregroundStyle(.secondary) }
         }.disabled(busy).interactiveDismissDisabled(changed || busy)
         .navigationTitle(artifact.title).navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button(changed ? "Discard changes" : "Done") { dismiss() }.disabled(busy) }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") { save() }.disabled(busy || !changed || conflict != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Save") { save() }.disabled(blocked || !changed || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             ToolbarItem(placement: .bottomBar) {
                 Button("Reload", systemImage: "arrow.clockwise") { Task { await load() } }.disabled(busy)
@@ -188,32 +194,47 @@ struct ArtifactEditor: View {
         .confirmationDialog("Restore previous revision?", isPresented: Binding(get: { restore != nil }, set: { if !$0 { restore = nil } })) {
             if let restore { Button("Restore revision \(restore.revision)") { save(undo: restore.revision) } }
         }
-        .task(id: session.wake) { await load() }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                await load()
+                do { try await Task.sleep(for: .seconds(3)) }
+                catch { return }
+            }
+        }
     }
 
     private func resolve(_ latest: ChatArtifact, keepEdits: Bool) {
+        if latest.current.revision != artifact.current.revision { restore = nil }
         artifact = latest
         if !keepEdits { draft = latest.current.text }
         conflict = nil
         pending = nil
         error = nil
+        waitingForLatest = false
         updated(latest)
     }
 
     private func load() async {
+        guard !busy else { return }
         do {
             let latest: ChatArtifact = try await api.get(endpoint)
             try Task.checkCancellation()
-            if latest.current.revision != artifact.current.revision && changed {
+            guard !busy, latest.current.revision >= (conflict ?? artifact).current.revision else { return }
+            refreshError = nil
+            if latest.current.revision == artifact.current.revision {
+                if latest != artifact { artifact = latest }
+            } else if changed {
                 conflict = latest
-                error = "This output changed on another device. Review both versions before saving."
-            } else if !changed {
+                waitingForLatest = false
+            } else {
                 resolve(latest, keepEdits: false)
             }
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        } catch { if !Task.isCancelled && !busy { refreshError = error.localizedDescription } }
     }
 
     private func save(undo: Int? = nil) {
+        guard !blocked else { return }
         let text = undo == nil ? draft : nil
         let input = pending.flatMap { $0.text == text && $0.undoRevision == undo ? $0 : nil }
             ?? ReviseArtifact(baseRevision: artifact.current.revision, requestId: requestID(), text: text, undoRevision: undo)
@@ -221,15 +242,14 @@ struct ArtifactEditor: View {
         busy = true
         error = nil
         Task {
-            defer { busy = false }
             do {
                 let value: ChatArtifact = try await api.post(endpoint, input)
                 resolve(value, keepEdits: false)
-                await load()
             } catch APIError.status(409, _) {
-                error = "This output changed on another device. Review both versions before saving."
-                await load()
+                waitingForLatest = true
             } catch { self.error = error.localizedDescription }
+            busy = false
+            await load()
         }
     }
 }

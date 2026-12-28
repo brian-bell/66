@@ -216,11 +216,23 @@ import XCTest
         _ = try await serviceJSON("\(path)/\(artifact)", method: "POST", body: [
             "baseRevision": 1, "text": "I’ll review PR 7.", "requestId": UUID().uuidString.lowercased(),
         ])
+        let remoteEdit = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "I’ll review PR 7."), object: text)
+        XCTAssertEqual(XCTWaiter.wait(for: [remoteEdit], timeout: 10), .completed)
+        _ = try await serviceJSON("\(path)/\(artifact)", method: "POST", body: [
+            "baseRevision": 2, "undoRevision": 1, "requestId": UUID().uuidString.lowercased(),
+        ])
+        let remoteUndo = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "I’ll check staging."), object: text)
+        XCTAssertEqual(XCTWaiter.wait(for: [remoteUndo], timeout: 10), .completed)
         enter(text, " I’ll check staging before the demo. ")
         awaitEnabled(app.buttons["Save"])
-        app.buttons["Save"].tap()
+        let unsavedText = try XCTUnwrap(text.value as? String)
+        _ = try await serviceJSON("\(path)/\(artifact)", method: "POST", body: [
+            "baseRevision": 3, "undoRevision": 2, "requestId": UUID().uuidString.lowercased(),
+        ])
         awaitElement(app.buttons["Keep my edits"], in: app)
         XCTAssertTrue(app.staticTexts["I’ll review PR 7."].exists)
+        XCTAssertEqual(text.value as? String, unsavedText)
+        XCTAssertFalse(app.buttons["Save"].isEnabled)
         app.buttons["Keep my edits"].tap()
         awaitEnabled(app.buttons["Save"])
         app.buttons["Save"].tap()
