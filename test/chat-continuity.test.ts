@@ -11,10 +11,12 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import { chatEffort } from "../src/chat-effort.ts";
 import { buildApp } from "../src/app.ts";
+import { ChatContinuation } from "../src/chat-revisions.ts";
 import { gatewayConfiguration } from "../src/gateway-configuration.ts";
 import { createGateway } from "../src/gateway.ts";
 import { openPiSession } from "../src/pi-session.ts";
-import type { Transcript } from "../shared/contracts/chat.ts";
+import type { ChatMessage, Transcript } from "../shared/contracts/chat.ts";
+import { freePort } from "./fixtures/free-port.ts";
 
 const ownerToken = "synthetic-owner";
 const host = "127.0.0.1:3066";
@@ -214,7 +216,6 @@ test("two clients rejoin the same partial, stop only its submission, and receive
       },
     }), { headers: { "content-type": "text/event-stream" } }));
   const session = await openPiSession(await scratch(t), gateway.models, gateway.model);
-  const { freePort } = await import("./fixtures/free-port.ts");
   const port = await freePort();
   const app = buildApp(port, false, { session, ownerToken });
   await app.listen({ host: "127.0.0.1", port });
@@ -264,6 +265,15 @@ test("two clients rejoin the same partial, stop only its submission, and receive
   assert.deepEqual(await client("delta", () => true), { offset: 2, text: " seedlings" });
   const second = await stream(false);
   assert.equal((await second("progress", (data) => data.partial === "🌱 seedlings")).effort, "medium");
+  const exported = async (): Promise<ChatMessage[]> => {
+    const response = await fetch(base + "/export", { headers: auth });
+    assert.equal(response.status, 200);
+    return (await response.json()).entries;
+  };
+  assert.deepEqual((await exported()).map(({ text }) => text), ["Explain"]);
+  const searchPartial = async (): Promise<Transcript> =>
+    (await fetch(base + "/search?q=seedlings", { headers: auth })).json();
+  assert.deepEqual((await searchPartial()).messages, []);
   assert.equal((await send("/stop", { submissionId: submissionId + 1 })).status, 409);
   assert.equal((await send("/stop", { submissionId })).status, 200);
   await client("progress", (data) => data.stopped === true && data.status === "idle");
@@ -272,6 +282,8 @@ test("two clients rejoin the same partial, stop only its submission, and receive
   assert.equal(transcript.messages.at(-1)?.text, "🌱 seedlings");
   assert.equal(transcript.messages.at(-1)?.incomplete, true);
   assert.equal(transcript.messages.at(-1)?.completion, "stopped");
+  assert.deepEqual((await searchPartial()).messages, [transcript.messages.at(-1)]);
+  assert.deepEqual((await exported()).at(-1), { kind: "pi.assistant", ...transcript.messages.at(-1) });
   assert.equal((await send("/stop", { submissionId })).status, 409);
 });
 
@@ -288,7 +300,6 @@ test("a client joining mid-tool sees the calendar label and selected effort with
       await resume.promise;
       return { status: "available", events: [] };
     });
-  const { freePort } = await import("./fixtures/free-port.ts");
   const port = await freePort();
   const app = buildApp(port, false, { session, ownerToken });
   await app.listen({ host: "127.0.0.1", port });
@@ -529,4 +540,91 @@ test("search opens old visible matches in context and default export excludes ra
   assert.equal(visible.json().entries.length, 200);
   assert.match(visible.body, /Sable approved/);
   assert.doesNotMatch(visible.body, /MOSS-521|RAW-TOOL-PAYLOAD|pi\.tool|pi\.system/);
+});
+
+test("a continuation beyond its marker's page agrees across live, history, search and export", { timeout: 15_000 }, async (t) => {
+  const models = createModels();
+  const faux = fauxProvider();
+  models.setProvider(faux.provider);
+  const model = { provider: faux.provider.id, modelId: faux.getModel().id };
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const prefix = "1. Prepare the soil.\n2. Sow the seeds.";
+  const suffix = "3. Water the seedlings.";
+  faux.setResponses([
+    fauxAssistantMessage(prefix, { stopReason: "length" }),
+    async () => {
+      started.resolve();
+      await finish.promise;
+      return fauxAssistantMessage(prefix + "\n" + suffix);
+    },
+  ]);
+
+  const session = await openPiSession(await scratch(t), models, model);
+  const port = await freePort();
+  const app = buildApp(port, false, { session, ownerToken });
+  t.after(async () => {
+    finish.resolve();
+    await app.close();
+  });
+  const origin = await app.listen({ host: "127.0.0.1", port });
+  session.resume();
+  const base = "/api/conversations/" + session.conversationId;
+  const auth = { authorization: headers.authorization, origin };
+  const requestHeaders = { ...auth, host: new URL(origin).host };
+  const get = (path: string) => app.inject({ url: base + path, headers: requestHeaders });
+  const revise = (entryId: number) => app.inject({ method: "POST", url: base + "/revisions",
+    headers: requestHeaders, payload: { action: "continue", entryId, requestId: randomUUID() } });
+
+  const turn = await session.submit("Explain how to plant a garden.", randomUUID());
+  const result = await turn.wait(BACKGROUND_CONTEXT);
+  assert.equal(result.status, "done");
+  assert.ok(result.answer);
+  assert.equal((await revise(result.answer)).statusCode, 202);
+  await started.promise;
+  const marker = (await session.messages()).entries.find(ChatContinuation.is);
+  assert.ok(marker);
+  assert.equal((await get("/messages?around=" + marker.id)).statusCode, 404);
+  assert.equal((await revise(marker.id)).statusCode, 404);
+
+  for (let index = 0; index < 101; index++) {
+    await session.publishWatchAlert(session.conversationId, {
+      id: randomUUID(), text: "Watch update", url: "https://example.com/", createdAt: new Date().toISOString(),
+    });
+  }
+  finish.resolve();
+
+  let reply: ChatMessage | undefined;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const page = await session.transcript.page();
+    reply = page.messages.at(-1);
+    if (reply?.continuationOf !== undefined) break;
+    await delay(10);
+  }
+  assert.ok(reply);
+  assert.deepEqual(reply, { id: reply.id, role: "assistant", text: suffix, incomplete: false, continuationOf: result.answer });
+  const history = await get("/messages");
+  assert.equal(history.statusCode, 200);
+  assert.deepEqual(history.json<Transcript>().messages.at(-1), reply);
+  assert.equal(history.json<Transcript>().earlier, true);
+  const around = (await get("/messages?around=" + reply.id)).json<Transcript>();
+  assert.deepEqual(around.messages.at(-1), reply);
+  assert.deepEqual((await get("/search?q=seedlings")).json<Transcript>().messages, [reply]);
+  const visible = (await get("/export")).json<{ entries: ChatMessage[] }>();
+  assert.deepEqual(visible.entries.at(-1), { kind: "pi.assistant", ...reply });
+  assert.equal((await revise(reply.id)).statusCode, 409);
+
+  const response = await fetch(origin + base + "/events", { headers: auth, signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  let events = "";
+  for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
+    events += chunk;
+    if (events.includes("\n\n")) break;
+  }
+  const frame = events.split("\n\n", 1)[0] ?? "";
+  const event = "event: transcript\ndata: ";
+  assert.ok(frame.startsWith(event));
+  const live: Transcript = JSON.parse(frame.slice(event.length));
+  assert.deepEqual(live.messages.at(-1), reply);
+  assert.equal(live.earlier, true);
 });

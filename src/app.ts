@@ -1,4 +1,4 @@
-import { ChatContentError, displayUserContent } from "./chat-content.ts";
+import { ChatContentError } from "./chat-content.ts";
 import { partsSchema, registerChatContentRoutes } from "./chat-content-routes.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
@@ -7,14 +7,13 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ConversationBusy, type ConversationView, type LiveState } from "@earendil-works/pi-durable";
 import Fastify, { LogController, type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import {
-  maxMessageLength, parseConversationId, requestIdPattern, type CreateConversation, type Progress, type Transcript,
+  maxMessageLength, parseConversationId, requestIdPattern, type CreateConversation, type Progress,
   type ChatControl, type ChatRevision, type ConversationScope, type RetryTurn, type Turn, type TurnAccepted,
 } from "../shared/contracts/chat.ts";
 import { ChatControlConflict } from "./chat-controls.ts";
-import { ChatContinuation, continuationSuffix, type ChatContinuationData } from "./chat-revisions.ts";
+import { ChatContinuation, continuationSuffix } from "./chat-revisions.ts";
 import { maxOwnerProfileLength, ownerProfileLength, ownerProfileLengthError, type OwnerProfile } from "../shared/contracts/owner-profile.ts";
 import { chatInterrupted, type PiSession, type PiThread } from "./pi-session.ts";
-import { BriefingQuestion } from "./briefing-context.ts";
 import { chatCompactionFailed } from "./chat-compaction.ts";
 import { conversationScope, registerChatContextRoutes, scopeProperties } from "./chat-context-routes.ts";
 import {
@@ -25,19 +24,12 @@ import { validCalendarPreferences, type Briefings } from "./briefings.ts";
 import { validGitHubPreferences } from "./github-briefing.ts";
 import { GoogleConnectionRequired } from "./google.ts";
 import { morningBriefingId } from "../shared/contracts/routine.ts";
-import { routineDraftResult } from "./routine-draft.ts";
 import { registerRoutineDraftRoutes } from "./routine-draft-routes.ts";
 import { registerRoutineRoutes } from "./routine-routes.ts";
 import { registerWatchRoutes } from "./watch-routes.ts";
-import { WatchAlertEntry, watchDraftResult } from "./watch-draft.ts";
 import type { Watches } from "./watches.ts";
-import { literalMarkdown } from "./skills/research.ts";
-import { routineSourceUrl } from "../shared/contracts/routine-web.ts";
 import { registerWeb } from "./web.ts";
-import { skillDraftResult } from "./skills/drafting.ts";
-import { skillOffer } from "./skills/invoking.ts";
-import { researchContinuationText } from "./skills/research.ts";
-import { SkillAnswer, SkillConflict } from "./skills/runner.ts";
+import { SkillConflict } from "./skills/runner.ts";
 import { registerSkillRoutes } from "./skills/routes.ts";
 import { usageRange, type ModelUsageStore } from "./model-usage.ts";
 
@@ -55,74 +47,6 @@ function jsonRequest(request: FastifyRequest) {
 
 function digest(value: string) {
   return createHash("sha256").update(value).digest();
-}
-
-function transcript(view: Pick<ConversationView, "entries" | "before">, isSkill: boolean,
-  continuation?: ChatContinuationData, interrupted?: Set<number>): Transcript {
-  const messages = view.entries.flatMap((entry): Transcript["messages"] => {
-    if (ChatContinuation.is(entry)) {
-      continuation = entry.data;
-      return [];
-    }
-    if (entry.kind === "pi.user" || BriefingQuestion.is(entry)) continuation = undefined;
-    if (BriefingQuestion.is(entry)) {
-      return [{ id: entry.id, role: "user", text: entry.data.text, incomplete: false, briefing: entry.data.briefing }];
-    }
-    if (SkillAnswer.is(entry)) {
-      return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillReport: entry.data }];
-    }
-    if (WatchAlertEntry.is(entry)) {
-      const url = routineSourceUrl(entry.data.url);
-      return [{ id: entry.id, role: "assistant", incomplete: false, watchAlert: true,
-        text: literalMarkdown(entry.data.text) + (url ? ` [Source](<${url}>)` : "") }];
-    }
-    if (watchDraftResult(entry)) return [{ id: entry.id, role: "assistant", text: "", incomplete: false, watchDraft: true }];
-    if (isSkill && entry.kind === "pi.assistant") return [];
-    if (skillOffer(entry)) return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillOffer: true }];
-    if (skillDraftResult(entry)) return [{ id: entry.id, role: "assistant", text: "", incomplete: false, skillDraft: true }];
-    const routine = routineDraftResult(entry);
-    if (routine && "draft" in routine && routine.draft) {
-      return [{ id: entry.id, role: "assistant", text: "", incomplete: false, routineDraft: true }];
-    }
-    if (routine && "error" in routine) {
-      return [{ id: entry.id, role: "assistant", text: "I couldn’t draft that briefing. Check the days, local time, time zone, and sources. Web sources need distinct public URLs.", incomplete: false }];
-    }
-    return (entry.model ?? []).flatMap((message) => {
-      if (entry.kind !== "pi.user" && entry.kind !== "pi.assistant") return [];
-      if (message.role !== "user" && message.role !== "assistant") return [];
-      if (isSkill && researchContinuationText(message) !== undefined) return [];
-      const visible = message.role === "user" ? displayUserContent(message.content) : {
-        text: message.content.map((block) => block.type === "text" ? block.text : "").join(""),
-      };
-      const image = message.role === "user" && Array.isArray(message.content)
-        ? message.content.find((part) => part.type === "image") : undefined;
-      const toolUse = message.role === "assistant" && message.stopReason === "toolUse";
-      if (toolUse && !visible.text.trim()) return [];
-      const incomplete = message.role === "assistant" && message.stopReason !== "stop" && !toolUse;
-      const continued = message.role === "assistant" ? continuation : undefined;
-      const text = continued ? continuationSuffix(continued.prefix, visible.text) : visible.text;
-      return [{
-        id: entry.id,
-        role: message.role,
-        ...visible,
-        text,
-        ...(image && (image.mimeType === "image/jpeg" || image.mimeType === "image/png") &&
-          { image: { mimeType: image.mimeType, data: image.data } }),
-        incomplete,
-        ...(incomplete && message.role === "assistant" && { completion: message.stopReason === "aborted" && !interrupted?.has(entry.id) ? "stopped"
-          : message.stopReason === "length" ? "length" : "failed" }),
-        ...(continued && { continuationOf: continued.entryId }),
-      }];
-    });
-  });
-  return { messages, earlier: view.before !== undefined };
-}
-
-async function visibleTranscript(thread: PiThread, view: Pick<ConversationView, "entries" | "before">, isSkill: boolean) {
-  const [preceding, interrupted] = await Promise.all([
-    thread.priorContinuation(view.entries[0]?.id), thread.interruptedPartials(view.entries),
-  ]);
-  return transcript(view, isSkill, preceding, interrupted);
 }
 
 function progress(view: ConversationView, isChat: boolean): Progress {
@@ -492,8 +416,7 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     if ((revision.action === "edit") !== Boolean(revision.text)) {
       return reply.code(400).send({ error: "Provide text for an edited message." });
     }
-    const window = await thread.messageWindow(revision.entryId);
-    if (!window || !transcript(window, false).messages.some(({ id }) => id === revision.entryId)) return reply.callNotFound();
+    if (!await thread.transcript.contains(revision.entryId)) return reply.callNotFound();
     try {
       const accepted = await thread.revise({ ...revision, text: revision.text?.trim() });
       if (!accepted) return reply.code(409).send({ error: "That message does not support this revision." });
@@ -512,21 +435,10 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     }
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
-    const skill = (await thread.describe()).kind === "skill";
     if (around) {
-      const window = await thread.messageWindow(around);
-      if (!window) return reply.callNotFound();
-      const result = await visibleTranscript(thread, window, skill);
-      return result.messages.some(({ id }) => id === around) ? { ...result, later: window.later } : reply.callNotFound();
+      return await thread.transcript.around(around) ?? reply.callNotFound();
     }
-    let cursor = before;
-    for (;;) {
-      if (cursor === 1) return { messages: [], earlier: false };
-      const page = await thread.messages(cursor);
-      const result = await visibleTranscript(thread, page, skill);
-      if (result.messages.length || !page.before) return result;
-      cursor = page.before;
-    }
+    return thread.transcript.page(before);
   });
   app.get<{ Params: ThreadParams; Querystring: { q: string; before?: string } }>(`${path}/search`, {
     schema: { querystring: { type: "object", additionalProperties: false, required: ["q"],
@@ -536,19 +448,7 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     if (request.query.before !== undefined && !before) return reply.code(400).send({ error: "Invalid message ID" });
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
-    const skill = (await thread.describe()).kind === "skill";
-    const query = request.query.q.trim().normalize("NFKC").toLowerCase();
-    const messages: Transcript["messages"] = [];
-    for await (const page of thread.history("descending", before)) {
-      const entries = page.toReversed();
-      const visible = await visibleTranscript(thread, { entries }, skill);
-      for (const message of visible.messages.toReversed()) {
-        if (!message.text.normalize("NFKC").toLowerCase().includes(query)) continue;
-        if (messages.length === 40) return { messages, earlier: true };
-        messages.push(message);
-      }
-    }
-    return { messages, earlier: false };
+    return thread.transcript.search(request.query.q, before);
   });
   app.post<{ Params: ThreadParams; Body: RetryTurn }>(`${path}/stop`, {
     bodyLimit: 1024,
@@ -586,16 +486,12 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
   app.get<{ Params: ThreadParams }>(`${path}/export`, { exposeHeadRoute: false }, async (request, reply) => {
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
-    const skill = (await thread.describe()).kind === "skill";
     async function* visibleExport(thread: PiThread) {
       yield `{"conversationId":${thread.conversationId},"entries":[`;
       let separator = "";
-      for await (const entries of thread.history("ascending")) {
-        const { messages } = await visibleTranscript(thread, { entries }, skill);
-        for (const message of messages) {
-          yield separator + JSON.stringify({ kind: `pi.${message.role}`, ...message });
-          separator = ",";
-        }
+      for await (const message of thread.transcript.exportMessages()) {
+        yield separator + JSON.stringify({ kind: `pi.${message.role}`, ...message });
+        separator = ",";
       }
       yield "]}\n";
     }
@@ -615,8 +511,6 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
   app.get<{ Params: ThreadParams }>(`${path}/events`, { exposeHeadRoute: false }, async (request, reply) => {
     const thread = await resolveThread(request);
     if (!thread) return reply.callNotFound();
-    const { kind } = await thread.describe();
-    const isSkill = kind === "skill";
     const controller = new AbortController();
     const raw = reply.raw;
     const close = () => {
@@ -629,7 +523,8 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
       activeStreams.delete(close);
     });
 
-    const watch = await thread.watch(controller.signal);
+    const watch = await thread.watchChat(controller.signal);
+    const { kind } = watch;
     const controlsWatch = kind ? undefined : await thread.watchControls(controller.signal);
     if (controller.signal.aborted) {
       await watch.stop();
@@ -643,16 +538,12 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     raw.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     raw.writeHead(200);
 
-    let lastEntries: ConversationView["entries"] | undefined;
     let lastProgress: Progress | undefined;
     const deltas = request.headers["x-66-deltas"] === "1";
-    const send = async (view: ConversationView) => {
-      let frame = "";
-      if (view.entries !== lastEntries) {
-        frame += `event: transcript\ndata: ${JSON.stringify(await visibleTranscript(thread, view, isSkill))}\n\n`;
-        lastEntries = view.entries;
-      }
-      const current: Progress = isSkill ? { status: "idle", partial: "" } : progress(view, kind === undefined);
+    const send = async () => {
+      const { view, transcript } = await watch.read();
+      let frame = transcript ? `event: transcript\ndata: ${JSON.stringify(transcript)}\n\n` : "";
+      const current: Progress = kind === "skill" ? { status: "idle", partial: "" } : progress(view, kind === undefined);
       if (controlsWatch?.value) current.controls = await thread.readControls();
       if (!kind && current.status === "interrupted") {
         current.retrySubmissionId = await thread.retryableSubmission(view.docs["pi.live"] as LiveState | undefined);
@@ -677,7 +568,7 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     }, 15_000);
     let written = Promise.resolve();
     const sendLatest = () => {
-      written = written.then(() => send(watch.value)).catch((error: unknown) => {
+      written = written.then(send).catch((error: unknown) => {
         if (!controller.signal.aborted) app.log.error(error);
         close();
       });
@@ -686,7 +577,7 @@ function registerThreadRoutes(app: FastifyInstance, path: string, postPath: stri
     try {
       await sendLatest();
       if (!controller.signal.aborted) {
-        watch.start(async (call) => { if (call.kind === "value") await sendLatest(); });
+        watch.start(sendLatest);
         if (controlsWatch) controlsWatch.start(async (call) => { if (call.kind === "value") await sendLatest(); });
       }
       await watch.closed;
