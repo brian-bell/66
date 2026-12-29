@@ -4,12 +4,13 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/conte
 import { type Models } from "@earendil-works/pi-ai/models";
 import {
   configure, createRegistry, defineDocFamily, defineEntry, Harness, LiveDoc, ROOT_CONVERSATION_ID, UserEntry,
-  type Conversation, type ConversationId, type Cursor, type EntryId, type EntryRecord, type LiveState, type ModelRef, type Tx,
+  type Conversation, type ConversationId, type Cursor, type EntryId, type LiveState, type ModelRef, type Tx,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { type ChatControl, type ChatRevision, type ConversationList, type ConversationScope, type ConversationSummary, type Turn } from "../shared/contracts/chat.ts";
+import { openChatTranscript } from "./chat-transcript.ts";
 import { chatControls } from "./chat-controls.ts";
-import { ChatBranch, ChatContinuation, reviseChat } from "./chat-revisions.ts";
+import { ChatBranch, reviseChat } from "./chat-revisions.ts";
 import type { BriefingReference } from "../shared/contracts/briefing.ts";
 import {
   briefingFollowUps, briefingSnapshot, BriefingQuestion, summaryInstructions, type ReadBriefing, type SummarizeBriefing,
@@ -100,6 +101,8 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
   skillInvoking: ReturnType<typeof invoking>, sources: ReturnType<typeof chatSources>,
   controls: ReturnType<typeof chatControls>, chatContent: ChatContent, images: boolean, memory: ReturnType<typeof chatMemory>,
   drafting?: ReturnType<typeof routineDrafting>, watching?: ReturnType<typeof watchDrafting>) {
+  const { transcript, entriesBefore, watch: watchChat } = openChatTranscript(conversation,
+    async () => (await describe(conversation)).kind);
   const readScope = () => harness.snapshot(ChatScope, conversation.id, context);
   async function describeThread() {
     const [summary, scope] = await Promise.all([describe(conversation), readScope()]);
@@ -182,6 +185,8 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
 
   return {
     conversationId: conversation.id,
+    transcript,
+    watchChat,
     ...skillDrafts(conversation),
     describe: describeThread,
     readWatchDraft,
@@ -238,60 +243,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
       if ((await describe(conversation)).kind === "skill") return false;
       return controls.stop(conversation, submissionId);
     },
-    async messages(before?: number) {
-      const page = await conversation.entries({ order: "descending",
-        ...(before && { maxEntryId: (before - 1) as EntryId }) }, 60, undefined, context);
-      return { entries: page.items.toReversed(), before: page.next ? page.items.at(-1)?.id : undefined };
-    },
-    async messageWindow(entryId: number) {
-      const limit = 30;
-      const selected = entryId as EntryId;
-      const [older, newer] = await Promise.all([
-        conversation.entries({ order: "descending", maxEntryId: selected }, limit, undefined, context),
-        conversation.entries({ order: "ascending", minEntryId: selected }, limit + 1, undefined, context),
-      ]);
-      if (older.items[0]?.id !== selected) return;
-      return { entries: [...older.items.toReversed(), ...newer.items.slice(1)],
-        before: older.next ? older.items.at(-1)?.id : undefined, later: newer.next !== undefined };
-    },
-    async *history(order: "ascending" | "descending", before?: number) {
-      if (before === 1) return;
-      const latest = before === undefined
-        ? (await conversation.entries({ order: "descending" }, 1, undefined, context)).items[0]?.id
-        : (before - 1) as EntryId;
-      if (latest === undefined) return;
-      let cursor: Cursor | undefined;
-      do {
-        const page = await conversation.entries({ order, maxEntryId: latest }, 100, cursor, context);
-        yield page.items;
-        cursor = page.next;
-      } while (cursor);
-    },
-    async priorContinuation(before?: EntryId) {
-      if (before === undefined || before <= 1) return;
-      let cursor: Cursor | undefined;
-      do {
-        const page = await conversation.entries({ order: "descending", maxEntryId: (before - 1) as EntryId }, 50, cursor, context);
-        for (const entry of page.items) {
-          if (ChatContinuation.is(entry)) return entry.data;
-          if (UserEntry.is(entry) || BriefingQuestion.is(entry)) return;
-        }
-        cursor = page.next;
-      } while (cursor);
-    },
-    async interruptedPartials(entries: readonly EntryRecord[]) {
-      const converted = entries.filter((entry) => entry.byTaskId !== undefined &&
-        entry.model?.some((message) => message.role === "assistant" && message.stopReason === "aborted"));
-      if (!converted.length) return;
-      return conversation.commit(async (tx) => {
-        const failed = new Set<number>();
-        for (const entry of converted) {
-          const task = await tx.task(entry.byTaskId!);
-          if (task?.state.outcome?.status === "failed") failed.add(entry.id);
-        }
-        return failed;
-      }, context);
-    },
+    messages: entriesBefore,
     async submit(content: string, requestId: string, briefing?: BriefingReference, options?: Pick<Turn, "image" | "effort" | "parts">) {
       const { kind, mode } = await describeThread();
       if (mode === "temporary" && (options?.parts || options?.image || briefing)) {
