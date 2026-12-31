@@ -1,3 +1,4 @@
+import { EditorConflict } from "../../components/ui/EditorConflict.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { capabilitiesQuery, ChatRequestError, memoriesQuery, projectsQuery, updateMemory } from "../../api/chat.ts";
@@ -14,6 +15,8 @@ export function Memories() {
   const [confirm, setConfirm] = useState<string>();
   const [edit, setEdit] = useState<{ id: string; text: string; revision: number }>();
   const conflict = memoryConflict(data?.memories, kind, topic);
+  const editedMemory = edit && data?.memories.find(({ id }) => id === edit.id);
+  const staleCorrection = editedMemory && (editedMemory.revision ?? 0) !== edit?.revision;
   const update = useMutation({
     mutationFn: updateMemory,
     networkMode: "always",
@@ -42,7 +45,7 @@ export function Memories() {
         {data.memories.length > 0 && <ul>{data.memories.map((memory) => {
           const { id, text, projectId, revision = 0 } = memory;
           const editing = edit?.id === id ? edit : undefined;
-          const stale = Boolean(editing && editing.revision !== revision);
+          const stale = editing && staleCorrection;
           const scope = projectId ? projects.data?.projects.find((project) => project.id === projectId)?.name ?? "Project" : "Personal";
           return <li key={id}>
             <div className="memory-row">
@@ -69,12 +72,14 @@ export function Memories() {
             }}>
               <textarea aria-label="Corrected memory" rows={3} maxLength={memoryTextLength} value={editing.text} readOnly={update.isPending}
                 onChange={(event) => setEdit({ ...editing, text: event.target.value })} />
-              {stale && <p role="alert">The saved memory changed. Review the current version above before applying your correction.</p>}
+              {stale && <EditorConflict message="The saved memory changed. Review the current version above."
+                disabled={update.isPending} resolve={(keepMine) => {
+                  setEdit({ id, text: keepMine ? editing.text : text, revision });
+                  update.reset();
+                }} />}
               <div className="memory-actions">
                 <button className="composer-action" type="button" disabled={update.isPending} onClick={() => { setEdit(undefined); update.reset(); }}>Cancel</button>
-                {stale ? <button key="rebase" className="briefing-button" type="button" onClick={() => { setEdit({ ...editing, revision }); update.reset(); }}>
-                  Keep my correction
-                </button> : <button key="save" className="briefing-button" type="submit" disabled={!editing.text.trim() || update.isPending}>Save correction</button>}
+                {!stale && <button className="briefing-button" type="submit" disabled={!editing.text.trim() || update.isPending}>Save correction</button>}
               </div>
             </form>}
           </li>;
@@ -98,7 +103,7 @@ export function Memories() {
         </form>
         {update.isSuccess && <p role="status">{"id" in update.variables
           ? "text" in update.variables ? "Memory corrected." : "Memory forgotten." : "Memory saved."}</p>}
-        {update.isError && <p role="alert">{update.error instanceof ChatRequestError && update.error.status < 500
+        {update.isError && !staleCorrection && <p role="alert">{update.error instanceof ChatRequestError && update.error.status < 500
           ? update.error.message : "Couldn’t update memories. Check the list and try again."}</p>}
       </>}
     </section>

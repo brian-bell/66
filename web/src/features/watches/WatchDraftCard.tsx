@@ -1,3 +1,4 @@
+import { EditorConflict } from "../../components/ui/EditorConflict.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Bell } from "lucide-react";
@@ -16,11 +17,12 @@ function localExpiry(instant: string) {
   return new Date(date.valueOf() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-function WatchEditor({ configuration, threadId, busy, stale, onSave, onClose }: {
+function WatchEditor({ configuration, threadId, busy, stale, resolve, onSave, onClose }: {
   configuration: WatchConfiguration;
   threadId: number;
   busy: boolean;
   stale: boolean;
+  resolve: (keepMine: boolean) => void;
   onSave: (configuration: WatchConfiguration) => void;
   onClose: () => void;
 }) {
@@ -88,7 +90,7 @@ function WatchEditor({ configuration, threadId, busy, stale, onSave, onClose }: 
         <label>Quiet hours end<input name="quiet-end" type="time" required defaultValue={configuration.quietHours?.end ?? "07:00"} /></label>
       </div>}
     </fieldset>
-    {stale && <p role="alert">This draft changed on another device. Copy any edits you want to keep, then reopen the editor.</p>}
+    {stale && <EditorConflict message="This watch draft changed. Choose which copy to edit." disabled={busy} resolve={resolve} />}
     <div className="routine-actions">
       <button type="submit" className="briefing-button" disabled={busy || stale || !weekdays.length}>Save watch draft</button>
       <button type="button" className="routine-secondary" disabled={busy} onClick={onClose}>Cancel editing</button>
@@ -105,7 +107,7 @@ export function WatchDraftCard({ threadId, entryId }: { threadId: number; entryI
   const client = useQueryClient();
   const query = watchDraftQuery(threadId, entryId);
   const { data, isError, refetch } = useQuery(query);
-  const [editing, setEditing] = useState<Pick<WatchDraft, "configuration" | "revision">>();
+  const [editing, setEditing] = useState<Pick<WatchDraft, "configuration" | "revision"> & { formRevision: number }>();
   const change = useMutation({
     mutationFn: (action: DraftAction) => {
       if (action.kind === "edit") return editWatchDraft(threadId, entryId, action.revision, action.configuration);
@@ -137,8 +139,12 @@ export function WatchDraftCard({ threadId, entryId }: { threadId: number; entryI
       <WatchBaselineView baseline={watch.baseline} timeZone={configuration.timeZone} />
       <CoverageGap gap={watch.coverageGap} />
       <Link to="/watches/$watchId" params={{ watchId: watch.id }} className="briefing-button">Open watch</Link>
-    </> : editing ? <WatchEditor configuration={editing.configuration} threadId={threadId} busy={change.isPending}
+    </> : editing ? <WatchEditor key={editing.formRevision} configuration={editing.configuration} threadId={threadId} busy={change.isPending}
       stale={editing.revision !== revision}
+      resolve={(keepMine) => {
+        setEditing(keepMine ? { ...editing, revision } : { configuration, revision, formRevision: revision });
+        change.reset();
+      }}
       onClose={() => { setEditing(undefined); change.reset(); }}
       onSave={(configuration) => change.mutate({ kind: "edit", revision: editing.revision, configuration })} />
       : <>
@@ -157,9 +163,9 @@ export function WatchDraftCard({ threadId, entryId }: { threadId: number; entryI
               {change.isPending ? "Reading source…" : preview ? "Refresh watch preview" : "Preview watch"}
             </button>}
           <button type="button" className="routine-secondary" disabled={change.isPending}
-            onClick={() => { setEditing({ configuration, revision }); change.reset(); }}>Edit watch draft</button>
+            onClick={() => { setEditing({ configuration, revision, formRevision: revision }); change.reset(); }}>Edit watch draft</button>
         </div>
       </>}
-    {change.isError && <p role="alert">{change.error.message}</p>}
+    {change.isError && (!editing || editing.revision === revision) && <p role="alert">{change.error.message}</p>}
   </section>;
 }

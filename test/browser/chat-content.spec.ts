@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { test, testKey } from "./chat-service.ts";
 
@@ -44,7 +45,8 @@ test("previews two files and submits a new chat in one write", async ({ page, se
   await expect(attachment.getByText("File deleted")).toBeVisible();
 });
 
-test("syncs output revisions and restores while protecting unsaved edits", async ({ page, context, service }) => {
+// Approved editor review: keep unsaved output when another device saves or restores.
+test("syncs output revisions and restores while protecting unsaved edits", async ({ page, context, service }, info) => {
   await page.goto(service.url);
   await page.getByRole("textbox", { name: "Message", exact: true }).fill("Make a local draft");
   await page.getByRole("button", { name: "Send message" }).click();
@@ -68,7 +70,11 @@ test("syncs output revisions and restores while protecting unsaved edits", async
   await expect(editor.locator("section").getByText("Second device revision", { exact: true })).toBeVisible();
   await expect(editor.getByRole("textbox", { name: "Output text" })).toHaveValue("Stale first-device edit");
   await expect(editor.getByRole("button", { name: "Save revision" })).toBeDisabled();
-  await editor.getByRole("button", { name: "Keep my edit" }).click();
+  if (process.env.EDITOR_EVIDENCE) {
+    await editor.getByText("Current saved revision 2", { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(process.env.EDITOR_EVIDENCE, `output-${info.project.name}-${process.env.EDITOR_PHASE}.png`) });
+  }
+  await editor.getByRole("button", { name: "Keep mine", exact: true }).click();
   await editor.getByRole("button", { name: "Save revision" }).click();
   await expect(editor.getByRole("status")).toHaveText("Revision 3 saved.");
 
@@ -88,7 +94,7 @@ test("syncs output revisions and restores while protecting unsaved edits", async
   await expect(editor.getByRole("status")).toHaveText("Revision 5 saved.");
   await expect(secondEditor.getByText("Current saved revision 5", { exact: true })).toBeVisible();
   await expect(secondText).toHaveValue("Unsaved while the other device restores");
-  await secondEditor.getByRole("button", { name: "Load saved version" }).click();
+  await secondEditor.getByRole("button", { name: "Load the saved copy" }).click();
   await expect(secondText).toHaveValue("Completed reply");
 
   const id = page.url().split("/").at(-1);

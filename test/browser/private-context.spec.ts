@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { test, testKey } from "./chat-service.ts";
 
@@ -25,7 +26,8 @@ test("starts a temporary chat and keeps its unsent text out of browser storage",
   await expect(page.getByText("Why did 66 remember this?")).toHaveCount(0);
 });
 
-test("opens a memory source, resolves a stale correction, and scopes a project chat", async ({ page, request, service }) => {
+// Approved editor review: accept the saved memory or keep a correction after another edit.
+test("opens a memory source, resolves a stale correction, and scopes a project chat", async ({ page, request, service }, info) => {
   await page.goto(service.url);
   const sourceText = "Use short notes when planning Sable.";
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
@@ -59,7 +61,8 @@ test("opens a memory source, resolves a stale correction, and scopes a project c
 
   await page.getByRole("button", { name: "Conversation options" }).click();
   await page.getByRole("link", { name: "Saved memories" }).click();
-  const memory = page.locator(".memories li").filter({ hasText: sourceText });
+  const memory = page.getByRole("region", { name: "Saved memories" }).getByRole("listitem")
+    .filter({ has: page.getByText("Sable", { exact: true }) });
   await expect(memory.getByText("Personal", { exact: true })).toBeVisible();
   await expect(memory.locator("time")).toBeVisible();
   await memory.getByRole("button", { name: "Correct" }).click();
@@ -73,7 +76,21 @@ test("opens a memory source, resolves a stale correction, and scopes a project c
   await memory.getByRole("button", { name: "Save correction" }).click();
   await expect(page.getByText(/The saved memory changed/)).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Corrected memory" })).toHaveValue("Make Sable notes short and action-oriented.");
-  await page.getByRole("button", { name: "Keep my correction" }).click();
+  if (process.env.EDITOR_EVIDENCE) {
+    await memory.getByRole("alert").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(process.env.EDITOR_EVIDENCE, `memory-${info.project.name}-${process.env.EDITOR_PHASE}.png`) });
+  }
+  const latestMemory = (await competing.json()).memories[0];
+  await memory.getByRole("button", { name: "Load the saved copy" }).click();
+  const corrected = memory.getByRole("textbox", { name: "Corrected memory" });
+  await expect(corrected).toHaveValue("Use bullet points for Sable.");
+  await corrected.fill("Make Sable notes short and action-oriented.");
+  const secondChange = await request.patch(`${service.url}/api/chat/memories/${saved.id}`, {
+    headers: { ...owner, Origin: service.url }, data: { text: "Use dated headings for Sable.", baseRevision: latestMemory.revision },
+  });
+  expect(secondChange.ok()).toBe(true);
+  await memory.getByRole("button", { name: "Save correction" }).click();
+  await memory.getByRole("button", { name: "Keep mine", exact: true }).click();
   await page.getByRole("button", { name: "Save correction" }).click();
   await expect(page.getByText("Memory corrected.")).toBeVisible();
 

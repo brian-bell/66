@@ -177,6 +177,7 @@ private struct WatchDraftReview: View {
     @State private var busy = false
     @State private var error: String?
     @State private var stale = false
+    @State private var latest: WatchDraft?
 
     init(api: API, path: String, conversation: Int, draft: WatchDraft, changed: @escaping (WatchDraft) -> Void) {
         self.api = api
@@ -202,17 +203,20 @@ private struct WatchDraftReview: View {
                         }
                     }
                 }
+                if let latest {
+                    Section(latest.watch == nil ? "This watch draft changed" : "This watch already started") {
+                        Button("Load the saved copy") { resolve(latest, keepMine: false) }
+                        if latest.watch == nil { Button("Keep mine") { resolve(latest, keepMine: true) } }
+                    }.disabled(busy)
+                }
                 Section {
                     Button("Check source and preview", action: preview).disabled(busy || stale || !configuration.isReady)
                 }
             }
-            if let error {
+            if let error, latest == nil {
                 Section {
                     InlineFailure(text: error)
-                    if stale {
-                        Button(configuration == draft.configuration ? "Reload saved watch" : "Discard edits and reload",
-                               action: reload).disabled(busy)
-                    }
+                    if stale { Button("Check for the saved copy", action: reload).disabled(busy) }
                 }
             }
         }
@@ -240,7 +244,8 @@ private struct WatchDraftReview: View {
                 changed(updated)
             } catch APIError.status(409, let detail) {
                 stale = true
-                error = detail ?? "The watch changed. Reload the saved version before continuing."
+                error = detail
+                await fetchConflict()
             } catch {
                 self.error = error.localizedDescription
             }
@@ -266,8 +271,26 @@ private struct WatchDraftReview: View {
         }
     }
 
+    private func resolve(_ copy: WatchDraft, keepMine: Bool) {
+        draft = copy
+        if !keepMine { configuration = copy.configuration }
+        changed(copy)
+        latest = nil
+        stale = false
+        error = nil
+    }
+
     private func reload() {
-        update({ try await api.get(path) }, resetEditor: true)
+        busy = true
+        Task {
+            defer { busy = false }
+            await fetchConflict()
+        }
+    }
+
+    private func fetchConflict() async {
+        do { latest = try await api.get(path) }
+        catch { self.error = "Couldn’t load the saved draft. Try again." }
     }
 }
 

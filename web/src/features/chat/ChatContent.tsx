@@ -1,3 +1,4 @@
+import { EditorConflict } from "../../components/ui/EditorConflict.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { Download, FileText, X } from "lucide-react";
@@ -228,8 +229,7 @@ export function ArtifactEditor({ threadId, artifact, onClose }: { threadId: numb
   const conflict = edit !== undefined && edit.baseRevision < latest.revision;
   const waitingForLatest = rejectedBase !== undefined && latest.revision <= rejectedBase;
   const blocked = save.isPending || conflict || waitingForLatest;
-  const status = conflict ? "This output changed on another device. Review the latest revision before saving."
-    : notice || (saved?.revision === latest.revision && !edit ? `Revision ${latest.revision} saved.` : "");
+  const status = notice || (saved?.revision === latest.revision && !edit ? `Revision ${latest.revision} saved.` : "");
   useEffect(() => { dialog.current?.showModal(); }, []);
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -247,17 +247,14 @@ export function ArtifactEditor({ threadId, artifact, onClose }: { threadId: numb
           setNotice("");
         }} />
       </label>
-      <p role="status">{status}</p>
-      {conflict && <section>
+      <p role="status">{conflict ? "" : status}</p>
+      {conflict && <EditorConflict message="This output changed. Review the latest revision before saving."
+        disabled={save.isPending} resolve={(keepMine) => {
+          setEdit(keepMine ? { ...edit, baseRevision: latest.revision } : undefined);
+          setNotice(keepMine ? "Review your edit, then save it as a new revision." : "");
+        }}>
         <details open><summary>Current saved revision {latest.revision}</summary><pre>{latest.text}</pre></details>
-        <button type="button" onClick={() => {
-          setEdit(undefined); setNotice("");
-        }}>Load saved version</button>
-        <button type="button" onClick={() => {
-          setEdit({ ...edit, baseRevision: latest.revision });
-          setNotice("Review your edit, then save it as a new revision.");
-        }}>Keep my edit</button>
-      </section>}
+      </EditorConflict>}
       <button type="submit" disabled={blocked || !edit?.text.trim()}>Save revision</button>
       {detail.data && <details><summary>Revision history</summary>
         {detail.data.revisions.map((revision) => <details key={revision.revision}>
