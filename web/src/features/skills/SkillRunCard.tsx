@@ -1,3 +1,4 @@
+import { EditorConflict } from "../../components/ui/EditorConflict.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRight, Telescope } from "lucide-react";
@@ -95,7 +96,11 @@ export function SkillRunCard({ threadId, entryId }: { threadId: number; entryId:
   });
   const save = useMutation({
     mutationFn: (preview: ResearchPreview) => editSkillOffer(threadId, entryId, preview),
-    onSuccess: (card) => { client.setQueryData(query.queryKey, card); setEdit(undefined); },
+    onSuccess: async (card) => {
+      await client.cancelQueries({ queryKey: query.queryKey });
+      client.setQueryData(query.queryKey, card);
+      setEdit(undefined);
+    },
     onError: () => { void refetch(); },
   });
   if (!data) return isError ? <p role="alert">Couldn’t load this skill offer. <button className="routine-secondary" type="button"
@@ -129,6 +134,7 @@ export function SkillRunCard({ threadId, entryId }: { threadId: number; entryId:
       </>}
       {edit ? <form className="research-preview-editor" onSubmit={(event) => {
         event.preventDefault();
+        if (editStale || save.isPending) return;
         const lines = (value: string) => value.split("\n").map((line) => line.trim()).filter(Boolean);
         save.mutate({ ...edit, queries: lines(edit.queries), urls: lines(edit.urls) });
       }}>
@@ -138,7 +144,12 @@ export function SkillRunCard({ threadId, entryId }: { threadId: number; entryId:
           onChange={(event) => setEdit({ ...edit, queries: event.target.value })} /></label>
         <label>Public page URLs, one per line<textarea value={edit.urls}
           onChange={(event) => setEdit({ ...edit, urls: event.target.value })} /></label>
-        {editStale && <p role="alert">The preview changed on another device. Copy any edits you want to keep, then reopen the editor.</p>}
+        {editStale && <EditorConflict message="This research brief changed. Choose which copy to edit."
+          disabled={save.isPending} resolve={(keepMine) => {
+            setEdit(keepMine ? { ...edit, revision: preview.revision }
+              : { ...preview, queries: preview.queries.join("\n"), urls: preview.urls.join("\n") });
+            save.reset();
+          }} />}
         <div className="research-preview-actions">
           <button className="briefing-button" type="submit" disabled={editStale || save.isPending}>{save.isPending ? "Saving…" : "Save preview"}</button>
           <button className="routine-secondary" type="button" disabled={save.isPending} onClick={() => { save.reset(); setEdit(undefined); }}>Cancel</button>
@@ -153,7 +164,7 @@ export function SkillRunCard({ threadId, entryId }: { threadId: number; entryId:
         }}>Edit preview</button>
       </div>}
     </>}
-    {save.isError ? <p role="alert">{save.error.message}</p>
+    {save.isError && !editStale ? <p role="alert">{save.error.message}</p>
       : action.isError ? <p role="alert">{action.error.message}</p> : isError && <p role="status" className="muted">Reconnecting to research…</p>}
   </section>;
 }

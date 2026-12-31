@@ -1,3 +1,4 @@
+import { EditorConflict } from "../../components/ui/EditorConflict.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CalendarDays, Pencil } from "lucide-react";
@@ -68,10 +69,12 @@ export function RoutineDraftCard({ threadId, entryId }: { threadId: number; entr
 
   const update = useMutation({
     mutationFn: ({ draft, revision }: DraftEdit) => updateRoutineDraft(threadId, entryId, draft, revision),
-    onSuccess: (saved) => {
+    onSuccess: async (saved) => {
+      await client.cancelQueries({ queryKey: query.queryKey });
       client.setQueryData(query.queryKey, saved);
       closeEditor();
     },
+    onError: () => { void refetch(); },
   });
 
   const confirm = useMutation({
@@ -94,6 +97,7 @@ export function RoutineDraftCard({ threadId, entryId }: { threadId: number; entr
     {isError ? <>Couldn’t load the routine draft. <button type="button" onClick={() => void refetch()}>Try again</button></> : "Loading routine draft…"}
   </p>;
 
+  const stale = editing !== undefined && editing.revision !== data.revision;
   const draft = editing?.draft;
   const webSources = draft?.webSources ?? [];
   const hasSources = !!draft?.sourceIds.length || webSources.length > 0;
@@ -114,7 +118,7 @@ export function RoutineDraftCard({ threadId, entryId }: { threadId: number; entr
       {draft && editing ? (
         <form className="routine-draft-form" onSubmit={(event) => {
           event.preventDefault();
-          if (!update.isPending && draft.schedule.weekdays.length && hasSources && validUrls) update.mutate(editing);
+          if (!stale && !data.savedRoutine && !update.isPending && draft.schedule.weekdays.length && hasSources && validUrls) update.mutate(editing);
         }}>
           <fieldset className="routine-draft-fields" disabled={update.isPending}>
             <label>Name<input autoFocus required maxLength={routineNameLimit} value={draft.name}
@@ -153,9 +157,15 @@ export function RoutineDraftCard({ threadId, entryId }: { threadId: number; entr
             {webSources.some(({ url }) => url.trim() && !routineSourceUrl(url)) &&
               <p className="routine-draft-note">Use a public HTTP or HTTPS URL.</p>}
           </fieldset>
-          {update.isError && <p role="alert">{update.error.message}</p>}
+          {stale && !data.savedRoutine && <EditorConflict message="This routine draft changed. Choose which copy to edit."
+            disabled={update.isPending} resolve={(keepMine) => {
+              setEditing({ revision: data.revision, draft: keepMine ? draft : data.draft });
+              update.reset();
+            }} />}
+          {data.savedRoutine && <p role="status">This draft is already saved. Open the routine to make changes.</p>}
+          {!stale && !data.savedRoutine && update.isError && <p role="alert">{update.error.message}</p>}
           <div className="routine-actions">
-            <button type="submit" className="briefing-button" disabled={update.isPending || !draft.schedule.weekdays.length ||
+            <button type="submit" className="briefing-button" disabled={stale || !!data.savedRoutine || update.isPending || !draft.schedule.weekdays.length ||
               !hasSources || !validUrls || !draft.name.trim() || !draft.timeZone.trim() || !draft.schedule.localTime}>{update.isPending ? "Checking preview…" : "Update preview"}</button>
             <button type="button" className="routine-secondary" disabled={update.isPending} onClick={() => {
               closeEditor();

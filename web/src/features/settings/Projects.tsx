@@ -1,3 +1,4 @@
+import { EditorConflict } from "../../components/ui/EditorConflict.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -45,9 +46,8 @@ function ProjectEditor({ initial, latest, onClose, onSave }: {
       client.setQueryData(projectsQuery.queryKey, result);
       onSave();
     },
-    onError: () => {
-      void client.invalidateQueries({ queryKey: projectsQuery.queryKey });
-      void client.invalidateQueries({ queryKey: attachmentsQuery.queryKey });
+    onError: async () => {
+      await Promise.all([projectsQuery, memoriesQuery, attachmentsQuery].map(({ queryKey }) => client.invalidateQueries({ queryKey })));
     },
   });
   const stale = base !== undefined && base.revision !== latest?.revision;
@@ -90,16 +90,21 @@ function ProjectEditor({ initial, latest, onClose, onSave }: {
           onChange={(fileIds) => update({ fileIds })} />
       </>}
     </fieldset>
-    {stale && <p role="alert">This project changed. Load the saved scope before applying your changes.</p>}
-    {save.isError && <p role="alert">{save.error instanceof ChatRequestError ? save.error.message : "Couldn’t save the project."}</p>}
+    {stale && latest && <EditorConflict message="This project changed. Choose which scope to edit."
+      disabled={save.isPending || !loaded} resolve={(keepMine) => {
+        setBase(latest);
+        setDraft(keepMine ? {
+          ...draft,
+          memoryIds: draft.memoryIds.filter((id) => memories.data?.memories.some((memory) => memory.id === id)),
+          fileIds: draft.fileIds.filter((id) => files.data?.files.some((file) => file.id === id)),
+        } : latest);
+        save.reset();
+      }} />}
+    {!stale && save.isError && <p role="alert">{save.error instanceof ChatRequestError ? save.error.message : "Couldn’t save the project."}</p>}
     <div className="project-actions">
       <button type="button" className="composer-action" disabled={save.isPending} onClick={onClose}>Cancel</button>
-      {stale && latest ? <button key="reload" type="button" className="briefing-button" onClick={() => {
-        setDraft(latest);
-        setBase(latest);
-        save.reset();
-      }}>Load saved scope</button> : <button key="save" className="briefing-button" type="submit"
-        disabled={!draft.name.trim() || save.isPending || stale || !loaded}>Save project</button>}
+      {!stale && <button className="briefing-button" type="submit"
+        disabled={!draft.name.trim() || save.isPending || !loaded}>Save project</button>}
     </div>
   </form>;
 }

@@ -276,6 +276,7 @@ private struct RoutineDraftEditor: View {
     @State private var baseline: String?
     @State private var busy = false
     @State private var conflicted = false
+    @State private var latest: RoutineDraft?
     @State private var saved: Routine?
 
     var body: some View {
@@ -284,7 +285,9 @@ private struct RoutineDraftEditor: View {
                 Section { Text(saved.status == "enabled" ? "Routine enabled." : "Routine saved paused.")
                     NavigationLink("Open routine") { RoutineDetail(api: api, id: saved.id, open: open) }
                 }
-            } else if !conflicted {
+            } else if let routine = data.savedRoutine {
+                Section { NavigationLink("Open routine") { RoutineDetail(api: api, id: routine.id, open: open) } }
+            } else {
                 Section {
                     TextField("Name", text: $data.draft.name)
                     TextField("Time zone", text: $data.draft.timeZone).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -297,38 +300,67 @@ private struct RoutineDraftEditor: View {
                         set: { data.draft.webSources = $0.split(whereSeparator: \.isNewline).map { WebSource(url: String($0), title: nil) } }), axis: .vertical)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
-                Section {
-                    if baseline != signature { Button("Update preview", action: saveDraft).disabled(busy || data.draft.schedule.weekdays.isEmpty) }
-                    else {
-                        ForEach(data.preview.upcoming, id: \.self) { Text(dateLabel($0, timeZone: data.preview.timeZone)) }
-                        Button("Create and enable") { confirm(true) }.disabled(busy || !data.preview.canEnable)
-                        Button("Save paused") { confirm(false) }.disabled(busy)
+                if let latest {
+                    Section(latest.savedRoutine == nil ? "This routine draft changed" : "This routine is already saved") {
+                        Button("Load the saved copy") { resolve(latest, keepMine: false) }
+                        if latest.savedRoutine == nil { Button("Keep mine") { resolve(latest, keepMine: true) } }
                     }
                 }
+                Section {
+                    if baseline != signature(data.draft) {
+                        Button("Update preview", action: saveDraft).disabled(data.draft.schedule.weekdays.isEmpty)
+                    } else {
+                        ForEach(data.preview.upcoming, id: \.self) { Text(dateLabel($0, timeZone: data.preview.timeZone)) }
+                        Button("Create and enable") { confirm(true) }.disabled(!data.preview.canEnable)
+                        Button("Save paused") { confirm(false) }
+                    }
+                }.disabled(conflicted)
             }
-            if let error {
+            if let error, latest == nil {
                 InlineFailure(text: error)
-                if conflicted { Button("Reload draft", action: reload).disabled(busy) }
+                if conflicted { Button("Check for the saved copy", action: reload) }
             }
-        }.navigationTitle("Routine draft")
-            .onAppear { if baseline == nil { baseline = signature } }
+        }.disabled(busy).navigationTitle("Routine draft")
+            .onAppear { if baseline == nil { baseline = signature(data.draft) } }
     }
-    private var signature: String {
-        let fields = DraftRoutineSave(data.draft, revision: 0)
+    private func signature(_ draft: RoutineDraft.Fields) -> String {
+        let fields = DraftRoutineSave(draft, revision: 0)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return (try? encoder.encode(fields)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
-    private func reload() { update { try await api.get(path) } }
-    private func saveDraft() { update { try await api.post(path, DraftRoutineSave(data.draft, revision: data.revision)) } }
-    private func update(_ work: @escaping () async throws -> RoutineDraft) {
+    private func resolve(_ copy: RoutineDraft, keepMine: Bool) {
+        var next = copy
+        if keepMine { next.draft = data.draft }
+        data = next
+        baseline = signature(copy.draft)
+        updated(copy)
+        latest = nil
+        conflicted = false
+        error = nil
+    }
+    private func reload() {
         busy = true
         Task {
             defer { busy = false }
-            do { let value = try await work(); data = value; updated(value); error = nil; conflicted = false; baseline = signature }
-            catch { fail(error) }
+            await fetchConflict()
         }
     }
+    private func fetchConflict() async {
+        do { latest = try await api.get(path) }
+        catch { self.error = "Couldn’t load the saved draft. Try again." }
+    }
+    private func saveDraft() {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let value: RoutineDraft = try await api.post(path, DraftRoutineSave(data.draft, revision: data.revision))
+                resolve(value, keepMine: false)
+            } catch { await fail(error) }
+        }
+    }
+
     private func confirm(_ enable: Bool) {
         busy = true
         Task {
@@ -338,12 +370,15 @@ private struct RoutineDraftEditor: View {
                 saved = result
                 if let synced: RoutineDraft = try? await api.get(path) { updated(synced) }
                 error = nil
-            } catch { fail(error) }
+            } catch { await fail(error) }
         }
     }
-    private func fail(_ failure: Error) {
-        if case APIError.status(409, _) = failure { conflicted = true }
+    private func fail(_ failure: Error) async {
         error = failure.localizedDescription
+        if case APIError.status(409, _) = failure {
+            conflicted = true
+            await fetchConflict()
+        }
     }
 }
 

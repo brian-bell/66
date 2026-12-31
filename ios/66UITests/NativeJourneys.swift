@@ -219,6 +219,194 @@ import XCTest
         awaitElement(app.staticTexts["Routine saved paused."])
     }
 
+    // Approved editor review: a stale draft keeps its fields until the person chooses a copy.
+    func testRoutineDraftConflict() async throws {
+        try await draftConflict(watch: false)
+    }
+
+    func testWatchDraftConflict() async throws {
+        try await draftConflict(watch: true)
+    }
+
+    private func draftConflict(watch: Bool) async throws {
+        continueAfterFailure = false
+        try await control("reset")
+        let app = launch()
+        signIn(app)
+        newChat(app)
+        send(watch ? "Watch https://example.com/releases every weekday at 9 and only tell me when the version changes."
+             : "Draft a weekday briefing called Review queue at 8 AM with GitHub only.", in: app)
+        let review = app.buttons[watch ? "Review watch" : "Review routine"]
+        reveal(review, in: app)
+        review.tap()
+        let thread = try await latestThread()
+        let transcript = try await messages(thread)
+        let entry = try XCTUnwrap(transcript.first { $0[watch ? "watchDraft" : "routineDraft"] as? Bool == true }?["id"] as? Int)
+        let path = "/api/conversations/\(thread)/\(watch ? "watch-drafts" : "routine-drafts")/\(entry)"
+        let fields = watch ? "configuration" : "draft"
+        let name = app.textFields[watch ? "Watch name" : "Name"]
+        let mine = watch ? "Monitor the release candidate" : "Review urgent pull requests"
+        let save = app.buttons[watch ? "Check source and preview" : "Update preview"]
+        let keep = app.buttons["Keep mine"]
+        let load = app.buttons["Load the saved copy"]
+        let label = watch ? "watch" : "routine"
+        awaitHittable(name)
+        enter(name, mine, replacing: true)
+
+        func remoteEdit(_ title: String) async throws {
+            let saved = try await serviceJSON(path)
+            var configuration = try XCTUnwrap(saved[fields] as? [String: Any])
+            configuration["name"] = title
+            _ = try await serviceJSON(path, method: watch ? "PUT" : "POST", body: [
+                fields: configuration, "revision": try XCTUnwrap(saved["revision"] as? Int),
+            ])
+        }
+
+        let first = watch ? "Monitor stable releases" : "Review the daily queue"
+        try await remoteEdit(first)
+        reveal(save, in: app)
+        save.tap()
+        let conflict = app.buttons.matching(NSPredicate(format: "label IN %@", [
+            "Keep mine", "Discard edits and reload", "Reload draft",
+        ])).firstMatch
+        reveal(conflict, in: app)
+        XCTAssertTrue(keep.exists, "A stale draft must offer to retain the typed fields.")
+        app.swipeUp()
+        capture("\(label)-draft-conflict", app)
+        keep.tap()
+
+        let second = watch ? "Monitor security releases" : "Review the weekly queue"
+        try await remoteEdit(second)
+        reveal(save, in: app)
+        save.tap()
+        reveal(load, in: app)
+        load.tap()
+        for _ in 0..<8 where !name.isHittable { app.swipeDown() }
+        awaitHittable(name)
+        XCTAssertEqual(name.value as? String, second)
+
+        enter(name, mine, replacing: true)
+        try await remoteEdit(first)
+        reveal(save, in: app)
+        save.tap()
+        reveal(keep, in: app)
+        keep.tap()
+        reveal(save, in: app)
+        save.tap()
+        if watch { awaitElement(app.staticTexts["watch-baseline"], timeout: 15) }
+        else { awaitElement(app.buttons["Save paused"], in: app) }
+        let saved = try await serviceJSON(path)
+        XCTAssertEqual((saved[fields] as? [String: Any])?["name"] as? String, mine)
+    }
+
+    // Approved editor review: an existing native editor keeps typed fields across a stale save.
+    func testMemoryAndProjectConflicts() async throws {
+        continueAfterFailure = false
+        try await control("reset")
+        let memories = "/api/chat/memories"
+        let projects = "/api/chat/projects"
+        let note = try await serviceJSON(memories, method: "POST", body: [
+            "text": "Use SQLite for the prototype.", "kind": "decision", "topic": "Prototype storage",
+        ])
+        let memory = try XCTUnwrap((note["memories"] as? [[String: Any]])?.first)
+        let memoryPath = "\(memories)/\(try XCTUnwrap(memory["id"] as? String))"
+        let scope = try await serviceJSON(projects, method: "POST", body: [
+            "name": "Prototype storage", "conversationIds": [], "memoryIds": [], "fileIds": [],
+        ])
+        let project = try XCTUnwrap((scope["projects"] as? [[String: Any]])?.first)
+        let projectPath = "\(projects)/\(try XCTUnwrap(project["id"] as? String))"
+        let app = launch()
+        signIn(app)
+        openSettings(app)
+        reveal(element("Memories", app), in: app)
+        element("Memories", app).tap()
+        reveal(app.buttons["Correct"], in: app)
+        app.buttons["Correct"].tap()
+        let correction = element("Corrected memory", app)
+        let corrected = "Use PostgreSQL for the prototype."
+        reveal(app.buttons["Clear text"], in: app)
+        app.buttons["Clear text"].tap()
+        awaitHittable(correction)
+        enter(correction, corrected)
+        _ = try await serviceJSON(memoryPath, method: "PATCH", body: [
+            "text": "Benchmark SQLite first.", "baseRevision": try XCTUnwrap(memory["revision"] as? Int),
+        ])
+        let saveCorrection = app.buttons["Save correction"]
+        reveal(saveCorrection, in: app)
+        saveCorrection.tap()
+        let keepMemory = app.buttons["Keep my edit"]
+        reveal(keepMemory, in: app)
+        keepMemory.tap()
+        for _ in 0..<5 where !saveCorrection.isHittable { app.swipeDown() }
+        awaitHittable(saveCorrection)
+        saveCorrection.tap()
+        awaitElement(app.staticTexts[corrected], in: app)
+        back(app)
+
+        let openProjects = element("Projects", app)
+        for _ in 0..<5 where !openProjects.isHittable { app.swipeDown() }
+        awaitHittable(openProjects)
+        openProjects.tap()
+        let row = app.buttons["Prototype storage"]
+        awaitHittable(row)
+        row.tap()
+        let name = app.textFields["Project name"]
+        let typed = "Prototype storage review"
+        awaitHittable(name)
+        enter(name, typed, replacing: true)
+        _ = try await serviceJSON(projectPath, method: "PATCH", body: [
+            "name": "Prototype database", "conversationIds": [], "memoryIds": [], "fileIds": [],
+            "baseRevision": try XCTUnwrap(project["revision"] as? Int),
+        ])
+        let saveProject = app.buttons["Save project"]
+        reveal(saveProject, in: app)
+        saveProject.tap()
+        let keepProject = app.buttons["Keep my changes"]
+        reveal(keepProject, in: app)
+        keepProject.tap()
+        reveal(saveProject, in: app)
+        saveProject.tap()
+        awaitElement(app.buttons[typed])
+    }
+
+    func testResearchBriefKeepsTypedObjective() async throws {
+        continueAfterFailure = false
+        try await control("reset")
+        let app = launch()
+        signIn(app)
+        newChat(app)
+        send("Dig into the Node.js LTS release schedule and explain when Node.js 24 is supported.", in: app)
+        let review = app.buttons["Review search terms"]
+        reveal(review, in: app)
+        review.tap()
+        let objective = app.descendants(matching: .any)["research-objective"].firstMatch
+        awaitHittable(objective)
+        let original = try XCTUnwrap(objective.value as? String)
+        enter(objective, " Focus on maintenance.")
+        let typed = try XCTUnwrap(objective.value as? String)
+        XCTAssertNotEqual(typed, original)
+        let thread = try await latestThread()
+        let transcript = try await messages(thread)
+        let entry = try XCTUnwrap(transcript.first { $0["skillOffer"] as? Bool == true }?["id"] as? Int)
+        let path = "/api/conversations/\(thread)/skill-offers/\(entry)"
+        let card = try await serviceJSON(path)
+        var preview = try XCTUnwrap((card["offer"] as? [String: Any])?["preview"] as? [String: Any])
+        preview["question"] = "Confirm the Node.js 24 support dates."
+        _ = try await serviceJSON(path, method: "PUT", body: preview)
+        let save = app.buttons["Save brief"]
+        reveal(save, in: app)
+        save.tap()
+        let keep = app.buttons["Keep my edits"]
+        reveal(keep, in: app)
+        keep.tap()
+        reveal(save, in: app)
+        save.tap()
+        reveal(app.buttons["Start"], in: app)
+        let latest = try await serviceJSON(path)
+        let result = (latest["offer"] as? [String: Any])?["preview"] as? [String: Any]
+        XCTAssertEqual(result?["question"] as? String, typed.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     func testSteeringAndHistory() async throws {
         continueAfterFailure = false
         try await control("reset")
