@@ -9,7 +9,7 @@ export type ConversationScope = { mode?: "temporary" | "project"; projectId?: st
 export type ConversationSummary = ConversationScope & { id: number; title: string; isRoot: boolean; kind?: "briefing" | "skill"; routineId?: string };
 export type ConversationList = { rootId: number; conversations: ConversationSummary[] };
 export type ChatVisibility = { hidden: boolean; canHide: boolean };
-export type ChatVisibilityChange = { hidden: boolean; expectedTitle?: string };
+export type ChatVisibilityChange = { hidden: boolean };
 export type CreateConversation = ConversationScope & { requestId: string };
 
 export function parseConversationId(value: string) {

@@ -247,9 +247,8 @@ test("hidden chats stay out of lists and personal and project recall until broug
   assert.ok(routine.conversationId);
   assert.equal((await request("PATCH", `${url}/${routine.conversationId}/visibility`, { hidden: true })).statusCode, 409);
   assert.equal((await request("GET", `${url}/${routine.conversationId}`)).json().canHide, false);
-  assert.equal((await request("PATCH", visibility, { hidden: true, expectedTitle: "Wrong title" })).statusCode, 409);
   assert.ok((await ids(url)).includes(id));
-  assert.equal((await request("PATCH", visibility, { hidden: true, expectedTitle: title })).statusCode, 200);
+  assert.equal((await request("PATCH", visibility, { hidden: true })).statusCode, 200);
   await state.restart();
   assert.ok(!(await ids(url)).includes(id));
   assert.deepEqual(await ids(`${url}/hidden`), [id]);

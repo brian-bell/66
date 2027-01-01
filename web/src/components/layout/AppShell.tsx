@@ -101,8 +101,7 @@ function NavigationPane({ onNavigate }: { onNavigate?: () => void }) {
 function useChatVisibilityChange() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, title, hidden }: { id: number; title: string; hidden: boolean }) =>
-      changeChatVisibility(id, { hidden, expectedTitle: title }),
+    mutationFn: ({ id, hidden }: { id: number; hidden: boolean }) => changeChatVisibility(id, { hidden }),
     onSuccess: async () => {
       await Promise.all([
         client.invalidateQueries({ queryKey: conversationsQuery.queryKey }),
@@ -126,7 +125,7 @@ function HiddenChats({ open, onClose }: { open: boolean; onClose: () => void }) 
       {data.conversations.map(({ id, title }) => <li key={id}>
         <span>{title}</span>
         <button type="button" className="composer-action" aria-label={`Bring back ${title}`} disabled={restore.isPending}
-          onClick={() => restore.mutate({ id, title, hidden: false })}>Bring back</button>
+          onClick={() => restore.mutate({ id, hidden: false })}>Bring back</button>
       </li>)}
     </ul> : <div className="recent-message"><p role="status">{data ? "No hidden chats." : "Loading hidden chats…"}</p></div>}
     {restore.isError && <p role="alert">Couldn’t bring the chat back. Try again.</p>}
@@ -272,7 +271,7 @@ export function AppShell() {
           <Download /> Download raw archive
         </DownloadChat>
         {selected.canHide && !selected.hidden && <button type="button" className="conversation-link" disabled={hide.isPending}
-          onClick={() => hide.mutate({ id: selected.id, title: selected.title, hidden: true }, {
+          onClick={() => hide.mutate({ id: selected.id, hidden: true }, {
             onSuccess: () => {
               closeDialog("chat-options");
               void navigate({ to: "/chat", replace: true });
