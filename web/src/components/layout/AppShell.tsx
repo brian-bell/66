@@ -1,13 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
-import { Link, Outlet, useMatch, useRouterState } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, Outlet, useMatch, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
-  Activity, Bookmark, CalendarClock, CalendarDays, ChevronDown, ChevronRight, Download, Ellipsis, LogOut, Menu, MessageCircle, PanelLeftClose, PanelLeftOpen,
+  Activity, Bookmark, CalendarClock, CalendarDays, ChevronDown, ChevronRight, Download, Ellipsis, EyeOff, LogOut, Menu, MessageCircle, PanelLeftClose, PanelLeftOpen,
   Settings, SlidersHorizontal, SquarePen, Telescope,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ConversationSummary } from "../../../../shared/contracts/chat.ts";
 import { signOut } from "../../api/auth.ts";
-import { conversationsQuery } from "../../api/chat.ts";
+import { changeChatVisibility, ChatRequestError, conversationsQuery, hiddenChatsQuery } from "../../api/chat.ts";
 import { RunBriefing } from "../../features/briefing/RunBriefing.tsx";
 import { DownloadChat } from "../../features/chat/DownloadChat.tsx";
 import { blackAndGold } from "../../themes/black-and-gold/theme.ts";
@@ -98,11 +98,48 @@ function NavigationPane({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+function useChatVisibilityChange() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, hidden }: { id: number; hidden: boolean }) => changeChatVisibility(id, { hidden }),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: conversationsQuery.queryKey }),
+        client.invalidateQueries({ queryKey: hiddenChatsQuery.queryKey }),
+      ]);
+    },
+  });
+}
+
+function HiddenChats({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { data, isError, refetch } = useQuery({ ...hiddenChatsQuery, enabled: open });
+  const restore = useChatVisibilityChange();
+  return <Dialog id="hidden-chats" title="Hidden chats" className="conversation-menu" onClose={() => {
+    restore.reset();
+    onClose();
+  }}>
+    {isError ? <div className="recent-message">
+      <p role="status">Couldn’t load hidden chats.</p>
+      <button type="button" onClick={() => void refetch()}>Try again</button>
+    </div> : data?.conversations.length ? <ul className="hidden-chats-list">
+      {data.conversations.map(({ id, title }) => <li key={id}>
+        <span>{title}</span>
+        <button type="button" className="composer-action" aria-label={`Bring back ${title}`} disabled={restore.isPending}
+          onClick={() => restore.mutate({ id, hidden: false })}>Bring back</button>
+      </li>)}
+    </ul> : <div className="recent-message"><p role="status">{data ? "No hidden chats." : "Loading hidden chats…"}</p></div>}
+    {restore.isError && <p role="alert">Couldn’t bring the chat back. Try again.</p>}
+  </Dialog>;
+}
+
 export function AppShell() {
   const shell = useRef<HTMLDivElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const expandToggle = useRef<HTMLButtonElement>(null);
   const [collapsed, setCollapsed] = useState(false);
+  const [hiddenOpen, setHiddenOpen] = useState(false);
+  const navigate = useNavigate();
+  const hide = useChatVisibilityChange();
   const pathname = useRouterState({ select: ({ location }) => location.pathname });
   const { data } = useQuery(conversationsQuery);
   const conversations = data?.conversations ?? [];
@@ -210,11 +247,17 @@ export function AppShell() {
           <ConversationLinks conversations={conversations} onNavigate={() => closeDialog("conversations")} />
         </div>}
         <div className="conversation-group">
+          <button type="button" className="conversation-link" aria-haspopup="dialog" aria-controls="hidden-chats"
+            onClick={() => { closeDialog("conversations"); setHiddenOpen(true); showDialog("hidden-chats"); }}><EyeOff /> Hidden chats</button>
           <ConnectionsLink onNavigate={() => closeDialog("conversations")} />
           <button type="button" className="conversation-link" onClick={signOut}><LogOut /> Sign out</button>
         </div>
       </Dialog>
-      {selected && <Dialog id="chat-options" title="Conversation options" className="conversation-menu">
+      <HiddenChats open={hiddenOpen} onClose={() => {
+        setHiddenOpen(false);
+        showDialog("conversations");
+      }} />
+      {selected && <Dialog id="chat-options" title="Conversation options" className="conversation-menu" onClose={() => hide.reset()}>
         <NewChatLink onNavigate={() => closeDialog("chat-options")} />
         <RunBriefing key={selected?.routineId} routineId={selected?.routineId} className="conversation-link" onStart={() => closeDialog("chat-options")} />
         <Link to="/settings/profile" hash="memory-title" className="conversation-link" onClick={() => closeDialog("chat-options")}>
@@ -227,6 +270,15 @@ export function AppShell() {
           onDownload={() => closeDialog("chat-options")}>
           <Download /> Download raw archive
         </DownloadChat>
+        {selected.canHide && !selected.hidden && <button type="button" className="conversation-link" disabled={hide.isPending}
+          onClick={() => hide.mutate({ id: selected.id, hidden: true }, {
+            onSuccess: () => {
+              closeDialog("chat-options");
+              void navigate({ to: "/chat", replace: true });
+            },
+          })}><EyeOff /> Hide chat</button>}
+        {hide.isError && <p role="alert">{hide.error instanceof ChatRequestError && hide.error.status === 409
+          ? hide.error.message : "Couldn’t hide the chat. Try again."}</p>}
       </Dialog>}
     </div>
   );

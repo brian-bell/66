@@ -148,6 +148,7 @@ export function openChatContent(path: string, runtime: () => Harness) {
         revision INTEGER NOT NULL, text TEXT NOT NULL, createdAt TEXT NOT NULL,
         requestKey TEXT NOT NULL, input TEXT NOT NULL, PRIMARY KEY(artifactId, revision), UNIQUE(artifactId, requestKey)
       );
+      CREATE TABLE IF NOT EXISTS hidden_chats (conversationId INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS chat_memory_context (
         conversationId INTEGER NOT NULL, entryId INTEGER NOT NULL,
         memories TEXT NOT NULL, PRIMARY KEY(conversationId, entryId)
@@ -158,6 +159,9 @@ export function openChatContent(path: string, runtime: () => Harness) {
     throw error;
   }
 
+  const hiddenChat = db.prepare("SELECT 1 FROM hidden_chats WHERE conversationId = ?");
+  const hideChat = db.prepare("INSERT OR IGNORE INTO hidden_chats VALUES (?)");
+  const restoreChat = db.prepare("DELETE FROM hidden_chats WHERE conversationId = ?");
   const file = db.prepare("SELECT * FROM chat_files WHERE id = ?");
   const metadata = db.prepare("SELECT id, name, mimeType, size FROM chat_files WHERE id = ?");
   const listFiles = db.prepare("SELECT id, name, mimeType, size FROM chat_files ORDER BY rowid DESC");
@@ -261,6 +265,8 @@ export function openChatContent(path: string, runtime: () => Harness) {
   return {
     extension,
     close: () => db.close(),
+    isHidden: (id: number) => Boolean(hiddenChat.get(id)),
+    setHidden: (id: number, hidden: boolean) => (hidden ? hideChat : restoreChat).run(id),
     async upload(input: UploadChatFile, signal: AbortSignal): Promise<UploadedChatFile> {
       const name = input.name.normalize("NFC").trim();
       if (!name || /[\p{Cc}\p{Cf}/\\]/u.test(name)) throw new ChatContentError(400, "Invalid file name.");

@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import type { ChatCapabilities, ChatControl, ChatControls, ChatProject, ChatRevision, ChatRevisionAccepted, ConversationList, ConversationScope, ConversationSummary, CreateMemory, MemoryList, ProjectInput, ProjectList, RetryTurn, Transcript, Turn, TurnAccepted, TurnContext, UpdateMemory } from "../../../shared/contracts/chat.ts";
+import type { ChatCapabilities, ChatControl, ChatControls, ChatProject, ChatRevision, ChatRevisionAccepted, ChatVisibility, ChatVisibilityChange, ConversationList, ConversationScope, ConversationSummary, CreateMemory, MemoryList, ProjectInput, ProjectList, RetryTurn, Transcript, Turn, TurnAccepted, TurnContext, UpdateMemory } from "../../../shared/contracts/chat.ts";
 import { apiFetch } from "./auth.ts";
 
 const conversationsUrl = "/api/conversations";
@@ -26,17 +26,22 @@ export const conversationsQuery = queryOptions({
   queryFn: async ({ signal }) => readJson<ConversationList>(await apiFetch(conversationsUrl, { signal })),
 });
 
+export const hiddenChatsQuery = queryOptions({
+  queryKey: ["hidden-chats"],
+  queryFn: async ({ signal }) => readJson<ConversationList>(await apiFetch(`${conversationsUrl}/hidden`, { signal })),
+});
+
 export async function getConversation(id: number, signal: AbortSignal) {
   for (const delay of [200, 400, 800]) {
     try {
-      return await readJson<ConversationSummary>(await apiFetch(conversationUrl(id), { signal }));
+      return await readJson<ConversationSummary & Partial<ChatVisibility>>(await apiFetch(conversationUrl(id), { signal }));
     } catch (error) {
       if (signal.aborted || error instanceof ChatRequestError && error.status < 500) throw error;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
   signal.throwIfAborted();
-  return readJson<ConversationSummary>(await apiFetch(conversationUrl(id), { signal }));
+  return readJson<ConversationSummary & Partial<ChatVisibility>>(await apiFetch(conversationUrl(id), { signal }));
 }
 
 async function post<T>(url: string, body: object, method = "POST") {
@@ -46,6 +51,10 @@ async function post<T>(url: string, body: object, method = "POST") {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
   }));
+}
+
+export function changeChatVisibility(id: number, change: ChatVisibilityChange) {
+  return post<ChatVisibility>(`${conversationUrl(id)}/visibility`, change, "PATCH");
 }
 
 export async function downloadChat(id: number, archive = false) {

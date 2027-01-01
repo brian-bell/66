@@ -155,7 +155,7 @@ function selectMemories(saved: readonly Memory[], prompt: string, projectId?: st
   }).sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0)).slice(0, 12);
 }
 
-export function chatMemory(content: ChatContent) {
+export function chatMemory(content: ChatContent, isHidden: (id: number) => boolean) {
   return defineExtension({
     name: "66.chat-memory",
     hooks: [hook(GenerationTask, {
@@ -214,11 +214,12 @@ export function chatMemory(content: ChatContent) {
           return (await Promise.all(project.conversationIds.map((id) => tx.conversation(id as typeof api.conversationId)))).filter((item) => !!item);
         }, context) : (await api.commit((tx) => tx.scanConversations({ order: "descending" }, 40), context)).items;
         for (const { id, parent, owner } of recent || []) {
-          if ((!projectId && parent) || owner || id === api.conversationId) continue;
+          if ((!projectId && parent) || owner || id === api.conversationId || isHidden(id)) continue;
           const sourceScope = await api.snapshot(ChatScope, id, context);
           if (sourceScope?.mode === "temporary" || sourceScope?.projectId && sourceScope.projectId !== projectId ||
               !sourceScope?.mode && await api.snapshot(InternalBriefing, id, context)) continue;
           const page = await api.commit((tx) => tx.scanEntries({ conversationId: id, order: "descending" }, 80), context);
+          if (isHidden(id)) continue;
           let reply: string | undefined;
           const following: string[] = [];
           for (const entry of page.items) {

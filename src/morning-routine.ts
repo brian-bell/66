@@ -229,6 +229,8 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
       });
     },
     enabledIds: () => enabled.all().map(({ id }) => String(id)),
+    isEnabledConversation: (conversationId: number) => enabled.all().some(({ id }) =>
+      forId(String(id))?.configuration().conversationId === conversationId),
     list: () => ids.all().map(({ id }) => forId(String(id))!.get()),
     create({ requestId: id, ...configuration }: CreateRoutine) {
       return createRoutine(id, configuration, () => null);

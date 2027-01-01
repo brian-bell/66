@@ -494,9 +494,11 @@ private struct ProjectEditor: View {
                 Text("Project chats retrieve only relevant context from the chats, decisions and files selected here.")
             }
             if let conversations, let memories, let files {
+                let hiddenChatIDs = conversationIDs.subtracting(conversations.map(\.id))
                 Section("Chats") {
-                    if conversations.isEmpty { Text("No chats available.").foregroundStyle(.secondary) }
+                    if conversations.isEmpty && hiddenChatIDs.isEmpty { Text("No chats available.").foregroundStyle(.secondary) }
                     ForEach(conversations) { chat in Toggle(chat.title, isOn: binding($conversationIDs, chat.id)) }
+                    ForEach(hiddenChatIDs.sorted(), id: \.self) { id in Toggle("Hidden chat", isOn: binding($conversationIDs, id)) }
                 }
                 Section("Decisions") {
                     if memories.isEmpty { Text("No saved decisions available.").foregroundStyle(.secondary) }
@@ -563,7 +565,9 @@ private struct ProjectEditor: View {
     }
 
     private func discardUnavailable() {
-        if let conversations { conversationIDs.formIntersection(conversations.map(\.id)) }
+        if let conversations {
+            conversationIDs.formIntersection(Set(conversations.map(\.id)).union(project?.conversationIds ?? []))
+        }
         if let memories { memoryIDs.formIntersection(memories.map(\.id)) }
         if let files { fileIDs.formIntersection(files.map(\.id)) }
     }

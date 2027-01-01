@@ -470,6 +470,10 @@ dialog::backdrop { background: var(--scrim); }
 .conversation-menu .dialog-heading { padding-inline-start: .6875rem; margin-bottom: .375rem; }
 .conversation-menu .dialog-heading h2 { font-size: 1.125rem; }
 .conversation-menu .conversation-link { width: 100%; }
+.hidden-chats-list { display: grid; gap: .375rem; padding: 0 .6875rem; }
+.hidden-chats-list li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.hidden-chats-list li > span { min-width: 0; overflow-wrap: anywhere; }
+.hidden-chats-list button { flex: none; }
 .conversation-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: .125rem; }
 .conversation-group + .conversation-group { border-top: 1px solid var(--border); margin-top: .5rem; padding-top: .5rem; }
 

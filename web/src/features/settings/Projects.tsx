@@ -57,6 +57,9 @@ function ProjectEditor({ initial, latest, onClose, onSave }: {
   }
   const loaded = chats.data && memories.data && files.data;
   const failed = chats.isError || memories.isError || files.isError;
+  const visibleChats = chats.data?.conversations.filter(({ kind, mode, projectId }) =>
+    !kind && mode !== "temporary" && (!projectId || projectId === base?.id)) ?? [];
+  const visibleChatIds = new Set(visibleChats.map(({ id }) => id));
   return <form className="project-editor" onSubmit={(event) => {
     event.preventDefault();
     if (draft.name.trim() && !stale && loaded && !save.isPending) {
@@ -75,8 +78,10 @@ function ProjectEditor({ initial, latest, onClose, onSave }: {
       {!failed && !loaded && <p role="status">Loading project sources…</p>}
       {loaded && <>
         <Choices label="Chats" selected={draft.conversationIds} limit={40}
-          choices={chats.data.conversations.filter(({ kind, mode, projectId }) =>
-            !kind && mode !== "temporary" && (!projectId || projectId === base?.id)).map(({ id, title }) => ({ id, label: title }))}
+          choices={[
+            ...visibleChats.map(({ id, title }) => ({ id, label: title })),
+            ...draft.conversationIds.filter((id) => !visibleChatIds.has(id)).map((id) => ({ id, label: "Hidden chat" })),
+          ]}
           onChange={(conversationIds) => update({ conversationIds })} />
         <Choices label="Memories" selected={draft.memoryIds} limit={100}
           choices={memories.data.memories.filter(({ projectId }) => !projectId || projectId === base?.id)
