@@ -563,7 +563,9 @@ private struct ProjectEditor: View {
     }
 
     private func discardUnavailable() {
-        if let conversations { conversationIDs.formIntersection(conversations.map(\.id)) }
+        if let conversations {
+            conversationIDs.formIntersection(Set(conversations.map(\.id)).union(project?.conversationIds ?? []))
+        }
         if let memories { memoryIDs.formIntersection(memories.map(\.id)) }
         if let files { fileIDs.formIntersection(files.map(\.id)) }
     }

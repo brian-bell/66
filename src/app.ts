@@ -8,7 +8,7 @@ import { ConversationBusy, type ConversationView, type LiveState } from "@earend
 import Fastify, { LogController, type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import {
   maxMessageLength, parseConversationId, requestIdPattern, type CreateConversation, type Progress,
-  type ChatControl, type ChatRevision, type ConversationScope, type RetryTurn, type Turn, type TurnAccepted,
+  type ChatControl, type ChatRevision, type ChatVisibilityChange, type ConversationScope, type RetryTurn, type Turn, type TurnAccepted,
 } from "../shared/contracts/chat.ts";
 import { ChatControlConflict } from "./chat-controls.ts";
 import { ChatContinuation, continuationSuffix } from "./chat-revisions.ts";
@@ -88,6 +88,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   usageClock = Date.now }: ChatOptions,
   localOrigin: string, httpsOrigin?: URL) {
   const expected = digest(ownerToken);
+  if (briefings) session.protectEnabledRoutineChats(briefings.routines.isEnabledConversation);
   const activeStreams = new Set<() => void>();
   app.addHook("preClose", async () => {
     for (const close of activeStreams) close();
@@ -148,6 +149,7 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   });
 
   app.get("/api/conversations", () => session.listThreads());
+  app.get("/api/conversations/hidden", () => session.listThreads(true));
   app.post<{ Body: CreateConversation }>("/api/conversations", {
     bodyLimit: 1024,
     schema: {
@@ -165,7 +167,27 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   });
   app.get<{ Params: ThreadParams }>("/api/conversations/:threadId", async (request, reply) => {
     const thread = await findThread(request);
-    return thread ? thread.describe() : reply.callNotFound();
+    if (!thread) return reply.callNotFound();
+    const summary = await thread.describe();
+    return { ...summary, ...session.chatVisibility(summary.id) };
+  });
+  app.patch<{ Params: ThreadParams; Body: ChatVisibilityChange }>("/api/conversations/:threadId/visibility", {
+    bodyLimit: 4096,
+    schema: { body: { type: "object", additionalProperties: false, required: ["hidden"],
+      properties: { hidden: { type: "boolean" }, expectedTitle: { type: "string" } } } },
+  }, async (request, reply) => {
+    if (!jsonRequest(request)) return reply.code(415).send({ error: "Send an application/json body" });
+    const thread = await findThread(request);
+    if (!thread) return reply.callNotFound();
+    const { hidden, expectedTitle } = request.body;
+    const summary = await thread.describe();
+    if (expectedTitle !== undefined && summary.title !== expectedTitle) {
+      return reply.code(409).send({ error: "The chat title does not match." });
+    }
+    if (!session.setChatHidden(summary.id, hidden)) {
+      return reply.code(409).send({ error: "Conversation and enabled routine chats can’t be hidden." });
+    }
+    return session.chatVisibility(summary.id);
   });
 
   registerThreadRoutes(app, "/api/chat", "/api/chat", () => session, activeStreams, session.capabilities);

@@ -356,7 +356,10 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     const skillInvoking = invoking(skills.unavailable, skills.reportContext);
     const sources = chatSources(skillWeb, readChatSource, routineTimeZone);
     registry.install(sources);
-    const memory = chatMemory(content);
+    let isEnabledRoutineChat = (_id: number) => false;
+    const canHide = (id: number) => id !== ROOT_CONVERSATION_ID && !isEnabledRoutineChat(id);
+    const isHidden = (id: number) => content.isHidden(id) && canHide(id);
+    const memory = chatMemory(content, isHidden);
     registry.install(memory);
     registry.install(content.extension);
     registry.install(skills.extension);
@@ -508,17 +511,27 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           const conversation = await harness.conversation(record.id, context);
           return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, drafting, watching);
         },
-        async listThreads(): Promise<ConversationList> {
+        protectEnabledRoutineChats(check: (id: number) => boolean) { isEnabledRoutineChat = check; },
+        chatVisibility(id: number) { return { hidden: isHidden(id), canHide: canHide(id) }; },
+        setChatHidden(id: number, hidden: boolean) {
+          if (hidden && !canHide(id)) return false;
+          content.setHidden(id, hidden);
+          return true;
+        },
+        async listThreads(hidden = false): Promise<ConversationList> {
           const conversations: ConversationSummary[] = [];
           let cursor: Cursor | undefined;
           do {
             const page = await harness.commit((tx) => tx.scanConversations({ order: "descending" }, 100, cursor), context);
             for (const record of page.items) {
+              if (isHidden(record.id) !== hidden) continue;
               const scope = await harness.snapshot(ChatScope, record.id, context);
               if (record.owner || record.parent && !(await harness.snapshot(ChatBranch, record.id, context))?.source
                   || !scope?.mode && await harness.snapshot(InternalBriefing, record.id, context)) continue;
               const conversation = await harness.conversation(record.id, context);
-              if (conversation) conversations.push({ ...await describe(conversation), ...scope });
+              if (!conversation) continue;
+              const summary = await describe(conversation);
+              if (isHidden(record.id) === hidden) conversations.push({ ...summary, ...scope });
             }
             cursor = page.next;
           } while (cursor);

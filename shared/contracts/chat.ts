@@ -8,6 +8,8 @@ export const requestIdPattern = "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$";
 export type ConversationScope = { mode?: "temporary" | "project"; projectId?: string };
 export type ConversationSummary = ConversationScope & { id: number; title: string; isRoot: boolean; kind?: "briefing" | "skill"; routineId?: string };
 export type ConversationList = { rootId: number; conversations: ConversationSummary[] };
+export type ChatVisibility = { hidden: boolean; canHide: boolean };
+export type ChatVisibilityChange = { hidden: boolean; expectedTitle?: string };
 export type CreateConversation = ConversationScope & { requestId: string };
 
 export function parseConversationId(value: string) {
