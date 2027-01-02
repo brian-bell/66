@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct Card<Content: View>: View {
     @ViewBuilder var content: Content
@@ -58,7 +57,7 @@ private struct ResearchReport: View {
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding()
-        }.background(Color.ink).navigationTitle("Research report").navigationBarTitleDisplayMode(.inline)
+        }.background(Color.ink).navigationTitle("Research report").inlineNavigationTitle()
             .toolbar { ShareLink(item: report.markdown) }
     }
 }
@@ -157,7 +156,7 @@ private struct ResearchPassage: View {
                     ProgressView("Loading passage…")
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding()
-        }.background(Color.ink).navigationTitle("Source passage").navigationBarTitleDisplayMode(.inline)
+        }.background(Color.ink).navigationTitle("Source passage").inlineNavigationTitle()
             .task(id: reload) {
                 failed = false
                 do {
@@ -202,7 +201,7 @@ struct SkillOfferCard: View {
                     Button("Open research chat") { open(run.conversationId, nil) }
                 } else if let reason = card.offer.unavailable { Text(reason).foregroundStyle(.secondary) }
                 else if card.offer.preview != nil {
-                    Button { reviewing = true } label: { Text("Review search terms").foregroundStyle(Color.ink) }
+                    Button { reviewing = true } label: { Text("Review search terms").foregroundStyle(Color.onAccent) }
                         .buttonStyle(.borderedProminent).disabled(acting)
                 } else {
                     Text("Ask 66 for a fresh research brief to review its public search terms.")
@@ -217,7 +216,7 @@ struct SkillOfferCard: View {
                         card = value
                         if value.run != nil { reviewing = false; request = UUID() }
                     }
-                }.tint(.gold)
+                }.editorSheetSize().tint(.actionTint)
             }
         }.task(id: Refresh(request: request, wake: session.wake)) {
             repeat {
@@ -294,7 +293,7 @@ private struct SkillPreviewEditor: View {
             }
             Section {
                 TextField("One URL per line", text: $urls, axis: .vertical)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .uncapitalizedInput().autocorrectionDisabled()
                     .accessibilityIdentifier("research-urls")
             } header: { Text("Direct page URLs") } footer: {
                 Text("66 sends the search terms to public services and may open pages from the results.")
@@ -317,7 +316,7 @@ private struct SkillPreviewEditor: View {
                 }
             }.disabled(busy || conflict != nil)
         }.disabled(busy).interactiveDismissDisabled(busy)
-            .navigationTitle("Review research").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Review research").inlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(busy) } }
     }
 
@@ -468,7 +467,7 @@ private struct SkillDraftEditor: View {
                             if key == "milliseconds" {
                                 TextField(name, value: Binding<Double>(get: { Double(draft.fields.limits[key] ?? cap * 60_000) / 60_000 },
                                     set: { if (0...Double(cap)).contains($0) { draft.fields.limits[key] = Int(($0 * 60_000).rounded()) } }),
-                                    format: .number).keyboardType(.decimalPad)
+                                    format: .number).inputKeyboard(.decimal)
                             } else {
                                 Stepper("\(name): \(draft.fields.limits[key] ?? cap)", value: Binding(
                                     get: { draft.fields.limits[key] ?? cap }, set: { draft.fields.limits[key] = $0 }), in: 1...cap)
@@ -650,7 +649,7 @@ private struct MailRow: View {
                 TextField("Reply suggestion", text: Binding(get: { self.suggestion ?? "" }, set: { self.suggestion = $0; copied = false }), axis: .vertical)
                     .textFieldStyle(.roundedBorder).lineLimit(3...6)
                 Button(copied ? "Reply copied" : "Copy reply") {
-                    UIPasteboard.general.setItems([["public.utf8-plain-text": suggestion]], options: [.localOnly: true])
+                    copyText(suggestion, localOnly: true)
                     copied = true
                 }
             } else {

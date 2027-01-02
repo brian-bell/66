@@ -33,8 +33,8 @@ struct Activity: View {
                         Button {
                             if item != period { usage = nil; usageError = nil; period = item }
                         } label: { Text(item.title).frame(maxWidth: .infinity, minHeight: 34) }
-                            .buttonStyle(.borderless).foregroundStyle(item == period ? Color.ink : Color.gold)
-                            .background(item == period ? Color.gold : Color.panel, in: .capsule)
+                            .buttonStyle(.borderless).foregroundStyle(item == period ? Color.onAccent : Color.gold)
+                            .background(item == period ? Color.actionTint : Color.panel, in: .capsule)
                             .accessibilityAddTraits(item == period ? .isSelected : [])
                     }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))

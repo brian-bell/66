@@ -33,8 +33,11 @@ struct Settings: View {
                     Text(status).font(.footnote).foregroundStyle(.secondary)
                 }
                 Button("Sign out", role: .destructive) { session.signOut() }
-            }.listSectionSpacing(.compact)
-        }.navigationTitle("Settings").navigationBarTitleDisplayMode(.inline).toolbarVisibility(.hidden, for: .tabBar)
+            }
+            #if os(iOS)
+            .listSectionSpacing(.compact)
+            #endif
+        }.navigationTitle("Settings").inlineNavigationTitle().hidePhoneTabs()
             .task(id: session.wake) {
                 do { try await api.validate(); try Task.checkCancellation(); status = "Connected" }
                 catch { if !Task.isCancelled { status = "Couldn’t reach 66" } }
@@ -70,7 +73,7 @@ private struct ProfileSettings: View {
                 }
             } else if let message { InlineFailure(text: message) { loading = UUID() } }
             else { ProgressView("Loading profile…") }
-        }.navigationTitle("About you").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("About you").inlineNavigationTitle()
             .task(id: loading) {
                 do {
                     let value: Profile = try await api.get(path)
@@ -112,9 +115,9 @@ private struct Connections: View {
                 if let calendar {
                     Text(googleLabel(calendar.google)).foregroundStyle(.secondary)
                     TextField("Calendar IDs, one per line", text: $calendarIDs, axis: .vertical)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .uncapitalizedInput().autocorrectionDisabled()
                     TextField("Time zone", text: Binding(get: { self.calendar?.timeZone ?? "" }, set: { self.calendar?.timeZone = $0 }))
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .uncapitalizedInput().autocorrectionDisabled()
                     Button("Save calendar settings") { saveCalendar() }.disabled(busy.contains("calendar"))
                 } else { loading("calendar", action: loadCalendar) }
                 note("calendar")
@@ -123,7 +126,7 @@ private struct Connections: View {
                 if let gmail {
                     Text(googleLabel(gmail.google)).foregroundStyle(.secondary)
                     TextField("Gmail search query", text: Binding(get: { self.gmail?.query ?? "" }, set: { self.gmail?.query = $0 }), axis: .vertical)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .uncapitalizedInput().autocorrectionDisabled()
                     Button("Save Gmail settings") { saveGmail() }.disabled(busy.contains("gmail"))
                 } else { loading("gmail", action: loadGmail) }
                 note("gmail")
@@ -133,15 +136,15 @@ private struct Connections: View {
                     Text(["configured": "Configured", "invalid": "Credentials need attention"][github.credentials] ?? "Credentials missing")
                         .foregroundStyle(.secondary)
                     TextField("GitHub login", text: Binding(get: { self.github?.login ?? "" }, set: { self.github?.login = $0 }))
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .uncapitalizedInput().autocorrectionDisabled()
                     TextField("Teams, one per line", text: $teams, axis: .vertical)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .uncapitalizedInput().autocorrectionDisabled()
                     Button("Save GitHub settings") { saveGitHub() }.disabled(busy.contains("github"))
                 } else { loading("github", action: loadGitHub) }
                 note("github")
             }
             Section { Text("Connect or reconnect Google in the web app on the server.").font(.footnote).foregroundStyle(.secondary) }
-        }.navigationTitle("Connections").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("Connections").inlineNavigationTitle()
             .task { await loadCalendar() }
             .task { await loadGmail() }
             .task { await loadGitHub() }
@@ -275,7 +278,7 @@ struct MemorySettings: View {
                 } header: { Text("Saved memories") }
             } else if failure == nil { ProgressView("Loading memories…") }
         }
-        .navigationTitle("Memories").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Memories").inlineNavigationTitle()
         .task { await update(.load) }
         .alert("Forget this memory?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { memory in
@@ -383,7 +386,7 @@ struct RetrievedMemorySettings: View {
                 }
             } else if let failure { InlineFailure(text: failure) { reload = UUID() } }
             else { ProgressView("Loading context…") }
-        }.navigationTitle("Memories used").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("Memories used").inlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             .task(id: reload) {
                 failure = nil
@@ -407,7 +410,7 @@ private struct MemorySourceMessage: View {
                 else if failure { InlineFailure(text: "Couldn’t load the source message.") { reload = UUID() } }
                 else { ProgressView("Loading source…") }
             }.frame(maxWidth: .infinity, alignment: .leading).padding()
-        }.background(Color.ink).navigationTitle("Source message").navigationBarTitleDisplayMode(.inline)
+        }.background(Color.ink).navigationTitle("Source message").inlineNavigationTitle()
             .task(id: reload) {
                 failure = false
                 do {
@@ -446,7 +449,7 @@ struct ProjectSettings: View {
                 NavigationLink("New project") { editor(nil) }
             } else if let failure { InlineFailure(text: failure) { reload = UUID() } }
             else { ProgressView("Loading projects…") }
-        }.navigationTitle("Projects").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("Projects").inlineNavigationTitle()
             .task(id: reload) {
                 failure = nil
                 do { projects = try await api.get(projectsPath) }
@@ -519,7 +522,7 @@ private struct ProjectEditor: View {
                     .disabled(saving || conflict != nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             } else if let failure { InlineFailure(text: failure) { reload = UUID() } }
             else { ProgressView("Loading project sources…") }
-        }.navigationTitle(project == nil ? "New project" : "Project scope").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle(project == nil ? "New project" : "Project scope").inlineNavigationTitle()
             .disabled(saving)
             .task(id: reload) { await load() }
     }

@@ -10,7 +10,7 @@ struct Credentials: Codable, Sendable {
         guard var url = URLComponents(string: raw), let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               ["", "/"].contains(url.path), !key.isEmpty else { throw APIError.invalidAddress }
-        #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG && (targetEnvironment(simulator) || os(macOS))
         let loopback = url.scheme == "http" && host == "127.0.0.1"
         #else
         let loopback = false

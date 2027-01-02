@@ -139,7 +139,7 @@ struct WatchDraftCard: View {
                     WatchDraftReview(api: api, path: path, conversation: conversation, draft: draft) { updated in
                         self.draft = updated
                     }
-                }
+                }.editorSheetSize()
             }
         }
         .task(id: reload) { await poll() }
@@ -221,7 +221,7 @@ private struct WatchDraftReview: View {
             }
         }
         .navigationTitle("Review watch")
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineNavigationTitle()
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(busy) } }
     }
 
@@ -327,14 +327,14 @@ private struct WatchConfigurationFields: View {
             }
             if configuration.source.kind == "github" {
                 TextField("Repository owner", text: sourceField(\.owner))
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .uncapitalizedInput().autocorrectionDisabled()
                 TextField("Repository name", text: sourceField(\.repo))
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                TextField("Pull request number", text: pullRequestNumber).keyboardType(.numberPad)
+                    .uncapitalizedInput().autocorrectionDisabled()
+                TextField("Pull request number", text: pullRequestNumber).inputKeyboard(.number)
                 LabeledContent("Trigger", value: configuration.triggerLabel)
             } else {
                 TextField("Public page URL", text: sourceField(\.url))
-                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .inputKeyboard(.url).uncapitalizedInput().autocorrectionDisabled()
                 Picker("Trigger", selection: $configuration.trigger) {
                     Text("Version changes").tag("version")
                     Text("Page content changes").tag("change")
@@ -344,7 +344,7 @@ private struct WatchConfigurationFields: View {
         ScheduleControls(schedule: $configuration.schedule)
         Section {
             TextField("Time zone", text: $configuration.timeZone)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .uncapitalizedInput().autocorrectionDisabled()
             Toggle("Quiet hours", isOn: quietHoursEnabled)
             if configuration.quietHours != nil {
                 DatePicker("Quiet hours start", selection: clock(\.start), displayedComponents: .hourAndMinute)
@@ -523,7 +523,7 @@ struct WatchDetail: View {
             if let error { InlineFailure(text: error) { reload = UUID() } }
         }
         .navigationTitle("Watch details")
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineNavigationTitle()
         .refreshable { await load() }
         .task(id: reload) {
             repeat {

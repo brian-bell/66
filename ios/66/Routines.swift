@@ -35,6 +35,7 @@ struct Routines: View {
             .toolbar { Button { creating = true } label: { Label("New routine", systemImage: "square.and.pencil") } }
             .sheet(isPresented: $creating) {
                 NavigationStack { NewRoutine(api: api, zone: routines?.first?.timeZone ?? TimeZone.current.identifier, changed: invalidate) }
+                    .editorSheetSize()
             }
             .task(id: reload) { await load() }
     }
@@ -65,12 +66,12 @@ private struct NewRoutine: View {
             Section {
                 TextField("Name", text: $name)
                 TextField("Time zone", text: Binding(get: { timeZone ?? zone }, set: { timeZone = $0 }))
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .uncapitalizedInput().autocorrectionDisabled()
             }
             ScheduleControls(schedule: $schedule)
             SourceControls(ids: $sources)
             if let error { InlineFailure(text: error) }
-        }.navigationTitle("New routine").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("New routine").inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
                 ToolbarItem(placement: .confirmationAction) {
@@ -154,7 +155,7 @@ struct RoutineDetail: View {
                 }
             } else if let error { FailureView(title: "Couldn’t load this routine", detail: error, retry: refresh) }
             else { ProgressView("Loading routine…") }
-        }.navigationTitle(routine?.name ?? "Routine").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle(routine?.name ?? "Routine").inlineNavigationTitle()
             .toolbar { Button("Save") { mutate("save") }.disabled(!canSave || (routine?.schedule == schedule && routine?.revision != 0)) }
             .task { await load() }
             .task(id: PreviewKey(days: schedule.weekdays, time: schedule.localTime, revision: routine?.revision, reload: reload)) { await loadPreview() }
@@ -241,7 +242,7 @@ struct RoutineDraftCard: View {
                 if let id = confirmed?.id ?? data.savedRoutine?.id {
                     NavigationLink("Open routine") { RoutineDetail(api: api, id: id, open: open) }
                 } else {
-                    Button { confirm(data, enable: true) } label: { Text("Create and enable").foregroundStyle(Color.ink) }
+                    Button { confirm(data, enable: true) } label: { Text("Create and enable").foregroundStyle(Color.onAccent) }
                         .buttonStyle(.borderedProminent).disabled(busy || !data.preview.canEnable)
                     Button("Save paused") { confirm(data, enable: false) }.disabled(busy)
                     NavigationLink("Review routine") { RoutineDraftEditor(api: api, path: path, data: data, open: open) { self.data = $0 } }
@@ -290,7 +291,7 @@ private struct RoutineDraftEditor: View {
             } else {
                 Section {
                     TextField("Name", text: $data.draft.name)
-                    TextField("Time zone", text: $data.draft.timeZone).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Time zone", text: $data.draft.timeZone).uncapitalizedInput().autocorrectionDisabled()
                     TextField("Instructions", text: Binding(get: { data.draft.instructions ?? "" }, set: { data.draft.instructions = $0 }), axis: .vertical)
                 }
                 ScheduleControls(schedule: $data.draft.schedule, timeZone: data.draft.timeZone)
@@ -298,7 +299,7 @@ private struct RoutineDraftEditor: View {
                 Section("Web sources") {
                     TextField("One URL per line", text: Binding(get: { (data.draft.webSources ?? []).map(\.url).joined(separator: "\n") },
                         set: { data.draft.webSources = $0.split(whereSeparator: \.isNewline).map { WebSource(url: String($0), title: nil) } }), axis: .vertical)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .uncapitalizedInput().autocorrectionDisabled()
                 }
                 if let latest {
                     Section(latest.savedRoutine == nil ? "This routine draft changed" : "This routine is already saved") {
