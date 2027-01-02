@@ -26,9 +26,9 @@ export function openChatStatus(path: string) {
       try {
         if (end.kind === "answered") {
           if (end.reason !== "answer") return;
-          const answer = (await api.entry(end.answer, context))?.model?.find(({ role }) => role === "assistant");
-          const visible = answer?.content.some((part) => part.type === "text" && part.text.trim());
-          outcome = end.cut === "aborted" ? "stopped" : end.cut || !visible ? "failed"
+          const answer = (await api.entry(end.answer, context))?.model?.find((message) => message.role === "assistant");
+          outcome = end.cut === "aborted" ? "stopped"
+            : end.cut || !answer?.content.some((part) => part.type === "text" && part.text.trim()) ? "failed"
             : answer.stopReason === "stop" ? "success" : "partial";
         } else {
           if (end.reason === "nothing_to_answer" || end.reason === "reset") return;
