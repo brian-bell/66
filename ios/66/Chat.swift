@@ -81,6 +81,56 @@ struct Chats: View {
 
 #endif
 
+@Observable final class ChatComposer {
+    var createdID: Int?
+    var draft = ""
+    var sending = false
+    var accepted = false
+    var pending: Turn?
+    var echo: Turn?
+    var echoFiles: [String] = []
+    var echoBaseline: Int?
+    var echoEntryID: Int?
+    var effort = false
+    var image: ChatImage?
+    var importing = false
+    var attachments: [AttachmentDraft] = []
+    var pdfSelection: PDFSelection?
+    var pendingPDFs: [PDFSelection] = []
+    var cancelUpload = false
+    var removingFile: String?
+    var draftMode: ChatContextMode?
+    var draftProject: ChatProject?
+    var controlMode = false
+    var steerTarget: Int?
+    var lastControl: TurnControl?
+    var lastRevision: ReplyRevision?
+    var failure: String?
+
+    var retryingSend: Bool { pending != nil || lastControl != nil }
+    var locked: Bool { sending || retryingSend }
+    var canStartSend: Bool { !sending && !importing && removingFile == nil }
+
+    func canRemoveAttachment(_ id: String) -> Bool {
+        !sending && !importing && removingFile == nil && pending?.parts?.items.contains { $0.id == id } != true
+    }
+
+    func turn(or proposed: @autoclosure () -> Turn) -> Turn { pending ?? proposed() }
+
+    func sendFailed(_ error: Error, wasRetry: Bool) {
+        // A rejection of a retry does not prove the original request was rejected.
+        if !wasRetry, case APIError.status(let code, _) = error, [400, 403, 404, 409, 413, 415, 422].contains(code) {
+            pending = nil
+            lastControl = nil
+        }
+        failure = error.localizedDescription
+    }
+
+    func checkUploadCancelled() throws {
+        if cancelUpload { throw CancellationError() }
+    }
+}
+
 struct Chat: View {
     @Environment(Session.self) private var session
     let api: API
@@ -88,50 +138,31 @@ struct Chat: View {
     let selectedBriefing: String?
     let push: (Int, String?) -> Void
     let newChat: () -> Void
+    var retainedInput: ChatComposer? = nil
     var onCreated: ((Int) -> Void)? = nil
 
-    @State private var createdID: Int?
+    @State private var localInput = ChatComposer()
+    private var input: ChatComposer { retainedInput ?? localInput }
+
     @State private var conversation: Conversation?
     @State private var transcript: Transcript?
     @State private var progress = Progress.idle
     @State private var connection = Connection.connecting
-    @State private var draft = ""
-    @State private var sending = false
-    @State private var accepted = false
-    @State private var pending: Turn?
-    @State private var echo: Turn?
-    @State private var echoFiles: [String] = []
-    @State private var echoBaseline: Int?
-    @State private var echoEntryID: Int?
     @State private var capabilities: ChatCapabilities?
-    @State private var effort = false
     @State private var pickerOpen = false
     @State private var multiPhotoPicker = false
     @State private var photo: PhotosPickerItem?
     @State private var photos: [PhotosPickerItem] = []
-    @State private var image: ChatImage?
-    @State private var importing = false
     @State private var filePicker = false
-    @State private var attachments: [AttachmentDraft] = []
     @State private var attachmentPreview: AttachmentDraft?
-    @State private var pdfSelection: PDFSelection?
-    @State private var pendingPDFs: [PDFSelection] = []
-    @State private var uploadTask: Task<Void, Never>?
-    @State private var removingFile: String?
     @State private var savingMemory: MemoryDraft?
     @State private var inspectingContext: Message?
     @State private var choosingProject = false
-    @State private var draftMode: ChatContextMode?
-    @State private var draftProject: ChatProject?
     @State private var loadingEarlier = false
     @State private var historyError: String?
     @State private var stopping = false
-    @State private var controlMode = false
-    @State private var steerTarget: Int?
-    @State private var lastControl: TurnControl?
     @State private var editingControl: ConversationControls.Item?
     @State private var editingMessage: Message?
-    @State private var lastRevision: ReplyRevision?
     @State private var searching = false
     @State private var historyWindow: Transcript?
     @State private var selectedHistoryID: Int?
@@ -158,7 +189,7 @@ struct Chat: View {
     private struct ArtifactDraft: Identifiable { let id = requestID(); let message: Message; let kind: String }
     private enum Connection { case connecting, connected, reconnecting }
     private struct StreamKey: Hashable { let id: Int?; let wake: Int; let reload: UUID }
-    private var id: Int? { conversationID ?? createdID }
+    private var id: Int? { conversationID ?? input.createdID }
     private var path: String { "/api/conversations/\(id ?? 0)" }
     private var isBriefing: Bool { conversation?.kind == "briefing" || selectedBriefing != nil }
     private var latestBriefing: String? { chosenBriefing ?? selectedBriefing ?? briefingRuns.first?.id }
@@ -173,28 +204,31 @@ struct Chat: View {
         }
     }
     private var ordinary: Bool { !isBriefing && conversation?.kind == nil }
-    private var mode: ChatContextMode? { conversation?.mode ?? draftMode }
+    private var mode: ChatContextMode? { conversation?.mode ?? input.draftMode }
     private var isTemporary: Bool { mode == .temporary }
-    private var projectID: String? { conversation?.projectId ?? draftProject?.id }
+    private var projectID: String? { conversation?.projectId ?? input.draftProject?.id }
     private var contextSelectable: Bool {
-        id == nil && capabilities?.privateContext == true && !sending && pending == nil && !importing
-            && attachments.isEmpty && image == nil && pdfSelection == nil
+        id == nil && capabilities?.privateContext == true && !input.sending && input.pending == nil && !input.importing
+            && input.attachments.isEmpty && input.image == nil && input.pdfSelection == nil
     }
     private var controlsEnabled: Bool { ordinary && capabilities?.conversationControls == true }
-    private var queueing: Bool { controlsEnabled && (controlMode || progress.controls?.paused == true) }
+    private var queueing: Bool { controlsEnabled && (input.controlMode || progress.controls?.paused == true) }
     private var sendingControl: Bool {
-        controlsEnabled && (progress.status == .running || steerTarget != nil || queueing || lastControl?.text == draft.trimmingCharacters(in: .whitespacesAndNewlines))
+        controlsEnabled && (progress.status == .running || input.steerTarget != nil || queueing || input.lastControl?.text == input.draft.trimmingCharacters(in: .whitespacesAndNewlines))
     }
     private var canSend: Bool {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasInput = sendingControl ? !text.isEmpty && attachments.isEmpty && image == nil : !text.isEmpty || image != nil || !attachments.isEmpty
+        guard input.canStartSend, !stopping, input.pdfSelection == nil else { return false }
+        if input.retryingSend { return true }
+        let text = input.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasInput = sendingControl ? !text.isEmpty && input.attachments.isEmpty && input.image == nil : !text.isEmpty || input.image != nil || !input.attachments.isEmpty
         return hasInput && text.unicodeScalars.count <= 8_000
-            && !sending && !stopping && !importing && pdfSelection == nil && removingFile == nil && (progress.status != .running || sendingControl) && !accepted
-            && (id == nil || connection == .connected || pending != nil)
+            && (progress.status != .running || sendingControl) && !input.accepted
+            && (id == nil || connection == .connected)
             && (!isBriefing || (briefingTarget?.id == latestBriefing && briefingTarget?.status == "completed"))
     }
 
     var body: some View {
+        @Bindable var input = input
         VStack(spacing: 0) {
             ScrollView {
                 // Eager layout keeps expanded cards stable as the service appends new replies.
@@ -217,16 +251,16 @@ struct Chat: View {
                         Button(loadingEarlier ? "Loading…" : "Load earlier messages") { earlier(before: first.id) }
                             .buttonStyle(.bordered).disabled(loadingEarlier)
                     }
-                    if let transcript, transcript.messages.isEmpty, !isBriefing, echo == nil { Text("No messages yet.").foregroundStyle(.secondary) }
-                    if id == nil && echo == nil {
+                    if let transcript, transcript.messages.isEmpty, !isBriefing, input.echo == nil { Text("No messages yet.").foregroundStyle(.secondary) }
+                    if id == nil && input.echo == nil {
                         Card {
                             Skyline().clipShape(.rect(cornerRadius: 8))
                             Text("Start a conversation").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                             if recentBriefing && mode == nil {
                                 Button("What changed since my briefing?", systemImage: "sun.horizon") {
-                                    draft = "What changed since my briefing?"
+                                    input.draft = "What changed since my briefing?"
                                     composerFocused = true
-                                }.disabled(!draft.isEmpty)
+                                }.disabled(!input.draft.isEmpty || input.locked)
                             }
                         }.padding(.top, 28)
                     }
@@ -252,12 +286,12 @@ struct Chat: View {
                             }
                             if controlsEnabled, !isTemporary, message.completion == "length", message.id == transcript?.messages.last?.id {
                                 Button("Continue", systemImage: "arrow.turn.down.right") { revise("continue", message: message) }
-                                    .buttonStyle(.bordered).disabled(sending || progress.status == .running)
+                                    .buttonStyle(.bordered).disabled(input.sending || progress.status == .running)
                             }
                         }
                     }
                     if historyWindow == nil {
-                        if let echo { Outgoing(text: echo.text, image: echo.image, pendingFiles: echoFiles).opacity(0.8) }
+                        if let echo = input.echo { Outgoing(text: echo.text, image: echo.image, pendingFiles: input.echoFiles).opacity(0.8) }
                         if !progress.partial.isEmpty { MarkdownText(text: progress.partial).accessibilityIdentifier("partial-reply") }
                         if controlsEnabled, let controls = progress.controls, !controls.items.isEmpty {
                             controlRows(controls)
@@ -284,7 +318,7 @@ struct Chat: View {
             .onChange(of: transcript?.messages.last?.id) { old, _ in
                 if historyWindow == nil && bottomVisible && (!isBriefing || old != nil) { position.scrollTo(edge: .bottom) }
             }
-            .onChange(of: echo?.requestId) { _, value in if value != nil { jumpLatest() } }
+            .onChange(of: input.echo?.requestId) { _, value in if value != nil { jumpLatest() } }
             .onChange(of: progress.partial) { _, _ in if historyWindow == nil && bottomVisible { position.scrollTo(edge: .bottom) } }
             .onChange(of: progress.controls) { _, _ in if historyWindow == nil && bottomVisible { position.scrollTo(edge: .bottom) } }
             .onChange(of: selectedHistoryID) { _, value in if let value { position.scrollTo(id: value, anchor: .center) } }
@@ -377,13 +411,13 @@ struct Chat: View {
             importPhotos(selection)
             photos = []
         }
-        .onChange(of: draft) { old, current in
-            if current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { steerTarget = nil }
+        .onChange(of: input.draft) { old, current in
+            if current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { input.steerTarget = nil }
             else if controlsEnabled, progress.status == .running, old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                steerTarget = progress.activeSubmissionId
+                input.steerTarget = progress.activeSubmissionId
             }
         }
-        .sheet(item: $pdfSelection, onDismiss: uploadNextPDF) { selection in
+        .sheet(item: $input.pdfSelection, onDismiss: uploadNextPDF) { selection in
             NavigationStack {
                 PDFPagePicker(selection: selection) { pages in
                     uploadPDF(selection, pages: pages)
@@ -393,17 +427,15 @@ struct Chat: View {
         .sheet(item: $attachmentPreview) { item in
             NavigationStack { FilePreview(file: item.file, image: item.image) }.editorSheetSize().tint(.actionTint)
         }
-        .task(id: photo) {
-            guard let photo else { return }
-            importing = true
-            defer { if !Task.isCancelled { importing = false; self.photo = nil } }
-            do {
-                guard let data = try await photo.loadTransferable(type: Data.self),
+        .onChange(of: photo) { _, selection in
+            guard let selection else { return }
+            photo = nil
+            runUpload {
+                guard let data = try await selection.loadTransferable(type: Data.self),
                       let attachment = await ChatImage.prepare(data) else { throw APIError.response }
-                try Task.checkCancellation()
-                image = attachment
-                failure = nil
-            } catch { if !Task.isCancelled { failure = "Couldn’t attach this image. Try a different photo." } }
+                try input.checkUploadCancelled()
+                input.image = attachment
+            }
         }
         .task(id: session.wake) {
             capabilities = try? await api.get("/api/chat/capabilities")
@@ -489,16 +521,17 @@ struct Chat: View {
     private var hasSkillReport: Bool { transcript?.messages.contains { $0.skillReport != nil } == true }
     private func selectContext(_ mode: ChatContextMode?, project: ChatProject? = nil) {
         guard contextSelectable else { return }
-        draftMode = mode
-        draftProject = project
+        input.draftMode = mode
+        input.draftProject = project
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        @Bindable var input = input
+        return VStack(alignment: .leading, spacing: 8) {
             if let activity = liveActivity {
                 ReplyActivity(title: activity, effort: stopping ? nil : progress.reasoningLabel)
             }
-            if let status = failure ?? statusText {
+            if let status = failure ?? input.failure ?? statusText {
                 ViewThatFits(in: .horizontal) {
                     HStack { Text(status); retryButton }
                     VStack(alignment: .leading) { Text(status); retryButton }
@@ -517,48 +550,48 @@ struct Chat: View {
                     }
                 }
             } else if mode == .project {
-                Label(draftProject?.name ?? "Project chat", systemImage: "folder").font(.subheadline.weight(.semibold))
+                Label(input.draftProject?.name ?? "Project chat", systemImage: "folder").font(.subheadline.weight(.semibold))
             }
-            if importing {
+            if input.importing {
                 HStack {
                     ProgressView(capabilities?.files == true ? "Preparing attachments…" : "Preparing photo…").font(.footnote)
                     Spacer()
-                    if let uploadTask { Button("Cancel") { uploadTask.cancel() }.font(.footnote) }
+                    Button("Cancel") { input.cancelUpload = true }.font(.footnote).disabled(input.cancelUpload)
                 }
             }
-            if !attachments.isEmpty {
+            if !input.attachments.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
-                        ForEach(attachments) { item in
+                        ForEach(input.attachments) { item in
                             HStack(spacing: 4) {
                                 Button { attachmentPreview = item } label: {
                                     Label(item.file.name, systemImage: item.image == nil ? "doc" : "photo").lineLimit(1)
                                 }.accessibilityLabel("Preview \(item.file.name)")
                                 Button("Remove \(item.file.name)", systemImage: "xmark.circle.fill") { removeAttachment(item) }
-                                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).disabled(!input.canRemoveAttachment(item.id))
                             }.padding(.leading, 8).background(Color.panel, in: .capsule)
                         }
                     }
-                }.font(.footnote).disabled(sending || removingFile != nil)
+                }.font(.footnote)
             }
-            if let image {
+            if let image = input.image {
                 HStack {
                     PhotoThumbnail(image: image).frame(width: 64, height: 64)
                     Text("Attached photo").font(.footnote)
                     Spacer()
-                    Button("Remove photo", systemImage: "xmark.circle.fill") { self.image = nil }
+                    Button("Remove photo", systemImage: "xmark.circle.fill") { input.image = nil }
                         .labelStyle(.iconOnly).frame(width: 44, height: 44)
-                }.disabled(sending)
+                }.disabled(input.locked)
             }
-            if effort {
-                Button { effort = false } label: {
+            if input.effort {
+                Button { input.effort = false } label: {
                     Label("Think harder", systemImage: "xmark.circle").font(.footnote.weight(.medium))
-                }.buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(sending)
+                }.buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(input.locked)
             }
-            if queueing && controlMode {
-                Button { controlMode = false } label: {
+            if queueing && input.controlMode {
+                Button { input.controlMode = false } label: {
                     Label("Queue follow-up", systemImage: "xmark.circle").font(.footnote)
-                }.buttonStyle(.bordered).disabled(sending)
+                }.buttonStyle(.bordered).disabled(input.locked)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 if ordinary, let capabilities, (!isTemporary && (capabilities.images || capabilities.files == true)) || capabilities.reasoning || sendingControl {
@@ -571,38 +604,38 @@ struct Chat: View {
                             PasteButton(supportedContentTypes: capabilities.images ? [.image, .plainText] : [.plainText], payloadAction: importPaste)
                                 .accessibilityLabel("Paste attachment")
                         } else if !isTemporary && capabilities.files != true && capabilities.images && !sendingControl {
-                            Button(image == nil ? "Attach photo" : "Replace photo", systemImage: "photo") { pickerOpen = true }
+                            Button(input.image == nil ? "Attach photo" : "Replace photo", systemImage: "photo") { pickerOpen = true }
                         }
                         if capabilities.reasoning && !sendingControl {
-                            Picker("Reasoning for this message", selection: $effort) {
+                            Picker("Reasoning for this message", selection: $input.effort) {
                                 Label("Automatic", systemImage: "sparkles").tag(false)
                                 Label("Think harder", systemImage: "brain").tag(true)
                             }.pickerStyle(.inline)
                         }
                         if controlsEnabled && progress.status == .running && progress.controls?.paused != true {
-                            Button(controlMode ? "Send correction" : "Queue follow-up", systemImage: "text.badge.plus") { controlMode.toggle() }
+                            Button(input.controlMode ? "Send correction" : "Queue follow-up", systemImage: "text.badge.plus") { input.controlMode.toggle() }
                         }
                     } label: {
                         Label("Message options", systemImage: "plus").labelStyle(.iconOnly)
                             #if os(iOS)
                             .frame(width: 44, height: 44).background(Color.panel, in: .circle)
                             #endif
-                    }.disabled(importing || sending)
+                    }.disabled(input.importing || input.locked)
                     #if os(macOS)
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
                     #endif
                 }
-                TextField(composerPrompt, text: $draft, axis: .vertical)
+                TextField(composerPrompt, text: $input.draft, axis: .vertical)
                     .accessibilityIdentifier("chat-message").focused($composerFocused).lineLimit(1...5).padding(10)
-                    .frame(minHeight: 44).background(Color.panel, in: .rect(cornerRadius: 14)).disabled(sending)
+                    .frame(minHeight: 44).background(Color.panel, in: .rect(cornerRadius: 14)).disabled(input.locked)
                 if let active = progress.activeSubmissionId, progress.status == .running {
                     Button { stop(active) } label: {
                         Label("Stop", systemImage: "stop.fill").labelStyle(.iconOnly).foregroundStyle(Color.onAccent)
                     }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).disabled(stopping)
                 }
-                if progress.status != .running || controlsEnabled {
+                if progress.status != .running || controlsEnabled || input.retryingSend {
                     Button(action: send) {
                         Label(sendLabel, systemImage: "arrow.up").labelStyle(.iconOnly).foregroundStyle(Color.onAccent)
                     }
@@ -635,6 +668,7 @@ struct Chat: View {
     }
 
     private var sendLabel: String {
+        if input.retryingSend && !input.sending { return "Retry send" }
         if !sendingControl { return "Send" }
         if queueing { return "Queue follow-up" }
         return "Send correction"
@@ -642,18 +676,18 @@ struct Chat: View {
 
     @ViewBuilder private var retryButton: some View {
         if let submission = progress.retrySubmissionId, connection == .connected {
-            Button("Retry") { retry(submission) }.foregroundStyle(Color.gold).disabled(sending || accepted)
+            Button("Retry") { retry(submission) }.foregroundStyle(Color.gold).disabled(input.locked || input.accepted)
         } else if connection == .reconnecting {
             Button("Try again") { reload = UUID() }.foregroundStyle(Color.gold)
         }
     }
 
     private var liveActivity: String? {
-        guard failure == nil, connection != .reconnecting else { return nil }
+        guard failure == nil, input.failure == nil, connection != .reconnecting else { return nil }
         if stopping { return "Stopping…" }
         if let activity = progress.liveActivity { return activity }
-        if sending && echo != nil { return echo?.image == nil ? "Sending message…" : "Sending photo…" }
-        if accepted { return "Waiting for reply…" }
+        if input.sending && input.echo != nil { return input.echo?.image == nil ? "Sending message…" : "Sending photo…" }
+        if input.accepted { return "Waiting for reply…" }
         return nil
     }
 
@@ -661,7 +695,7 @@ struct Chat: View {
         if id != nil && connection == .reconnecting { return "Connection lost. Reconnecting…" }
         if liveActivity != nil { return nil }
         if id != nil && connection == .connecting { return "Connecting…" }
-        if draft.unicodeScalars.count > 8_000 { return "Keep your message to 8,000 characters or fewer." }
+        if input.draft.unicodeScalars.count > 8_000 { return "Keep your message to 8,000 characters or fewer." }
         if progress.stopped == true { return "Reply stopped." }
         if progress.status == .interrupted { return "Reply interrupted by a restart." }
         if progress.historySummaryFailed == true { return "Couldn’t summarize earlier messages. Try again." }
@@ -686,13 +720,13 @@ struct Chat: View {
                     guard case let .update(snapshot, next) = event else { return }
                     if let snapshot {
                         transcript = transcript?.merging(snapshot) ?? snapshot
-                        if let echo, snapshot.messages.contains(where: {
-                            if let echoEntryID { return $0.id == echoEntryID }
-                            return $0.id > (echoBaseline ?? 0) && $0.role == "user" && $0.text == echo.text
-                        }) { self.echo = nil }
+                        if let echo = input.echo, snapshot.messages.contains(where: {
+                            if let echoEntryID = input.echoEntryID { return $0.id == echoEntryID }
+                            return $0.id > (input.echoBaseline ?? 0) && $0.role == "user" && $0.text == echo.text
+                        }) { input.echo = nil }
                     }
                     progress = next
-                    if echo == nil || next.status == .running { accepted = false }
+                    if input.echo == nil || next.status == .running { input.accepted = false }
                     connection = .connected
                     delays.reset()
                 }
@@ -712,53 +746,55 @@ struct Chat: View {
 
     private func send() {
         guard canSend else { return }
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if sendingControl {
-            let action = queueing ? "queue" : "steer"
-            let control = lastControl.flatMap { $0.text == trimmed ? $0 : nil }
-                ?? TurnControl(action: action, requestId: requestID(),
-                               targetSubmissionId: action == "steer" ? steerTarget ?? progress.activeSubmissionId : nil, text: trimmed)
-            lastControl = control
+        if let control = input.lastControl {
             updateControl(control, submitted: true)
             return
         }
-        let text = trimmed.isEmpty ? (image == nil ? "Review these attachments" : "Describe this image") : trimmed
-        let high = ordinary && effort ? "high" : nil
+        let wasRetry = input.pending != nil
+        let trimmed = input.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !wasRetry && sendingControl {
+            let action = queueing ? "queue" : "steer"
+            let control = TurnControl(action: action, requestId: requestID(),
+                                      targetSubmissionId: action == "steer" ? input.steerTarget ?? progress.activeSubmissionId : nil,
+                                      text: trimmed)
+            updateControl(control, submitted: true)
+            return
+        }
+        let text = trimmed.isEmpty ? (input.image == nil ? "Review these attachments" : "Describe this image") : trimmed
+        let high = ordinary && input.effort ? "high" : nil
         let target = isBriefing ? latestBriefing : nil
-        let parts = attachments.isEmpty ? nil : MessageParts(version: 1, items: attachments.map { .init(type: "file", id: $0.id) })
-        let firstMode = id == nil ? draftMode : nil
-        let firstProject = id == nil ? draftProject?.id : nil
-        let turn = pending.flatMap {
-            $0.text == text && $0.briefingRequestId == target && $0.image == image && $0.effort == high
-                && $0.parts == parts && $0.mode == firstMode && $0.projectId == firstProject ? $0 : nil
-        } ?? Turn(text: text, requestId: requestID(), briefingRequestId: target, effort: high, image: image, parts: parts,
-                  mode: firstMode, projectId: firstProject)
-        echoEntryID = nil
-        echoBaseline = transcript?.messages.last?.id
-        echo = turn
-        echoFiles = attachments.map { $0.file.name }
-        pending = turn
-        sending = true
+        let parts = input.attachments.isEmpty ? nil : MessageParts(version: 1, items: input.attachments.map { .init(type: "file", id: $0.id) })
+        let firstMode = id == nil ? input.draftMode : nil
+        let firstProject = id == nil ? input.draftProject?.id : nil
+        let turn = input.turn(or: Turn(text: text, requestId: requestID(), briefingRequestId: target, effort: high,
+                                            image: input.image, parts: parts, mode: firstMode, projectId: firstProject))
+        input.echoEntryID = nil
+        if !wasRetry { input.echoBaseline = transcript?.messages.last?.id }
+        input.echo = turn
+        input.echoFiles = input.attachments.map { $0.file.name }
+        input.pending = turn
+        input.sending = true
+        input.failure = nil
         failure = nil
         composerFocused = false
         Task {
-            defer { sending = false }
+            defer { input.sending = false }
             do {
                 let entry = try await submitTurn(turn)
-                echoEntryID = entry
+                input.echoEntryID = entry
                 if let entry, transcript?.messages.contains(where: { $0.id == entry }) == true {
-                    echo = nil
+                    input.echo = nil
                 }
-                pending = nil
-                draft = ""
-                image = nil
-                attachments = []
-                effort = false
-                accepted = echo != nil
+                input.pending = nil
+                input.draft = ""
+                input.image = nil
+                input.attachments = []
+                input.effort = false
+                input.accepted = input.echo != nil
                 if connection != .connected { reload = UUID() }
             } catch {
-                echo = nil
-                failure = error.localizedDescription
+                input.echo = nil
+                input.sendFailed(error, wasRetry: wasRetry)
             }
         }
     }
@@ -768,7 +804,7 @@ struct Chat: View {
         if id == nil, capabilities == nil || capabilities?.conversationControls == true || turn.mode != nil {
             do {
                 let result: FirstTurnAccepted = try await api.post("/api/conversations/first-turn", turn, timeout: timeout)
-                createdID = result.conversationId
+                input.createdID = result.conversationId
                 onCreated?(result.conversationId)
                 return result.entryId
             } catch APIError.status(404, _) { }
@@ -779,7 +815,7 @@ struct Chat: View {
             let created: CreatedConversation = try await api.post("/api/conversations", CreateConversation(requestId: turn.requestId,
                                                                                                             mode: turn.mode, projectId: turn.projectId))
             thread = created.id
-            createdID = thread
+            input.createdID = thread
             onCreated?(thread)
         }
         var submitted = turn
@@ -789,41 +825,49 @@ struct Chat: View {
         return result.entryId
     }
 
-    private func updateControl(_ input: TurnControl, submitted: Bool = false) {
-        guard id != nil, !sending else { return }
-        sending = true
+    private func updateControl(_ control: TurnControl, submitted: Bool = false) {
+        guard id != nil, !input.sending, input.pending == nil else { return }
+        let wasRetry = input.lastControl != nil
+        guard submitted || !wasRetry else { return }
+        if submitted { input.lastControl = control }
+        input.sending = true
+        input.failure = nil
         failure = nil
         Task {
-            defer { sending = false }
+            defer { input.sending = false }
             do {
-                let _: ConversationControls = try await api.post("\(path)/controls", input)
+                let _: ConversationControls = try await api.post("\(path)/controls", control)
                 if submitted {
-                    draft = ""
-                    lastControl = nil
-                    controlMode = false
+                    input.draft = ""
+                    input.lastControl = nil
+                    input.controlMode = false
                     composerFocused = false
                     jumpLatest()
                 }
                 if connection != .connected { reload = UUID() }
-            } catch { failure = error.localizedDescription }
+            } catch {
+                if submitted { input.sendFailed(error, wasRetry: wasRetry) }
+                else { input.failure = error.localizedDescription }
+            }
         }
     }
 
     private func revise(_ action: String, message: Message, text: String? = nil) {
-        guard id != nil, !sending else { return }
-        let input = lastRevision.flatMap { $0.action == action && $0.entryId == message.id && $0.text == text ? $0 : nil }
+        guard id != nil, !input.locked else { return }
+        let revision = input.lastRevision.flatMap { $0.action == action && $0.entryId == message.id && $0.text == text ? $0 : nil }
             ?? ReplyRevision(action: action, requestId: requestID(), entryId: message.id, text: text)
-        lastRevision = input
-        sending = true
+        input.lastRevision = revision
+        input.failure = nil
+        input.sending = true
         failure = nil
         Task {
-            defer { sending = false }
+            defer { input.sending = false }
             do {
-                let result: ReplyRevisionResult = try await api.post("\(path)/revisions", input)
-                lastRevision = nil
+                let result: ReplyRevisionResult = try await api.post("\(path)/revisions", revision)
+                input.lastRevision = nil
                 if result.conversationId != id { push(result.conversationId, nil) }
                 else { jumpLatest() }
-            } catch { failure = error.localizedDescription }
+            } catch { input.failure = error.localizedDescription }
         }
     }
 
@@ -925,7 +969,8 @@ struct Chat: View {
                 }
             }
             Button("Quote", systemImage: "quote.bubble") {
-                draft += (draft.isEmpty ? "" : "\n") + "> " + message.text.replacingOccurrences(of: "\n", with: "\n> ") + "\n\n"
+                guard !input.locked else { return }
+                input.draft += (input.draft.isEmpty ? "" : "\n") + "> " + message.text.replacingOccurrences(of: "\n", with: "\n> ") + "\n\n"
                 composerFocused = true
             }
         }
@@ -934,11 +979,11 @@ struct Chat: View {
         }
         if controlsEnabled, !isTemporary, !watchEntry {
             Button("Branch here", systemImage: "arrow.triangle.branch") { revise("branch", message: message) }
-                .disabled(sending)
+                .disabled(input.sending)
             if message.role == "user" {
-                Button("Edit message", systemImage: "pencil") { editingMessage = message }.disabled(sending)
+                Button("Edit message", systemImage: "pencil") { editingMessage = message }.disabled(input.sending)
             } else if !message.text.isEmpty {
-                Button("Regenerate", systemImage: "arrow.clockwise") { revise("regenerate", message: message) }.disabled(sending)
+                Button("Regenerate", systemImage: "arrow.clockwise") { revise("regenerate", message: message) }.disabled(input.sending)
             }
         }
         if artifactEnabled, message.role == "assistant", !message.text.isEmpty,
@@ -958,13 +1003,13 @@ struct Chat: View {
                         Button("Edit") { editingControl = item }.accessibilityIdentifier("edit-control-\(item.requestId)")
                         Button("Cancel", role: .destructive) { updateControl(.init(action: "cancel", requestId: item.requestId)) }
                             .accessibilityIdentifier("cancel-control-\(item.requestId)")
-                    }.buttonStyle(.bordered).disabled(sending || connection != .connected)
+                    }.buttonStyle(.bordered).disabled(input.sending || connection != .connected)
                 }
             }
         }
         if controls.paused {
             Button("Resume queued messages", systemImage: "play") { updateControl(.init(action: "resume")) }
-                .buttonStyle(.bordered).disabled(sending || connection != .connected || progress.status == .running)
+                .buttonStyle(.bordered).disabled(input.sending || connection != .connected || progress.status == .running)
         }
     }
 
@@ -973,10 +1018,11 @@ struct Chat: View {
     }
 
     private func retry(_ submission: Int) {
-        sending = true
+        guard !input.locked else { return }
+        input.sending = true
         failure = nil
         Task {
-            defer { sending = false }
+            defer { input.sending = false }
             do {
                 let _: TurnAccepted = try await api.post("\(path)/turns/retry", RetryTurn(submissionId: submission))
                 reload = UUID()
@@ -1022,51 +1068,57 @@ struct Chat: View {
         return try JSONSerialization.data(withJSONObject: ["conversationId": id, "messages": entries], options: [.prettyPrinted, .sortedKeys])
     }
 
-    private var attachmentCapacity: Int { ChatFilePicker.maximumFiles - attachments.count }
+    private var attachmentCapacity: Int { ChatFilePicker.maximumFiles - input.attachments.count }
 
     private func upload(_ body: UploadChatFile, image: ChatImage? = nil) async throws {
-        guard attachments.count < ChatFilePicker.maximumFiles else { throw ChatFilePicker.FileError.tooMany }
+        guard input.attachments.count < ChatFilePicker.maximumFiles else { throw ChatFilePicker.FileError.tooMany }
+        try input.checkUploadCancelled()
         let file: ChatFile = try await api.post("/api/chat/files", body, timeout: 60)
-        if Task.isCancelled {
-            let api = api
-            Task { _ = try? await api.data("/api/chat/files/\(file.id)", method: "DELETE") }
-            return
+        if input.cancelUpload {
+            // Wait for the upload's ID before discarding a file that could not have been sent.
+            do { _ = try await api.data("/api/chat/files/\(file.id)", method: "DELETE"); return }
+            catch APIError.status(404, _) { return }
+            catch { input.failure = error.localizedDescription }
         }
-        attachments.append(AttachmentDraft(file: file, image: image))
+        input.attachments.append(AttachmentDraft(file: file, image: image))
     }
 
     private func runUpload(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard !importing else { return }
-        importing = true
+        guard !input.importing, !input.locked, input.removingFile == nil else { return }
+        input.importing = true
+        input.cancelUpload = false
+        input.failure = nil
         failure = nil
-        uploadTask = Task {
-            defer { importing = false; uploadTask = nil; uploadNextPDF() }
+        Task {
+            defer { input.importing = false; uploadNextPDF() }
             do { try await operation() }
-            catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            catch is CancellationError { }
+            catch { input.failure = error.localizedDescription }
         }
     }
 
     private func importFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
-        guard urls.count <= ChatFilePicker.maximumFiles - attachments.count else {
-            failure = ChatFilePicker.FileError.tooMany.localizedDescription
+        guard urls.count <= ChatFilePicker.maximumFiles - input.attachments.count else {
+            input.failure = ChatFilePicker.FileError.tooMany.localizedDescription
             return
         }
         runUpload {
             for url in urls {
-                try Task.checkCancellation()
+                try input.checkUploadCancelled()
                 do {
                     let body = try await ChatFilePicker.read(url)
+                    try input.checkUploadCancelled()
                     if body.mimeType == "application/pdf" {
                         guard let count = PDFDocument(data: body.data)?.pageCount, count > 0 else { throw ChatFilePicker.FileError.unreadable }
-                        pendingPDFs.append(PDFSelection(upload: body, pages: count))
+                        input.pendingPDFs.append(PDFSelection(upload: body, pages: count))
                     } else if body.mimeType.hasPrefix("image/") {
                         try await uploadImage(body.data, name: body.name)
                     } else {
                         try await upload(body)
                     }
                 } catch {
-                    if !Task.isCancelled { failure = "\(url.lastPathComponent): \(error.localizedDescription)" }
+                    if !input.cancelUpload { input.failure = "\(url.lastPathComponent): \(error.localizedDescription)" }
                 }
             }
         }
@@ -1075,12 +1127,12 @@ struct Chat: View {
     private func importPhotos(_ selection: [PhotosPickerItem]) {
         runUpload {
             for (index, photo) in selection.enumerated() {
-                try Task.checkCancellation()
+                try input.checkUploadCancelled()
                 do {
                     guard let data = try await photo.loadTransferable(type: Data.self) else { throw ChatFilePicker.FileError.unreadable }
                     try await uploadImage(data, name: "Photo \(index + 1).jpg")
                 } catch {
-                    if !Task.isCancelled { failure = error.localizedDescription }
+                    if !input.cancelUpload { input.failure = error.localizedDescription }
                 }
             }
         }
@@ -1099,7 +1151,7 @@ struct Chat: View {
                     else { continuation.resume(throwing: error ?? ChatFilePicker.FileError.unreadable) }
                 }
             }
-            try Task.checkCancellation()
+            try input.checkUploadCancelled()
             if UTType(type)?.conforms(to: .image) == true {
                 try await uploadImage(data, name: "Pasted image.jpg")
             } else {
@@ -1115,33 +1167,33 @@ struct Chat: View {
     private func uploadImage(_ data: Data, name: String) async throws {
         guard capabilities?.images == true else { throw ChatFilePicker.FileError.imagesUnavailable }
         guard let prepared = await ChatImage.prepare(data) else { throw ChatFilePicker.FileError.unreadable }
-        try Task.checkCancellation()
+        try input.checkUploadCancelled()
         let filename = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent + ".jpg"
         try await upload(.init(name: filename, mimeType: prepared.mimeType, data: prepared.data), image: prepared)
     }
 
     private func uploadNextPDF() {
-        guard !importing, pdfSelection == nil, !pendingPDFs.isEmpty else { return }
-        pdfSelection = pendingPDFs.removeFirst()
+        guard !input.importing, input.pdfSelection == nil, !input.pendingPDFs.isEmpty else { return }
+        input.pdfSelection = input.pendingPDFs.removeFirst()
     }
 
     private func uploadPDF(_ selection: PDFSelection, pages: [Int]) {
         var upload = selection.upload
         upload.pages = pages
-        pdfSelection = nil
+        input.pdfSelection = nil
         runUpload { try await self.upload(upload) }
     }
 
     private func removeAttachment(_ attachment: AttachmentDraft) {
-        guard removingFile == nil else { return }
-        removingFile = attachment.id
+        guard input.canRemoveAttachment(attachment.id) else { return }
+        input.removingFile = attachment.id
         Task {
-            defer { removingFile = nil }
+            defer { input.removingFile = nil }
             do {
                 _ = try await api.data("/api/chat/files/\(attachment.id)", method: "DELETE")
-                attachments.removeAll { $0.id == attachment.id }
-            } catch APIError.status(404, _) { attachments.removeAll { $0.id == attachment.id } }
-            catch { failure = error.localizedDescription }
+                input.attachments.removeAll { $0.id == attachment.id }
+            } catch APIError.status(404, _) { input.attachments.removeAll { $0.id == attachment.id } }
+            catch { input.failure = error.localizedDescription }
         }
     }
 }

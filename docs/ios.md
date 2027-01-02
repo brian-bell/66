@@ -43,7 +43,13 @@ Use **Message actions** beside a reply to save an editable draft or comparison, 
 
 The sidebar opens **Routines**, **Watches**, **Activity**, and **Settings**. Review and activate watch drafts in chat. Open a watch from **Watches** or **Activity** to inspect its checks and alerts or jump back to its chat.
 
-To run the Mac smoke test, start the disposable service on its Mac test port from the repository root after installing dependencies.
+The unsigned Mac CI job builds the app and UI test bundle and runs a sidebar state smoke test. To run the state smoke locally, pass an existing scratch directory. It needs no service, credentials or Keychain access.
+
+```sh
+bash "ios/66MacTests/run.sh" "<scratch-directory>"
+```
+
+To run the separate Mac sign-in and streaming UI test, start the disposable service on its Mac test port from the repository root after installing dependencies.
 
 ```sh
 node ios/test-service.mjs "$(mktemp -d)" 4966
