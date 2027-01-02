@@ -1,20 +1,61 @@
 import SwiftUI
 
-private enum MacDestination: Hashable {
-    case chat(Int), new(UUID), routines, watches, activity, settings
+enum MacDestination: Hashable {
+    case chat(Int), new, routines, watches, activity, settings
 }
 
-private enum MacChatRoute: Hashable {
+enum MacChatRoute: Hashable {
     case existing(Int, String?)
-    case draft(UUID)
+    case draft
+}
+
+@Observable final class MacChatSelection {
+    private(set) var destination: MacDestination?
+    private(set) var route: MacChatRoute?
+    private(set) var input: ChatComposer?
+    private(set) var visit = UUID()
+    private(set) var newDraft: ChatComposer?
+    private var drafts: [Int: ChatComposer] = [:]
+
+    func select(_ destination: MacDestination?, route: MacChatRoute?) {
+        guard self.destination != destination || self.route != route else { return }
+        switch route {
+        case .existing(let id, _):
+            let draft = drafts[id] ?? ChatComposer()
+            drafts[id] = draft
+            input = draft
+        case .draft:
+            let draft = newDraft ?? ChatComposer()
+            newDraft = draft
+            input = draft
+        case nil:
+            input = nil
+        }
+        self.destination = destination
+        self.route = route
+        visit = UUID()
+    }
+
+    func createDraft() { select(.new, route: .draft) }
+
+    func created(_ id: Int, input: ChatComposer) -> Bool {
+        guard newDraft === input else { return false }
+        drafts[id] = input
+        newDraft = nil
+        guard self.input === input else { return false }
+        select(.chat(id), route: .existing(id, nil))
+        return true
+    }
+
+    func canNavigate(from visit: UUID) -> Bool { self.visit == visit }
 }
 
 struct MacChats: View {
     @Environment(Session.self) private var session
     let api: API
 
-    @State private var selection: MacDestination?
-    @State private var chatRoute: MacChatRoute?
+    @State var sidebar = MacChatSelection()
+    private var selection: MacDestination? { sidebar.destination }
     @State private var conversations: [Conversation]?
     @State private var failure: String?
     @State private var refresh = 0
@@ -29,8 +70,8 @@ struct MacChats: View {
                     Label("Settings", systemImage: "gearshape").tag(MacDestination.settings)
                 }
                 Section("Chats") {
-                    if case .new = selection, let selection {
-                        Label("New chat", systemImage: "square.and.pencil").tag(selection)
+                    if sidebar.newDraft != nil {
+                        Label("New chat", systemImage: "square.and.pencil").tag(MacDestination.new)
                     }
                     ForEach(conversations ?? []) { conversation in
                         Label(conversation.title, systemImage: icon(for: conversation))
@@ -59,9 +100,9 @@ struct MacChats: View {
         } detail: {
             switch selection {
             case .new, .chat:
-                if let chatRoute { chat(chatRoute).id(chatRoute) }
+                if let route = sidebar.route, let input = sidebar.input { chat(route, input: input).id(route) }
             case .routines:
-                NavigationStack { Routines(api: api, open: open) }
+                NavigationStack { Routines(api: api, open: openFromCurrentVisit()) }
             case .watches:
                 NavigationStack { MacWatches(api: api, open: open) }
             case .activity:
@@ -78,16 +119,18 @@ struct MacChats: View {
         }
     }
 
-    private func chat(_ route: MacChatRoute) -> some View {
+    private func chat(_ route: MacChatRoute, input: ChatComposer) -> some View {
         let id: Int?
         let briefing: String?
         switch route {
         case .existing(let existing, let request): (id, briefing) = (existing, request)
         case .draft: (id, briefing) = (nil, nil)
         }
+        let navigate = openFromCurrentVisit()
         return NavigationStack {
-            Chat(api: api, conversationID: id, selectedBriefing: briefing, push: open, newChat: newChat) { id in
-                if chatRoute == route { selection = .chat(id) }
+            Chat(api: api, conversationID: id, selectedBriefing: briefing, push: navigate,
+                 newChat: newChat, retainedInput: input) { id in
+                if sidebar.created(id, input: input) { session.lastChat = id }
                 refresh += 1
             }
         }
@@ -98,24 +141,29 @@ struct MacChats: View {
         switch destination {
         case .chat(let id):
             open(id, nil)
-        case .new(let draft):
-            selection = destination
-            chatRoute = .draft(draft)
+        case .new:
+            newChat()
         default:
-            selection = destination
-            chatRoute = nil
+            sidebar.select(destination, route: nil)
+        }
+    }
+
+    private func openFromCurrentVisit() -> (Int, String?) -> Void {
+        let visit = sidebar.visit
+        return { id, briefing in
+            if sidebar.canNavigate(from: visit) { open(id, briefing) }
+            else { refresh += 1 }
         }
     }
 
     private func open(_ id: Int, _ briefing: String?) {
-        selection = .chat(id)
-        chatRoute = .existing(id, briefing)
+        sidebar.select(.chat(id), route: .existing(id, briefing))
         session.lastChat = id
         if conversations?.contains(where: { $0.id == id }) != true { refresh += 1 }
     }
 
     private func newChat() {
-        select(.new(UUID()))
+        sidebar.createDraft()
     }
 
     private func load() async {

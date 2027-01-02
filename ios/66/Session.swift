@@ -76,7 +76,7 @@ struct KeychainStore: CredentialStore {
     }
 }
 
-#if DEBUG && targetEnvironment(simulator)
+#if DEBUG && (os(macOS) || targetEnvironment(simulator))
 final class MemoryStore: CredentialStore {
     private var value: Credentials?
     func load() throws -> Credentials? { value }
@@ -96,6 +96,9 @@ final class MemoryStore: CredentialStore {
     private var lastPath: NWPath?
     private var clearPending = false
     private var restored = false
+    #if DEBUG && os(macOS)
+    private var smokeLastChat: Int?
+    #endif
     private var lastChatKey: String {
         #if DEBUG && os(macOS)
         return isolatedMacTestAccount ? "testLastChat" : "lastChat"
@@ -104,12 +107,22 @@ final class MemoryStore: CredentialStore {
         #endif
     }
     var lastChat: Int? {
-        get { UserDefaults.standard.object(forKey: lastChatKey) as? Int }
-        set { UserDefaults.standard.set(newValue, forKey: lastChatKey) }
+        get {
+            #if DEBUG && os(macOS)
+            if store is MemoryStore { return smokeLastChat }
+            #endif
+            return UserDefaults.standard.object(forKey: lastChatKey) as? Int
+        }
+        set {
+            #if DEBUG && os(macOS)
+            if store is MemoryStore { smokeLastChat = newValue; return }
+            #endif
+            UserDefaults.standard.set(newValue, forKey: lastChatKey)
+        }
     }
 
     init() {
-        #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG && (os(macOS) || targetEnvironment(simulator))
         store = ProcessInfo.processInfo.arguments.contains("-in-memory-key") ? MemoryStore() : KeychainStore()
         #else
         store = KeychainStore()

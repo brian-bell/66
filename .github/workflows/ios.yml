@@ -27,3 +27,15 @@ jobs:
           xcodebuild -project "ios/SixtySix.xcodeproj" -scheme SixtySix \
             -destination "id=$device" -only-testing:SixtySixTests \
             -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the unsigned Mac app and smoke tests
+        run: |
+          xcodebuild -project "ios/SixtySix.xcodeproj" -scheme SixtySixMac \
+            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build-for-testing
+      - name: Check Mac sidebar draft and navigation state
+        run: bash "ios/66MacTests/run.sh" "$RUNNER_TEMP"
