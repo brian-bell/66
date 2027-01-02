@@ -1,3 +1,4 @@
+import { statusRow, statusTime, type StatusRow, type ScheduledStatus } from "./status.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Watch, WatchAlert, WatchBaseline, WatchCheck, WatchConfiguration, WatchPreview, WatchPullRequest } from "../shared/contracts/watch.ts";
@@ -82,6 +83,7 @@ export function openWatches(options: WatchOptions) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_watch_per_draft ON watches (group_key) WHERE group_key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS watch_wakes ON watches (next_at, expires_at) WHERE state = 'active';
+    CREATE INDEX IF NOT EXISTS watch_status_active ON watches (expires_at) WHERE state = 'active';
     CREATE TABLE IF NOT EXISTS watch_checks (
       watch_id TEXT NOT NULL,
       due_at TEXT NOT NULL,
@@ -122,6 +124,9 @@ export function openWatches(options: WatchOptions) {
   const findDue = database.prepare(`
     SELECT id FROM watches WHERE state = 'active' AND next_at <= ? ORDER BY next_at, id LIMIT ?
   `);
+  const statusWatches = database.prepare(`SELECT id, configuration, next_at FROM watches WHERE state = 'active' AND expires_at > ?`);
+  const latestCheck = database.prepare(`SELECT json_extract(record, '$.status') AS status, json_extract(record, '$.checkedAt') AS checked_at
+    FROM watch_checks WHERE watch_id = ? ORDER BY due_at DESC LIMIT 1`);
   const selectHistory = database.prepare("SELECT record FROM watch_checks WHERE watch_id = ? ORDER BY due_at DESC LIMIT ?");
   const selectAlerts = database.prepare("SELECT record FROM watch_alerts WHERE watch_id = ? ORDER BY due_at DESC LIMIT ?");
   const recordCheck = database.prepare("INSERT OR IGNORE INTO watch_checks (watch_id, due_at, record) VALUES (?, ?, ?)");
@@ -324,6 +329,34 @@ export function openWatches(options: WatchOptions) {
     return running;
   }
 
+  function status(time: number): ScheduledStatus {
+    const clock = new Date(time).toISOString();
+    const active = statusWatches.iterate(clock);
+    let selected: StatusRow | undefined;
+    let priority = -1;
+    let nextDueAt: string | null = null;
+    for (const watch of active) {
+      const next = statusTime(watch.next_at as string | null);
+      if (next && (!nextDueAt || next < nextDueAt)) nextDueAt = next;
+      const last = latestCheck.get(watch.id!);
+      const checked = statusTime(last?.checked_at as string | undefined);
+      const following = next && next <= clock && nextWatchOccurrence(JSON.parse(String(watch.configuration)), new Date(next));
+      const overdue = following && following <= clock;
+      const gap = last?.status === "unavailable";
+      const observed = last?.status === "changed" || last?.status === "unchanged";
+      const [rank, row] = overdue ? [4, statusRow("overdue", "watch_overdue", next)] as const
+        : gap ? [3, statusRow("partial", "watch_gap", checked)] as const
+        : next && next <= clock ? [2, statusRow("running", "watch_pending", next)] as const
+        : observed ? [1, statusRow("success", "watch_observed", checked)] as const
+        : [0, statusRow("no_recent_evidence", "no_runs")] as const;
+      if (rank > priority || (rank === priority && (row.evidenceAt ?? "") > (selected?.evidenceAt ?? ""))) {
+        priority = rank;
+        selected = row;
+      }
+    }
+    return { ...(selected ?? statusRow("not_configured", "no_active_watches")), nextDueAt };
+  }
+
   function wake() { void checkSchedule().catch(() => options.onError?.()); }
   return {
     preview(id: string, revision: number, configuration: WatchConfiguration, group?: string) {
@@ -342,6 +375,7 @@ export function openWatches(options: WatchOptions) {
     cancel,
     readWatch,
     list: () => ({ watches: database.prepare("SELECT id FROM watches ORDER BY rowid DESC").all().flatMap(({ id }) => readWatch(String(id)) ?? []) }),
+    status,
     checkSchedule,
     resume() {
       if (stop.signal.aborted) return;

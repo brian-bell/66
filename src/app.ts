@@ -32,11 +32,12 @@ import { registerWeb } from "./web.ts";
 import { SkillConflict } from "./skills/runner.ts";
 import { registerSkillRoutes } from "./skills/routes.ts";
 import { usageRange, type ModelUsageStore } from "./model-usage.ts";
+import { registerStatus, statusPath, statusRow, type StatusConfiguration } from "./status.ts";
 
 export const host = "127.0.0.1";
 
 type ChatOptions = { session: PiSession; ownerToken: string; developmentOrigin?: string; briefings?: Briefings; watches?: Watches;
-  modelUsage?: ModelUsageStore; closeUsage?: () => Promise<void>; usageClock?: () => number };
+  modelUsage?: ModelUsageStore; closeUsage?: () => Promise<void>; usageClock?: () => number; status?: StatusConfiguration };
 type ThreadParams = { threadId: string };
 export type ResolveThread = (request: FastifyRequest<{ Params: ThreadParams }>) =>
   PiThread | undefined | Promise<PiThread | undefined>;
@@ -85,9 +86,20 @@ function progress(view: ConversationView, isChat: boolean): Progress {
 }
 
 function registerChat(app: FastifyInstance, { session, ownerToken, developmentOrigin, briefings, watches, modelUsage, closeUsage,
-  usageClock = Date.now }: ChatOptions,
+  usageClock = Date.now, status }: ChatOptions,
   localOrigin: string, httpsOrigin?: URL) {
   const expected = digest(ownerToken);
+  const statusEnabled = status && httpsOrigin;
+  if (statusEnabled) {
+    const unknownSchedule = { ...statusRow("unknown", "missing_telemetry"), nextDueAt: null };
+    registerStatus(app, status, httpsOrigin, expected, {
+      chat: session.chatStatus,
+      models: () => modelUsage?.status(status.modelId) ?? statusRow("unknown", "missing_telemetry"),
+      routines: (now) => briefings?.status(now) ?? unknownSchedule,
+      deepResearch: session.skills.status,
+      watches: (now) => watches?.status(now) ?? unknownSchedule,
+    });
+  }
   if (briefings) session.protectEnabledRoutineChats(briefings.routines.isEnabledConversation);
   const activeStreams = new Set<() => void>();
   app.addHook("preClose", async () => {
@@ -102,7 +114,8 @@ function registerChat(app: FastifyInstance, { session, ownerToken, developmentOr
   });
 
   app.addHook("onRequest", async (request, reply) => {
-    if (!request.routeOptions.url?.startsWith("/api/")) return;
+    if (!request.routeOptions.url?.startsWith("/api/") ||
+      (statusEnabled && request.routeOptions.url === statusPath && request.method === "GET")) return;
     const header = request.headers.origin;
     const isProxied = httpsOrigin !== undefined && request.headers.host === httpsOrigin.host;
     const origin = isProxied ? httpsOrigin.origin : localOrigin;

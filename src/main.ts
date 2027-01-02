@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { buildApp, host } from "./app.ts";
 import { openBriefings, type Briefings } from "./briefings.ts";
@@ -9,6 +9,7 @@ import { openModelUsage } from "./model-usage.ts";
 import { openBraveSearch } from "./public-web.ts";
 import { verifyRoutineWebSource } from "./routine-web.ts";
 import { openPiSession } from "./pi-session.ts";
+import { readStatusToken, revisionPattern, type StatusConfiguration } from "./status.ts";
 import { openWatches, type Watches } from "./watches.ts";
 
 function required(name: string, pattern: RegExp) {
@@ -46,6 +47,22 @@ const gatewaySettings = gatewayConfiguration(process.env);
 const usageReadToken = process.env.CLOUDFLARE_AI_GATEWAY_READ_TOKEN
   ? required("CLOUDFLARE_AI_GATEWAY_READ_TOKEN", /^[\x21-\x7e]+$/) : undefined;
 
+async function statusConfiguration(): Promise<StatusConfiguration | undefined> {
+  const path = process.env.STATUS_TOKEN_FILE;
+  if (!path) return;
+  if (!httpsOrigin) throw new Error("STATUS_TOKEN_FILE requires HTTPS_ORIGIN");
+  try {
+    const token = readStatusToken(path);
+    if (token === ownerToken) throw new Error("Status token matches owner token");
+    const revision = (await readFile(new URL("./revision.txt", import.meta.url), "utf8")).trim();
+    if (!revisionPattern.test(revision)) throw new Error("Invalid build revision");
+    return { token, revision, modelId: gatewaySettings.modelId };
+  } catch {
+    throw new Error("Status needs a separate protected STATUS_TOKEN_FILE and a build revision from npm run build");
+  }
+}
+
+const status = await statusConfiguration();
 process.umask(0o077);
 const stateDirectory = resolve(process.env.STATE_DIRECTORY ?? "data");
 await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
@@ -87,7 +104,7 @@ watches = openWatches({
   readPullRequest: briefings.readWatchPullRequest,
   onError: () => app.log.error("Could not process watch schedules"),
 });
-const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings, watches, modelUsage,
+const app = buildApp(port, true, { session, ownerToken, developmentOrigin, briefings, watches, modelUsage, status,
   async closeUsage() {
     try { await billing?.close(); } finally { modelUsage.close(); }
   },

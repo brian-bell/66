@@ -105,6 +105,7 @@ test("approved skills plan: Start is idempotent, a second run is refused and Sto
   assert.equal(b.run.conversationId, id);
   assert.notEqual(id, session.conversationId);
   await entered.promise;
+  assert.equal((await session.skills.status()).reason, "research_in_progress");
   await assert.rejects(session.skills.start(session.conversationId, second, 1), (error) =>
     error instanceof SkillConflict && error.message === "Another skill run is already in progress.");
   assert.equal((await session.skills.current(id))?.progress, "Searching 1 of 8");
@@ -113,10 +114,13 @@ test("approved skills plan: Start is idempotent, a second run is refused and Sto
   assert.equal((await chatTurn.wait(BACKGROUND_CONTEXT)).status, "done");
   await session.skills.stop(id, true);
   await cancelled.promise;
+  assert.equal((await session.skills.status()).reason, "research_stopped");
   faux.appendResponses([prepare(), fauxAssistantMessage(researchReport), fauxAssistantMessage(researchReport), fauxAssistantMessage(researchReport)]);
   const next = await session.skills.start(session.conversationId, second, 1);
   assert.ok(next?.run && next.run.conversationId !== id);
-  await reportIn(session, next.run.conversationId);
+  const partial = await reportIn(session, next.run.conversationId);
+  assert.equal(partial.partial, true);
+  assert.equal((await session.skills.status()).reason, "research_partial");
   assert.equal((await session.skills.current(id))?.status, "stopped");
 });
 
