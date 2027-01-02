@@ -37,6 +37,7 @@ import { chatMemory, memoryStore } from "./chat-memory.ts";
 import { ChatProjects, ChatScope, InternalBriefing } from "./chat-scope.ts";
 import { WatchAlertEntry, WatchDeliveryReceipt, WatchDraftEdit, watchDraftResult, watchDrafting } from "./watch-draft.ts";
 import type { WatchAlert, WatchConfiguration } from "../shared/contracts/watch.ts";
+import { openChatStatus } from "./chat-status.ts";
 import { WatchConflict } from "./watches.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -100,7 +101,7 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
   followUps: ReturnType<typeof briefingFollowUps>, web: RoutineWeb, skills: ReturnType<typeof skillRunner>,
   skillInvoking: ReturnType<typeof invoking>, sources: ReturnType<typeof chatSources>,
   controls: ReturnType<typeof chatControls>, chatContent: ChatContent, images: boolean, memory: ReturnType<typeof chatMemory>,
-  drafting?: ReturnType<typeof routineDrafting>, watching?: ReturnType<typeof watchDrafting>) {
+  status: ReturnType<typeof openChatStatus>, drafting?: ReturnType<typeof routineDrafting>, watching?: ReturnType<typeof watchDrafting>) {
   const { transcript, entriesBefore, watch: watchChat } = openChatTranscript(conversation,
     async () => (await describe(conversation)).kind);
   const readScope = () => harness.snapshot(ChatScope, conversation.id, context);
@@ -149,7 +150,8 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
     const scope = await harness.snapshot(ChatScope, conversation.id, context);
     if (scope?.mode) {
       const temporary = scope.mode === "temporary";
-      const extensions = temporary ? [controls.extension, memory] : [controls.extension, chatCompactionRecovery, memory, chatContent.extension];
+      const extensions = temporary ? [controls.extension, memory]
+        : [controls.extension, chatCompactionRecovery, memory, chatContent.extension, ...(isChat ? [status.extension] : [])];
       if (extensions.length !== agent.extensions.length || extensions.some((extension, i) => extension !== agent.extensions[i])) {
         await conversation.configure({
           extensions,
@@ -161,10 +163,12 @@ function openThread(harness: Harness, conversation: Conversation, model: ModelRe
     }
     const extensions = new Map(agent.extensions.map((extension) => [extension.name, extension]));
     extensions.delete(ownerProfileExtension.name);
+    if (!isChat) extensions.delete(status.extension.name);
     const enableFollowUps = Boolean(briefing) && !extensions.has(followUps.name);
     if (enableFollowUps) extensions.set(followUps.name, followUps);
     if (isChat) {
       extensions.set(chatCompactionRecovery.name, chatCompactionRecovery);
+      extensions.set(status.extension.name, status.extension);
       extensions.set(controls.extension.name, controls.extension);
       if (drafting) extensions.set(drafting.name, drafting);
       if (watching) extensions.set(watching.name, watching);
@@ -326,9 +330,11 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
   }
 
   let chatContent: ChatContent | undefined;
+  let chatStatus: ReturnType<typeof openChatStatus> | undefined;
   let harness: Harness;
   try {
     const content = chatContent = openChatContent(`${path}.host.sqlite`, () => harness);
+    const status = chatStatus = openChatStatus(`${path}.host.sqlite`);
     const storage = await openNodeSqliteStorage(path);
     const registry = createRegistry();
     const followUps = briefingFollowUps(readBriefing);
@@ -347,6 +353,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
     const reasoning = models.getModel(model.provider, model.modelId)?.reasoning ?? false;
     const controls = chatControls(() => harness, reasoning);
     registry.install(controls.extension);
+    registry.install(status.extension);
     const summaryExtension = briefingSummaryProfile(summaryProfile.use, (id, scoped) => harness.commit(async (tx) => {
       (await tx.doc(SummaryProfileLeak, id)).detected = true;
     }, scoped));
@@ -475,8 +482,9 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       const images = models.getModel(model.provider, model.modelId)?.input.includes("image") ?? false;
       return {
         chatContent: content,
-        ...openThread(harness, root, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, drafting, watching),
+        ...openThread(harness, root, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, status, drafting, watching),
         skills,
+        chatStatus: status.status,
         ...memoryStore(harness, content),
         capabilities: {
           images,
@@ -509,7 +517,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
               || !(await harness.snapshot(ChatScope, record.id, context))?.mode &&
                 await harness.snapshot(InternalBriefing, record.id, context)) return undefined;
           const conversation = await harness.conversation(record.id, context);
-          return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, drafting, watching);
+          return conversation && openThread(harness, conversation, model, reasoning, followUps, web, skills, skillInvoking, sources, controls, content, images, memory, status, drafting, watching);
         },
         protectEnabledRoutineChats(check: (id: number) => boolean) { isEnabledRoutineChat = check; },
         chatVisibility(id: number) { return { hidden: isHidden(id), canHide: canHide(id) }; },
@@ -559,7 +567,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
           try {
             await harness.close(context);
           } finally {
-            try { content.close(); } finally { lock.close(); }
+            try { content.close(); } finally { try { status.close(); } finally { lock.close(); } }
           }
         },
       };
@@ -568,7 +576,7 @@ export async function openPiSession(path: string, models: Models, model: ModelRe
       throw error;
     }
   } catch (error) {
-    try { chatContent?.close(); } finally { lock.close(); }
+    try { chatContent?.close(); } finally { try { chatStatus?.close(); } finally { lock.close(); } }
     throw error;
   }
 }

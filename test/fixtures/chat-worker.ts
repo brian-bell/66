@@ -19,7 +19,7 @@ import { continuedAnswer, steerAnswer, steerCorrection, steerPrompt, truncatedAn
 import { openWatches } from "../../src/watches.ts";
 import { watchDraftCall, watchNow, watchUrl, type FixtureWatchVersion } from "./watch.ts";
 
-const [path, port, hold, developmentOrigin, usageReplay] = process.argv.slice(2);
+const [path, port, hold, developmentOrigin, usageReplay, statusEnabled] = process.argv.slice(2);
 assert.ok(path && port);
 const accountId = "a".repeat(32);
 const modelId = meteredModel;
@@ -294,8 +294,9 @@ briefings = openBriefings({
 });
 const app = buildApp(Number(port), false, { session, ownerToken: "synthetic-owner-token",
   developmentOrigin: developmentOrigin || undefined, briefings, modelUsage, watches,
+  ...(statusEnabled && { status: { token: "synthetic-status-token", revision: "a".repeat(40), modelId } }),
   async closeUsage() { try { await billing?.close(); } finally { modelUsage.close(); } },
-});
+}, statusEnabled ? new URL(`https://localhost:${port}`) : undefined);
 modelUsage.recoverInterrupted();
 if (usageReplay) billing = startGatewayBilling(settings, "local-read-token", modelUsage, () => briefings.settings().timeZone,
   () => {}, async (url) => {

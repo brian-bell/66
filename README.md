@@ -16,4 +16,5 @@ Run `npm run check` and `npm test` to verify changes. Run `npm run build` to bui
 
 - [Using 66](docs/using-66.md)
 - [Linux Mint service](docs/linux-mint-service.md)
+- [Private service status](docs/status.md)
 - [66 for iPhone](docs/ios.md)

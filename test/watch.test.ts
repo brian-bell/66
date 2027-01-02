@@ -160,12 +160,16 @@ test("PR watch reports missing coverage and alerts only for newly failing checks
       source: { kind: "github", owner: "acme", repo: "widget", number: 7 }, trigger: "checks-fail" });
     const { id } = watches.start(review.id, review.revision);
     await watches.checkSchedule();
+    assert.partialDeepStrictEqual(watches.status(day(5).getTime()), { outcome: "overdue", reason: "watch_overdue" });
+    assert.equal(steps.length, 4);
     clock = day(4);
     await watches.checkSchedule();
     assert.match(watches.readWatch(id)?.coverageGap ?? "", /no checks/);
+    assert.partialDeepStrictEqual(watches.status(clock.getTime()), { outcome: "partial", reason: "watch_gap" });
     clock = day(5);
     await watches.checkSchedule();
     assert.equal(watches.readWatch(id)?.coverageGap, undefined);
+    assert.partialDeepStrictEqual(watches.status(clock.getTime()), { outcome: "success", reason: "watch_observed" });
     clock = day(6);
     await watches.checkSchedule();
     clock = day(7);

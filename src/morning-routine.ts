@@ -27,6 +27,7 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
     )
   `);
   database.exec("CREATE TABLE IF NOT EXISTS routines (id TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  const pausedSchedule = database.prepare("SELECT 1 FROM routines WHERE json_extract(value, '$.status') = 'paused' LIMIT 1");
   const read = database.prepare("SELECT value FROM routines WHERE id = ?");
   const thread = database.prepare("SELECT conversation_id FROM briefing_thread WHERE singleton = 1");
   const ids = database.prepare("SELECT id FROM routines ORDER BY rowid");
@@ -228,6 +229,7 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
         return enable ? preview.upcoming[0]! : null;
       });
     },
+    hasPausedSchedule: () => Boolean(pausedSchedule.get()),
     enabledIds: () => enabled.all().map(({ id }) => String(id)),
     isEnabledConversation: (conversationId: number) => enabled.all().some(({ id }) =>
       forId(String(id))?.configuration().conversationId === conversationId),

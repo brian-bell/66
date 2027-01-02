@@ -9,8 +9,9 @@
   "scripts": {
     "dev": "concurrently --kill-others --names api,web \"npm:dev:api\" \"npm:dev:web\"",
     "start": "node dist/src/main.js",
-    "build": "tsc -p tsconfig.build.json && npm run build -w web",
+    "build": "tsc -p tsconfig.build.json && npm run build -w web && node scripts/stamp-revision.mjs",
     "check": "tsc --noEmit && npm run check -w web",
+    "status:check": "node --env-file-if-exists=.env scripts/check-status.mjs",
     "test": "node --test test/*.test.ts",
     "test:gateway": "node --env-file-if-exists=.env --test test/gateway-live.ts",
     "mock": "npm --prefix mock run dev",

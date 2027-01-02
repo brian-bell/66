@@ -1,3 +1,4 @@
+import { statusRow } from "./status.ts";
 import { DatabaseSync } from "node:sqlite";
 import { Temporal } from "@js-temporal/polyfill";
 import { usagePeriods, type ModelUsage, type UsagePeriod, type UsagePurpose, type UsageTotals } from "../shared/contracts/model-usage.ts";
@@ -62,6 +63,8 @@ export function openModelUsage(path: string, now = Date.now) {
       log_step INTEGER, next_log_read INTEGER
     );
     CREATE INDEX IF NOT EXISTS model_usage_requests_by_time ON model_usage_requests (at);
+    CREATE INDEX IF NOT EXISTS model_usage_status ON model_usage_requests (requested_model, at DESC, id DESC)
+      WHERE outcome IN ('complete', 'cut-off', 'error');
     CREATE INDEX IF NOT EXISTS model_usage_pending_logs ON model_usage_requests (next_log_read) WHERE next_log_read IS NOT NULL;
     CREATE TABLE IF NOT EXISTS model_usage_hours (hour INTEGER PRIMARY KEY, usd REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS model_usage_invoices (
@@ -125,8 +128,18 @@ export function openModelUsage(path: string, now = Date.now) {
     } : null;
   }
 
+  const latestTerminal = db.prepare(`SELECT at, outcome FROM model_usage_requests
+    WHERE requested_model = ? AND outcome IN ('complete', 'cut-off', 'error') ORDER BY at DESC, id DESC LIMIT 1`);
   return {
     trackingSince,
+    status(model: string) {
+      const row = latestTerminal.get(model);
+      if (!row) return statusRow("no_recent_evidence", "no_runs");
+      const at = Number(row.at);
+      if (row.outcome === "complete") return statusRow("success", "request_completed", at);
+      if (row.outcome === "error") return statusRow("failed", "request_failed", at);
+      return statusRow("stopped", "request_cut_off", at);
+    },
     recoverInterrupted() {
       db.prepare(`UPDATE model_usage_requests SET outcome = 'cut-off', next_log_read =
         CASE WHEN log_id IS NOT NULL THEN ? END WHERE outcome = 'pending'`).run(now());

@@ -16,10 +16,12 @@ import { skillAbilities, skillCompletion, unavailableSkill, type PageNote, type 
 import { normalizePreview, readyPreview } from "./approval.ts";
 import { citedReport } from "./citations.ts";
 import { skillOffer } from "./invoking.ts";
-import { boundedLimits, readSkill } from "./store.ts";
+import { boundedLimits, readSkill, snapshotSkill } from "./store.ts";
+import { deepResearch } from "./deep-research.ts";
+import { statusRow } from "../status.ts";
 
 export const SkillAnswer = defineEntry<{ report: SkillReport; initial: boolean }>("66.skill-answer");
-const ActiveSkill = defineDoc<{ taskId: number | null }>({
+const ActiveSkill = defineDoc<{ taskId: number | null; researchTaskId?: number }>({
   kind: "66.active-skill", scope: "session", version: 1,
   initial: () => ({ taskId: null }), checkpointWhen: () => true,
 });
@@ -155,7 +157,8 @@ function newWork(skill: Skill, question: string, initial: boolean, now: number, 
 
 type WorkInput = { submissionId: number | null };
 type Phase = { phase: "research" | "report" };
-type Runtime = TaskRuntime<WorkInput, Phase, null, object>;
+type ResearchResult = { partial: boolean } | null;
+type Runtime = TaskRuntime<WorkInput, Phase, ResearchResult, object>;
 
 export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Harness,
   nameConversation: (tx: Tx, id: ConversationId, title: string) => Promise<unknown>,
@@ -199,6 +202,7 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
       const active = await tx.doc(ActiveSkill);
       const work = thread.work;
       const aborted = stopped || work?.status === "stopping";
+      let result: ResearchResult = null;
       if (work && thread.taskId === runtime.taskId) {
         if (aborted) {
           work.status = "stopped";
@@ -220,17 +224,18 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
               }
             }
           }
+          result = { partial: report.partial };
           work.status = "completed";
           work.progress = report.partial ? "Partial report ready" : "Report ready";
           await tx.appendEntry(SkillAnswer, id, { data: { report, initial: work.initial } });
         }
       }
       if (active.taskId === runtime.taskId) active.taskId = null;
-      return { status: "terminal", outcome: aborted ? { status: "aborted" } : { status: "completed", result: null } };
+      return { status: "terminal", outcome: aborted ? { status: "aborted" } : { status: "completed", result } };
     }, context);
   }
 
-  const workTask = defineTask<WorkInput, Phase, null>({
+  const workTask = defineTask<WorkInput, Phase, ResearchResult>({
     name: "66.skill-work", version: 1, initial: () => ({ phase: "research" }),
     phases: {
       async research({ input }, runtime, ctx) {
@@ -655,6 +660,7 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
       active.taskId = state.taskId = await tx.createTask(workTask, { submissionId: null }, {
         conversationId: runId, ownership: { kind: "conversation" }, background: true,
       });
+      if (skill.id === deepResearch.id) active.researchTaskId = state.taskId;
       receipt.conversationId = runId;
       receipt.approved = approved;
       return true;
@@ -697,6 +703,7 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
       active.taskId = state.taskId = await tx.createTask(workTask, { submissionId: receipt.submissionId }, {
         ownership: { kind: "conversation" }, background: true,
       });
+      if (skill.id === deepResearch.id) active.researchTaskId = state.taskId;
       return receipt.submissionId as SubmissionId;
     }, context);
     harness.resume();
@@ -705,5 +712,25 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
     return submission;
   }
 
-  return { extension, unavailable, card, passage, reportContext, edit, start, current, stop, followUp };
+  async function status() {
+    const harness = getHarness();
+    const skill = await snapshotSkill(harness.snapshot.bind(harness), deepResearch.id);
+    if (!skill) return statusRow("not_configured", "skill_disabled");
+    if (skill.status !== "on") return statusRow("paused", "skill_disabled");
+    const active = await harness.snapshot(ActiveSkill, context);
+    const task = active?.researchTaskId === undefined ? undefined
+      : await harness.getTask(active.researchTaskId as TaskId<ResearchResult>, context);
+    if (!task) return active?.researchTaskId !== undefined || active?.taskId != null
+      ? statusRow("unknown", "missing_telemetry")
+      : statusRow("no_recent_evidence", unavailable(skill) ? "search_unavailable" : "no_runs");
+    if (task.state.status !== "terminal") return statusRow("running", "research_in_progress", task.startedAt);
+    const { outcome } = task.state;
+    if (outcome.status === "aborted") return statusRow("stopped", "research_stopped", task.endedAt);
+    if (outcome.status !== "completed") return statusRow("failed", "research_failed", task.endedAt);
+    if (!outcome.result) return statusRow("unknown", "missing_telemetry");
+    return outcome.result.partial ? statusRow("partial", "research_partial", task.endedAt)
+      : statusRow("success", "research_completed", task.endedAt);
+  }
+
+  return { extension, unavailable, card, passage, reportContext, edit, start, current, stop, followUp, status };
 }

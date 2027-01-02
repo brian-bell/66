@@ -63,7 +63,7 @@ async function acceptScheduledBriefing(t: TestContext, predicate: string, reject
   assert.equal(accepted?.status, "running");
   const { requestId } = accepted;
   return {
-    service, requestId, reads, summaries,
+    service, requestId, reads, summaries, status: () => service.status(now.getTime()),
     attempts: () => sqlite.prepare("SELECT count(*) AS count FROM result_write_attempts").get()?.count,
     persisted: () => JSON.parse(String(sqlite.prepare("SELECT value FROM briefing_runs WHERE request_id = ?").get(requestId)?.value)) as BriefingRun,
     async waitForEnd() {
@@ -100,6 +100,7 @@ test("exhausted completion retries save a failed run instead of starting another
   assert.equal(run.attempts(), 3);
   assert.deepEqual(run.persisted(), result);
   assert.equal(run.service.activity()[0]?.status, "failed");
+  assert.partialDeepStrictEqual(run.status(), { outcome: "failed", reason: "run_failed" });
   assert.deepEqual(run.reads, [scheduleUrl]);
   assert.deepEqual(run.summaries, []);
 });
@@ -114,6 +115,7 @@ test("a rejected failure write still exposes the failed run in the same process"
   assert.deepEqual(run.service.start(run.requestId, conversationId), result);
   assert.deepEqual(run.service.list(conversationId), [result]);
   assert.equal(run.service.activity()[0]?.status, "failed");
+  assert.partialDeepStrictEqual(run.status(), { outcome: "failed", reason: "run_failed" });
   assert.deepEqual(run.reads, [scheduleUrl]);
   assert.deepEqual(run.summaries, []);
 });
@@ -138,6 +140,7 @@ test("exhausted summary retries keep the sources available and mark the summary 
   assert.deepEqual(run.service.completedRun(conversationId), result);
   assert.equal(result.web?.[0]?.excerpt, scheduleExcerpt);
   assert.equal(run.service.activity()[0]?.status, "partial");
+  assert.partialDeepStrictEqual(run.status(), { outcome: "partial", reason: "run_partial" });
   assert.equal(run.service.activity()[0]?.reason, "AI summary unavailable");
   assert.deepEqual(run.reads, [scheduleUrl]);
   assert.deepEqual(run.summaries, [scheduleExcerpt]);

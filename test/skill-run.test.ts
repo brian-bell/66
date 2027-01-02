@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -53,7 +54,7 @@ async function setup(t: TestContext, web: SkillWeb = {}, zone?: string,
   async function open() { return session = await openPiSession(path, models, model, undefined, undefined, zone ? () => zone : undefined, undefined, web); }
   async function close() { await session?.close(); session = undefined; }
   t.after(async () => { await close(); await rm(folder, { recursive: true, force: true }); });
-  return { faux, session: await open(), close, open };
+  return { faux, session: await open(), close, open, path };
 }
 
 async function makeOffer(session: PiSession, question = defaultBrief) {
@@ -89,7 +90,7 @@ async function reportIn(session: PiSession, id: number, initial = true) {
 test("approved skills plan: Start is idempotent, a second run is refused and Stop frees the runner", { timeout: 12_000 }, async (t) => {
   const entered = Promise.withResolvers<void>();
   const cancelled = Promise.withResolvers<void>();
-  const { faux, session } = await setup(t, { search: async (_query, signal) => {
+  const { faux, session, path, close, open } = await setup(t, { search: async (_query, signal) => {
     entered.resolve();
     await setTimeout(60_000, undefined, { signal }).catch(() => { cancelled.resolve(); });
     return [];
@@ -105,6 +106,7 @@ test("approved skills plan: Start is idempotent, a second run is refused and Sto
   assert.equal(b.run.conversationId, id);
   assert.notEqual(id, session.conversationId);
   await entered.promise;
+  assert.partialDeepStrictEqual((await session.skills.status()), { outcome: "running", reason: "research_in_progress" });
   await assert.rejects(session.skills.start(session.conversationId, second, 1), (error) =>
     error instanceof SkillConflict && error.message === "Another skill run is already in progress.");
   assert.equal((await session.skills.current(id))?.progress, "Searching 1 of 8");
@@ -113,11 +115,22 @@ test("approved skills plan: Start is idempotent, a second run is refused and Sto
   assert.equal((await chatTurn.wait(BACKGROUND_CONTEXT)).status, "done");
   await session.skills.stop(id, true);
   await cancelled.promise;
+  assert.partialDeepStrictEqual((await session.skills.status()), { outcome: "stopped", reason: "research_stopped" });
   faux.appendResponses([prepare(), fauxAssistantMessage(researchReport), fauxAssistantMessage(researchReport), fauxAssistantMessage(researchReport)]);
   const next = await session.skills.start(session.conversationId, second, 1);
   assert.ok(next?.run && next.run.conversationId !== id);
-  await reportIn(session, next.run.conversationId);
+  const partial = await reportIn(session, next.run.conversationId);
+  assert.equal(partial.partial, true);
+  assert.partialDeepStrictEqual((await session.skills.status()), { outcome: "partial", reason: "research_partial" });
   assert.equal((await session.skills.current(id))?.status, "stopped");
+  await close();
+  const db = new DatabaseSync(path);
+  try {
+    assert.equal(db.prepare(`UPDATE tasks SET record = json_set(record, '$.state.outcome', json(?))
+      WHERE kind = '66.skill-work' AND conversation_id = ? AND status = 'terminal'`)
+      .run(JSON.stringify({ status: "orphaned", reason: "missing_task" }), next.run.conversationId).changes, 1);
+  } finally { db.close(); }
+  assert.partialDeepStrictEqual((await (await open()).skills.status()), { outcome: "failed", reason: "research_failed" });
 });
 
 test("approved skills plan: excess searches in one round never reach the public search service", { timeout: 12_000 }, async (t) => {
@@ -137,6 +150,7 @@ test("approved skills plan: excess searches in one round never reach the public 
   const report = await reportIn(session, card.run.conversationId);
   assert.deepEqual(queries, expected);
   assert.equal(report.partial, false);
+  assert.partialDeepStrictEqual((await session.skills.status()), { outcome: "success", reason: "research_completed" });
   assert.match(report.markdown, /supported through April 30, 2028/);
 });
 

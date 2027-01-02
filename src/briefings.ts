@@ -1,3 +1,4 @@
+import { statusRow, statusTime, type StatusRow, type ScheduledStatus } from "./status.ts";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -166,6 +167,9 @@ export function openBriefings(options: OpenOptions) {
     SELECT value FROM briefing_runs WHERE conversation_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 20
   `);
   const dispatches = openRoutineDispatches(database);
+  const latestDispatch = database.prepare(`SELECT d.scheduled_at, d.status, d.reason, r.value
+    FROM routine_dispatches d LEFT JOIN briefing_runs r ON r.request_id = d.request_id
+    WHERE d.routine_id = ? AND d.scheduled_at <= ? ORDER BY d.scheduled_at DESC LIMIT 1`);
   const history = database.prepare(`
     SELECT r.value, d.scheduled_at, r.request_id, r.conversation_id, d.time_zone, d.status, d.reason, d.routine_id,
            COALESCE(d.scheduled_at, r.requested_at) AS sort_at, r.rowid AS sort_id
@@ -238,6 +242,52 @@ export function openBriefings(options: OpenOptions) {
           reason: reason ? String(reason) : undefined,
           routineName: routine_id === morningBriefingId ? undefined : routines.forId(String(routine_id))?.configuration().name,
         });
+  }
+
+  function status(time: number): ScheduledStatus {
+    const clock = new Date(time).toISOString();
+    const candidates = routines.enabledIds();
+    let selected: StatusRow | undefined;
+    let priority = -1;
+    let nextDueAt: string | null = null;
+    function consider(row: StatusRow, rank: number) {
+      if (!selected || rank > priority || (rank === priority && (row.evidenceAt ?? "") > (selected.evidenceAt ?? ""))) {
+        selected = row;
+        priority = rank;
+      }
+    }
+    const cutoff = time - (options.catchUpMs ?? defaultCatchUpMs);
+    for (const id of candidates) {
+      const next = statusTime(routines.forId(id)?.wake()?.dueAt);
+      if (next && (!nextDueAt || next < nextDueAt)) nextDueAt = next;
+      const dispatch = latestDispatch.get(id, clock);
+      const at = dispatch ? String(dispatch.scheduled_at) : undefined;
+      if ((next && Date.parse(next) < cutoff) || (at && dispatch?.status === "pending" && Date.parse(at) < cutoff)) {
+        consider(statusRow("overdue", "schedule_overdue", next && Date.parse(next) < cutoff ? next : at), 5);
+      } else if (next && next <= clock && (!at || next > at)) {
+        consider(statusRow("running", "schedule_pending", next), 2);
+      } else if (dispatch?.status === "skipped") {
+        if (dispatch.reason === "Outside catch-up window" || dispatch.reason === "A newer briefing was due") {
+          consider(statusRow("overdue", "occurrence_missed", at), 5);
+        }
+      } else if (dispatch?.value) {
+        const run = visibleRun(dispatch.value);
+        const { status } = briefingActivity(run, at);
+        const reconnect = run.gmail?.reason === "connect" ? "gmail_reconnect" : run.calendar?.reason === "connect" ? "calendar_reconnect" : undefined;
+        if (status === "failed") consider(statusRow("failed", reconnect ?? "run_failed", at), 4);
+        else if (status === "partial") consider(statusRow("partial", reconnect ?? "run_partial", at), 3);
+        else if (status === "running") consider(statusRow("running", "run_in_progress", at), 2);
+        else if (status === "interrupted") consider(statusRow("stopped", "run_stopped", at), 2);
+        else if (status === "succeeded") consider(statusRow("success", "run_completed", at), 1);
+      } else if (dispatch?.status === "pending") {
+        consider(statusRow("running", "schedule_pending", at), 2);
+      } else if (dispatch?.status === "delivered") {
+        consider(statusRow("unknown", "missing_telemetry", at), 2);
+      }
+    }
+    const row = selected ?? (candidates.length ? statusRow("no_recent_evidence", "no_runs")
+      : routines.hasPausedSchedule() ? statusRow("paused", "schedule_paused") : statusRow("not_configured", "no_schedule"));
+    return { ...row, nextDueAt };
   }
 
   const routines = openRoutines(database, () => ({
@@ -433,6 +483,7 @@ export function openBriefings(options: OpenOptions) {
       }
       return routine.preview(schedule);
     },
+    status,
     settings: calendarSettings,
     saveSettings(preferences: CalendarPreferences) {
       hostTransaction(database, () => {
