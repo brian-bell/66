@@ -1,25 +1,11 @@
-import { readStatusToken, revisionPattern, statusPath, statusSample } from "../src/status.ts";
+import { readStatusToken, revisionPattern, statusOutcomes, statusPath, statusReasons } from "../src/status.ts";
 
 async function json(response) {
   if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("application/json")) {
     await response.body?.cancel();
     throw new Error("Unexpected status response");
   }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let size = 0;
-  let text = "";
-  try {
-    for (;;) {
-      const part = await reader.read();
-      if (part.done) return JSON.parse(text + decoder.decode());
-      size += part.value.length;
-      if (size > 4096) throw new Error("Status response is too large");
-      text += decoder.decode(part.value, { stream: true });
-    }
-  } finally {
-    await reader.cancel();
-  }
+  return response.json();
 }
 
 let failure = "Status check configuration is missing or invalid.";
@@ -37,7 +23,12 @@ try {
   failure = "66 is live, but the authenticated status read failed.";
   const sample = await json(await fetch(new URL(statusPath, origin), { ...options, headers: { Authorization: `Bearer ${token}` } }));
   failure = "66 is live, but the status sample is invalid.";
-  if (!statusSample(sample, sample?.revision) || typeof sample?.revision !== "string" || !revisionPattern.test(sample.revision)) {
+  const names = ["chat", "models", "routines", "deepResearch", "watches"];
+  if (sample?.schemaVersion !== 1 || sample.service !== "ready" || !Number.isFinite(Date.parse(sample.snapshotAt)) ||
+    typeof sample.revision !== "string" || !revisionPattern.test(sample.revision) || !sample.functions ||
+    Object.keys(sample.functions).length !== names.length || !names.every((name) =>
+      Object.hasOwn(sample.functions, name) && statusOutcomes.includes(sample.functions[name]?.outcome) &&
+      statusReasons.includes(sample.functions[name]?.reason))) {
     throw new Error("Invalid status sample");
   }
   failure = "66 is live, but its serving build does not match the expected revision.";

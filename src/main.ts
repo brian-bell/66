@@ -9,7 +9,7 @@ import { openModelUsage } from "./model-usage.ts";
 import { openBraveSearch } from "./public-web.ts";
 import { verifyRoutineWebSource } from "./routine-web.ts";
 import { openPiSession } from "./pi-session.ts";
-import { readStatusToken, revisionPattern, type StatusConfiguration } from "./status.ts";
+import { readStatusToken, type StatusConfiguration } from "./status.ts";
 import { openWatches, type Watches } from "./watches.ts";
 
 function required(name: string, pattern: RegExp) {
@@ -51,15 +51,12 @@ async function statusConfiguration(): Promise<StatusConfiguration | undefined> {
   const path = process.env.STATUS_TOKEN_FILE;
   if (!path) return;
   if (!httpsOrigin) throw new Error("STATUS_TOKEN_FILE requires HTTPS_ORIGIN");
-  try {
-    const token = readStatusToken(path);
-    if (token === ownerToken) throw new Error("Status token matches owner token");
-    const revision = (await readFile(new URL("./revision.txt", import.meta.url), "utf8")).trim();
-    if (!revisionPattern.test(revision)) throw new Error("Invalid build revision");
-    return { token, revision, modelId: gatewaySettings.modelId };
-  } catch {
-    throw new Error("Status needs a separate protected STATUS_TOKEN_FILE and a build revision from npm run build");
-  }
+  const token = readStatusToken(path);
+  const revision = (await readFile(new URL("./revision.txt", import.meta.url), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") throw new Error("Status needs the revision from npm run build");
+    throw error;
+  })).trim();
+  return { token, revision, modelId: gatewaySettings.modelId };
 }
 
 const status = await statusConfiguration();

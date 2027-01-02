@@ -27,9 +27,6 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
     )
   `);
   database.exec("CREATE TABLE IF NOT EXISTS routines (id TEXT PRIMARY KEY, value TEXT NOT NULL)");
-  database.exec("CREATE INDEX IF NOT EXISTS routines_by_status ON routines (json_extract(value, '$.status'))");
-  const statusSchedules = database.prepare(`SELECT id, json_extract(value, '$.nextAt') AS next_at
-    FROM routines WHERE json_extract(value, '$.status') = 'enabled'`);
   const pausedSchedule = database.prepare("SELECT 1 FROM routines WHERE json_extract(value, '$.status') = 'paused' LIMIT 1");
   const read = database.prepare("SELECT value FROM routines WHERE id = ?");
   const thread = database.prepare("SELECT conversation_id FROM briefing_thread WHERE singleton = 1");
@@ -232,7 +229,6 @@ export function openRoutines(database: DatabaseSync, sources: () => RoutineSourc
         return enable ? preview.upcoming[0]! : null;
       });
     },
-    statusSchedules: () => statusSchedules.iterate(),
     hasPausedSchedule: () => Boolean(pausedSchedule.get()),
     enabledIds: () => enabled.all().map(({ id }) => String(id)),
     isEnabledConversation: (conversationId: number) => enabled.all().some(({ id }) =>

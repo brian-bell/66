@@ -282,6 +282,7 @@ test("two clients rejoin the same partial, stop only its submission, and receive
   assert.equal(transcript.messages.at(-1)?.text, "🌱 seedlings");
   assert.equal(transcript.messages.at(-1)?.incomplete, true);
   assert.equal(transcript.messages.at(-1)?.completion, "stopped");
+  assert.equal(session.chatStatus().reason, "reply_stopped");
   assert.deepEqual((await searchPartial()).messages, [transcript.messages.at(-1)]);
   assert.deepEqual((await exported()).at(-1), { kind: "pi.assistant", ...transcript.messages.at(-1) });
   assert.equal((await send("/stop", { submissionId })).status, 409);

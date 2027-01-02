@@ -1,34 +1,42 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { buildApp } from "../src/app.ts";
 import { openPiSession } from "../src/pi-session.ts";
 import { openModelUsage } from "../src/model-usage.ts";
 import { openBriefings } from "../src/briefings.ts";
 import { openWatches } from "../src/watches.ts";
-import { statusSample } from "../src/status.ts";
+import { readStatusToken } from "../src/status.ts";
+import { skillOffer } from "../src/skills/invoking.ts";
+import { researchQuestion, schedulePlan, scheduleUrl } from "./fixtures/research.ts";
 
 const origin = new URL("https://status.example.test");
 const ownerToken = "disposable-owner-token";
 const token = "disposable-separate-status-token-00000000000";
 const endpoint = "/api/status/v1";
 
-async function fixture(t: { after: (close: () => Promise<void>) => void }, enable: boolean) {
+async function fixture(t: { after: (close: () => Promise<void>) => void }, enable: boolean, research = false) {
   const directory = await mkdtemp(join(tmpdir(), "66-status-"));
   const models = createModels();
   const faux = fauxProvider({ tokensPerSecond: 0 });
   models.setProvider(faux.provider);
   const pi = join(directory, "pi.sqlite");
   const host = `${pi}.host.sqlite`;
+  const entered = Promise.withResolvers<void>();
   const session = await openPiSession(pi, models,
-    { provider: faux.provider.id, modelId: faux.getModel().id });
+    { provider: faux.provider.id, modelId: faux.getModel().id }, undefined, undefined, undefined, undefined,
+    research ? { search: async (_query, signal) => {
+      entered.resolve();
+      await setTimeout(60_000, undefined, { signal });
+      return [];
+    } } : undefined);
   const noProvider = async (): Promise<never> => assert.fail("Status polling called a provider");
   const modelUsage = openModelUsage(host);
   const briefings = openBriefings({ path: host, keyPath: join(directory, "google.key"), redirectUri: origin.origin, fetch: noProvider });
@@ -38,7 +46,7 @@ async function fixture(t: { after: (close: () => Promise<void>) => void }, enabl
     ...(enable && { status: { token, revision: "a".repeat(40), modelId: faux.getModel().id } }),
   }, origin);
   t.after(async () => { try { await app.close(); } finally { await rm(directory, { recursive: true, force: true }); } });
-  return { app, session, faux, modelUsage, host, pi };
+  return { app, session, faux, modelUsage, host, pi, entered };
 }
 
 test("status accepts only its scoped bearer on the exact originless GET", async (t) => {
@@ -80,16 +88,17 @@ test("status accepts only its scoped bearer on the exact originless GET", async 
   assert.equal((await disabled.inject({ url: endpoint, headers: headers(token) })).statusCode, 404);
 });
 
-
-test("status reads passive saved chat and model outcomes without writes or content", { timeout: 5_000 }, async (t) => {
-  const { app, session, faux, modelUsage, host, pi } = await fixture(t, true);
+test("status reads passive saved outcomes without writes or content", { timeout: 5_000 }, async (t) => {
+  const { app, session, faux, modelUsage, host, pi, entered } = await fixture(t, true, true);
   const headers = { host: origin.host, authorization: `Bearer ${token}` };
   const revision = "a".repeat(40);
   async function snapshot() {
     const result = await app.inject({ url: endpoint, headers });
     assert.equal(result.statusCode, 200);
     const body = result.json();
-    assert.equal(statusSample(body, revision), true);
+    assert.equal(body.revision, revision);
+    assert.equal(body.schemaVersion, 1);
+    assert.deepEqual(Object.keys(body.functions).sort(), ["chat", "deepResearch", "models", "routines", "watches"]);
     assert.doesNotMatch(result.body, /private|fixture-model|synthetic error/);
     return body.functions;
   }
@@ -101,15 +110,19 @@ test("status reads passive saved chat and model outcomes without writes or conte
   assert.equal(empty.chat.reason, "no_runs");
   assert.equal(empty.models.reason, "no_runs");
   assert.equal(empty.routines.reason, "no_schedule");
-  assert.equal(empty.deepResearch.reason, "search_unavailable");
+  assert.equal(empty.deepResearch.reason, "no_runs");
   assert.equal(empty.watches.reason, "no_active_watches");
-  faux.setResponses([fauxAssistantMessage("private reply"),
+  faux.setResponses([fauxAssistantMessage("private reply"), fauxAssistantMessage("private partial", { stopReason: "length" }),
     fauxAssistantMessage("synthetic error", { stopReason: "error", errorMessage: "synthetic error" }),
     fauxAssistantMessage("private temporary reply")]);
   const first = await session.submit("private message", "saved-success");
   assert.equal((await first.wait(BACKGROUND_CONTEXT)).status, "done");
   await chatOutcome("success");
   assert.equal((await snapshot()).chat.reason, "reply_completed");
+  const capped = await session.submit("private long request", "saved-partial");
+  assert.equal((await capped.wait(BACKGROUND_CONTEXT)).status, "done");
+  await chatOutcome("partial");
+  assert.equal((await snapshot()).chat.reason, "reply_partial");
   const second = await session.submit("private follow-up", "saved-error");
   assert.equal((await second.wait(BACKGROUND_CONTEXT)).status, "unanswered");
   await chatOutcome("failed");
@@ -117,6 +130,7 @@ test("status reads passive saved chat and model outcomes without writes or conte
   const thread = (await session.getThread(id))!;
   const temporary = await thread.submit("private temporary message", "temporary-turn");
   assert.equal((await temporary.wait(BACKGROUND_CONTEXT)).status, "done");
+  assert.equal((await snapshot()).chat.reason, "reply_failed");
   const model = faux.getModel().id;
   modelUsage.finish(modelUsage.begin("chat", model), "complete", model);
   modelUsage.finish(modelUsage.begin("chat", "fixture-model"), "error", "fixture-model");
@@ -125,13 +139,67 @@ test("status reads passive saved chat and model outcomes without writes or conte
   modelUsage.finish(modelUsage.begin("chat", model), "error", model);
   assert.equal((await snapshot()).models.reason, "request_failed");
   modelUsage.finish(modelUsage.begin("chat", model), "cut-off", null);
+  const tool = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+    fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+  const query = "Node.js 24 LTS schedule";
+  faux.appendResponses([
+    tool("run_skill", { skillId: "deep-research", brief: researchQuestion, queries: [query], urls: [scheduleUrl] }),
+    tool("plan_research", schedulePlan), tool("web_search", { query }),
+  ]);
+  const offerTurn = await session.submit(researchQuestion, "research-offer");
+  await offerTurn.wait(BACKGROUND_CONTEXT);
+  const watch = await session.watch();
+  const offer = watch.value.entries.findLast(skillOffer);
+  await watch.stop();
+  assert.ok(offer);
+  const started = await session.skills.start(session.conversationId, offer.id, 1);
+  assert.ok(started?.run);
+  await entered.promise;
+  await session.skills.stop(started.run.conversationId);
+  assert.equal((await snapshot()).deepResearch.reason, "research_stopped");
+
+  const at = Date.now();
+  const iso = (offset: number) => new Date(at + offset).toISOString();
+  const seed = new DatabaseSync(host);
+  try {
+    const expiry = seed.prepare(`INSERT INTO watches (id, preview_id, revision, state, configuration, sample, next_at, expires_at)
+      VALUES ('expired-fixture', 'preview-fixture', 1, 'active', '{}', '{}', ?, ?)`);
+    expiry.run(iso(-20_000), iso(-10_000));
+    const routine = seed.prepare("INSERT INTO routines (id, value) VALUES (?, ?)");
+    const dispatch = seed.prepare("INSERT INTO routine_dispatches VALUES (?, ?, ?, 42, 'UTC', 'delivered', NULL)");
+    const run = seed.prepare("INSERT INTO briefing_runs (request_id, conversation_id, requested_at, preferences, value) VALUES (?, 42, ?, '{}', ?)");
+    const calendar = { events: [], coverage: [], conflictIds: [] };
+    function scheduled(id: string, offset: number, result: object) {
+      const time = iso(offset);
+      routine.run(id, JSON.stringify({ status: "enabled", nextAt: iso(60_000) }));
+      dispatch.run(id, time, id);
+      run.run(id, time, JSON.stringify({ ...result, requestedAt: time, requestId: id, conversationId: 42, timeZone: "UTC" }));
+    }
+    scheduled("stopped", -3000, { status: "interrupted" });
+    assert.equal((await snapshot()).routines.reason, "run_stopped");
+    scheduled("calendar", -2000, { status: "completed", calendar: { ...calendar, status: "unavailable", reason: "connect" } });
+    const failed = (await snapshot()).routines;
+    assert.equal(failed.outcome, "failed");
+    assert.equal(failed.reason, "calendar_reconnect");
+    scheduled("gmail", -1000, { status: "completed", calendar: { ...calendar, status: "available" },
+      gmail: { status: "unavailable", reason: "connect", query: "private query", candidates: [] } });
+    assert.equal((await snapshot()).routines.reason, "calendar_reconnect");
+    seed.prepare("UPDATE routines SET value = ? WHERE id = 'calendar'").run(JSON.stringify({ status: "paused" }));
+    assert.equal((await snapshot()).routines.reason, "gmail_reconnect");
+  } finally {
+    seed.close();
+  }
+
   const local = [host, pi].map((path) => new DatabaseSync(path, { readOnly: true }));
   try {
     const versions = () => local.map((database) => database.prepare("PRAGMA data_version").get()?.data_version);
     const before = versions();
     const calls = faux.state.callCount;
     const firstRead = await snapshot();
-    assert.equal(firstRead.chat.reason, "reply_failed");
+    assert.equal(firstRead.deepResearch.reason, "research_stopped");
+    assert.equal(firstRead.routines.reason, "gmail_reconnect");
+    assert.equal(firstRead.watches.reason, "no_active_watches");
+    assert.equal(local[0]!.prepare("SELECT state FROM watches WHERE id = 'expired-fixture'").get()?.state, "active");
     assert.equal(firstRead.models.reason, "request_cut_off");
     assert.deepEqual(await snapshot(), firstRead);
     assert.deepEqual(versions(), before);
@@ -139,4 +207,22 @@ test("status reads passive saved chat and model outcomes without writes or conte
   } finally {
     local.forEach((database) => database.close());
   }
+});
+
+
+test("status reads a dedicated private token file and refuses unsafe file shapes", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "66-status-token-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = join(folder, "token");
+  const link = join(folder, "link");
+  await writeFile(file, `${token}\n`, { mode: 0o600 });
+  assert.equal(readStatusToken(file), token);
+  await symlink(file, link);
+  assert.throws(() => readStatusToken(link), { code: "ELOOP" });
+  assert.throws(() => readStatusToken(join(process.cwd(), "package.json")), /outside the checkout/);
+  await chmod(file, 0o640);
+  assert.throws(() => readStatusToken(file), /owner-only/);
+  await chmod(file, 0o600);
+  await writeFile(file, "malformed");
+  assert.throws(() => readStatusToken(file), /Invalid status token/);
 });

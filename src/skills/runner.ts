@@ -726,8 +726,8 @@ export function skillRunner(web: SkillWeb, model: ModelRef, getHarness: () => Ha
     if (task.state.status !== "terminal") return statusRow("running", "research_in_progress", task.startedAt);
     const { outcome } = task.state;
     if (outcome.status === "aborted") return statusRow("stopped", "research_stopped", task.endedAt);
-    if (outcome.status === "failed" || outcome.status === "faulted") return statusRow("failed", "research_failed", task.endedAt);
-    if (outcome.status !== "completed" || !outcome.result) return statusRow("unknown", "missing_telemetry");
+    if (outcome.status !== "completed") return statusRow("failed", "research_failed", task.endedAt);
+    if (!outcome.result) return statusRow("unknown", "missing_telemetry");
     return outcome.result.partial ? statusRow("partial", "research_partial", task.endedAt)
       : statusRow("success", "research_completed", task.endedAt);
   }

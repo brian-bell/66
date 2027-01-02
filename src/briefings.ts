@@ -246,8 +246,7 @@ export function openBriefings(options: OpenOptions) {
 
   function status(time: number): ScheduledStatus {
     const clock = new Date(time).toISOString();
-    const candidates = routines.statusSchedules();
-    let enabled = false;
+    const candidates = routines.enabledIds();
     let selected: StatusRow | undefined;
     let priority = -1;
     let nextDueAt: string | null = null;
@@ -257,26 +256,25 @@ export function openBriefings(options: OpenOptions) {
         priority = rank;
       }
     }
-    for (const schedule of candidates) {
-      enabled = true;
-      const next = statusTime(schedule.next_at as string | null);
+    const cutoff = time - (options.catchUpMs ?? defaultCatchUpMs);
+    for (const id of candidates) {
+      const next = statusTime(routines.forId(id)?.wake()?.dueAt);
       if (next && (!nextDueAt || next < nextDueAt)) nextDueAt = next;
-      const dispatch = latestDispatch.get(schedule.id!, clock);
+      const dispatch = latestDispatch.get(id, clock);
       const at = dispatch ? String(dispatch.scheduled_at) : undefined;
-      const cutoff = time - (options.catchUpMs ?? defaultCatchUpMs);
       if ((next && Date.parse(next) < cutoff) || (at && dispatch?.status === "pending" && Date.parse(at) < cutoff)) {
-        consider(statusRow("overdue", "schedule_overdue", next && Date.parse(next) < cutoff ? next : at), 4);
+        consider(statusRow("overdue", "schedule_overdue", next && Date.parse(next) < cutoff ? next : at), 5);
       } else if (next && next <= clock && (!at || next > at)) {
         consider(statusRow("running", "schedule_pending", next), 2);
       } else if (dispatch?.status === "skipped") {
         if (dispatch.reason === "Outside catch-up window" || dispatch.reason === "A newer briefing was due") {
-          consider(statusRow("overdue", "occurrence_missed", at), 4);
+          consider(statusRow("overdue", "occurrence_missed", at), 5);
         }
       } else if (dispatch?.value) {
         const run = visibleRun(dispatch.value);
         const { status } = briefingActivity(run, at);
         const reconnect = run.gmail?.reason === "connect" ? "gmail_reconnect" : run.calendar?.reason === "connect" ? "calendar_reconnect" : undefined;
-        if (status === "failed") consider(statusRow("failed", reconnect ?? "run_failed", at), 3);
+        if (status === "failed") consider(statusRow("failed", reconnect ?? "run_failed", at), 4);
         else if (status === "partial") consider(statusRow("partial", reconnect ?? "run_partial", at), 3);
         else if (status === "running") consider(statusRow("running", "run_in_progress", at), 2);
         else if (status === "interrupted") consider(statusRow("stopped", "run_stopped", at), 2);
@@ -287,7 +285,7 @@ export function openBriefings(options: OpenOptions) {
         consider(statusRow("unknown", "missing_telemetry", at), 2);
       }
     }
-    const row = selected ?? (enabled ? statusRow("no_recent_evidence", "no_runs")
+    const row = selected ?? (candidates.length ? statusRow("no_recent_evidence", "no_runs")
       : routines.hasPausedSchedule() ? statusRow("paused", "schedule_paused") : statusRow("not_configured", "no_schedule"));
     return { ...row, nextDueAt };
   }

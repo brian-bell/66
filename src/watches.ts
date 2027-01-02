@@ -83,7 +83,6 @@ export function openWatches(options: WatchOptions) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_watch_per_draft ON watches (group_key) WHERE group_key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS watch_wakes ON watches (next_at, expires_at) WHERE state = 'active';
-    CREATE INDEX IF NOT EXISTS watch_status_active ON watches (expires_at) WHERE state = 'active';
     CREATE TABLE IF NOT EXISTS watch_checks (
       watch_id TEXT NOT NULL,
       due_at TEXT NOT NULL,
