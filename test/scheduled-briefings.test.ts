@@ -106,7 +106,7 @@ test("missed briefings are recorded once and an accepted run is recovered outsid
 
   now = new Date("2026-12-27T00:30:00Z");
   const wake = { revision: enabled.revision, dueAt: enabled.nextAt! };
-  assert.equal(service.status(now.getTime()).reason, "schedule_overdue");
+  assert.partialDeepStrictEqual(service.status(now.getTime()), { outcome: "overdue", reason: "schedule_overdue" });
   const [first, second] = await Promise.all([
     Promise.resolve().then(() => service.routine.claimDue(catchUpMs, wake)),
     Promise.resolve().then(() => service.routine.claimDue(catchUpMs, wake)),
@@ -116,8 +116,8 @@ test("missed briefings are recorded once and an accepted run is recovered outsid
   const dispatch = first.dispatch;
   assert.deepEqual(service.activity().map(({ status }) => status), ["queued", "skipped", "skipped"]);
   assert.equal(service.list(thread).length, 0);
-  assert.equal(service.status(now.getTime()).reason, "schedule_pending");
-  assert.equal(service.status(now.getTime() + catchUpMs).reason, "schedule_overdue");
+  assert.partialDeepStrictEqual(service.status(now.getTime()), { outcome: "running", reason: "schedule_pending" });
+  assert.partialDeepStrictEqual(service.status(now.getTime() + catchUpMs), { outcome: "overdue", reason: "schedule_overdue" });
   await service.close();
 
   const afterClaim = openBriefings(config);
@@ -142,7 +142,7 @@ test("missed briefings are recorded once and an accepted run is recovered outsid
     assert.equal(afterStart.activity().length, 3);
     assert.equal(afterStart.activity()[0]?.requestId, dispatch.requestId);
     assert.equal(afterStart.activity()[0]?.status, "succeeded");
-    assert.equal(afterStart.status(now.getTime()).reason, "run_completed");
+    assert.partialDeepStrictEqual(afterStart.status(now.getTime()), { outcome: "success", reason: "run_completed" });
     assert.equal(afterStart.routine.claimDue(catchUpMs)?.dispatch, undefined);
     assert.equal(afterStart.routine.get().nextAt, "2026-12-27T23:30:00Z");
     assert.equal(afterStart.list(thread).length, 1);
@@ -190,7 +190,7 @@ test("startup delivers a still-eligible pending run and pause skips an unstarted
     restored.checkSchedule();
     assert.equal(restored.activity()[0]?.status, "skipped");
     assert.equal(restored.activity()[0]?.reason, "Routine paused");
-    assert.equal(restored.status(now.getTime()).reason, "schedule_paused");
+    assert.partialDeepStrictEqual(restored.status(now.getTime()), { outcome: "paused", reason: "schedule_paused" });
     assert.equal(restored.list(thread).length, 1);
   } finally {
     await restored.close();
@@ -297,7 +297,7 @@ test("restart applies catch-up and pause separately for each enabled routine", a
     restored.checkSchedule();
     const runs = restored.activity();
     assert.equal(runs.length, 4);
-    assert.equal(restored.status(now.getTime()).reason, "occurrence_missed");
+    assert.partialDeepStrictEqual(restored.status(now.getTime()), { outcome: "overdue", reason: "occurrence_missed" });
     assert.ok(runs.filter((run) => run.routineName === "Early PRs").every((run) => run.status === "skipped"));
     const late = runs.filter((run) => run.routineName === "Late PRs");
     assert.equal(late.length, 2);

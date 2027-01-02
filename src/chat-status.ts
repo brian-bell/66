@@ -32,7 +32,7 @@ export function openChatStatus(path: string) {
             : answer.stopReason === "stop" ? "success" : "partial";
         } else {
           if (end.reason === "nothing_to_answer" || end.reason === "reset") return;
-          outcome = end.reason === "aborted" || end.reason === "interrupted" ? "stopped" : "failed";
+          outcome = end.reason === "aborted" ? "stopped" : "failed";
         }
         write?.run(outcome, at);
         reliable = Boolean(write);

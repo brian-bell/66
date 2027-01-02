@@ -50,7 +50,10 @@ async function fixture(t: { after: (close: () => Promise<void>) => void }, enabl
 }
 
 test("status accepts only its scoped bearer on the exact originless GET", async (t) => {
-  const { app } = await fixture(t, true);
+  const { app, session, faux } = await fixture(t, true);
+  assert.throws(() => buildApp(3066, false, { session, ownerToken,
+    status: { token: ownerToken, revision: "a".repeat(40), modelId: faux.getModel().id },
+  }, origin), /Status token must be separate from the owner token/);
   const headers = (bearer?: string) => ({ host: origin.host, ...(bearer && { authorization: `Bearer ${bearer}` }) });
   const good = await app.inject({ url: endpoint, headers: headers(token) });
   assert.equal(good.statusCode, 200);
@@ -107,22 +110,22 @@ test("status reads passive saved outcomes without writes or content", { timeout:
     while (session.chatStatus().outcome !== outcome) await setImmediate(undefined, { signal });
   }
   const empty = await snapshot();
-  assert.equal(empty.chat.reason, "no_runs");
-  assert.equal(empty.models.reason, "no_runs");
-  assert.equal(empty.routines.reason, "no_schedule");
-  assert.equal(empty.deepResearch.reason, "no_runs");
-  assert.equal(empty.watches.reason, "no_active_watches");
+  assert.partialDeepStrictEqual(empty.chat, { outcome: "no_recent_evidence", reason: "no_runs" });
+  assert.partialDeepStrictEqual(empty.models, { outcome: "no_recent_evidence", reason: "no_runs" });
+  assert.partialDeepStrictEqual(empty.routines, { outcome: "not_configured", reason: "no_schedule" });
+  assert.partialDeepStrictEqual(empty.deepResearch, { outcome: "no_recent_evidence", reason: "no_runs" });
+  assert.partialDeepStrictEqual(empty.watches, { outcome: "not_configured", reason: "no_active_watches" });
   faux.setResponses([fauxAssistantMessage("private reply"), fauxAssistantMessage("private partial", { stopReason: "length" }),
     fauxAssistantMessage("synthetic error", { stopReason: "error", errorMessage: "synthetic error" }),
     fauxAssistantMessage("private temporary reply")]);
   const first = await session.submit("private message", "saved-success");
   assert.equal((await first.wait(BACKGROUND_CONTEXT)).status, "done");
   await chatOutcome("success");
-  assert.equal((await snapshot()).chat.reason, "reply_completed");
+  assert.partialDeepStrictEqual((await snapshot()).chat, { outcome: "success", reason: "reply_completed" });
   const capped = await session.submit("private long request", "saved-partial");
   assert.equal((await capped.wait(BACKGROUND_CONTEXT)).status, "done");
   await chatOutcome("partial");
-  assert.equal((await snapshot()).chat.reason, "reply_partial");
+  assert.partialDeepStrictEqual((await snapshot()).chat, { outcome: "partial", reason: "reply_partial" });
   const second = await session.submit("private follow-up", "saved-error");
   assert.equal((await second.wait(BACKGROUND_CONTEXT)).status, "unanswered");
   await chatOutcome("failed");
@@ -130,14 +133,14 @@ test("status reads passive saved outcomes without writes or content", { timeout:
   const thread = (await session.getThread(id))!;
   const temporary = await thread.submit("private temporary message", "temporary-turn");
   assert.equal((await temporary.wait(BACKGROUND_CONTEXT)).status, "done");
-  assert.equal((await snapshot()).chat.reason, "reply_failed");
+  assert.partialDeepStrictEqual((await snapshot()).chat, { outcome: "failed", reason: "reply_failed" });
   const model = faux.getModel().id;
   modelUsage.finish(modelUsage.begin("chat", model), "complete", model);
   modelUsage.finish(modelUsage.begin("chat", "fixture-model"), "error", "fixture-model");
   modelUsage.begin("chat", model);
-  assert.equal((await snapshot()).models.reason, "request_completed");
+  assert.partialDeepStrictEqual((await snapshot()).models, { outcome: "success", reason: "request_completed" });
   modelUsage.finish(modelUsage.begin("chat", model), "error", model);
-  assert.equal((await snapshot()).models.reason, "request_failed");
+  assert.partialDeepStrictEqual((await snapshot()).models, { outcome: "failed", reason: "request_failed" });
   modelUsage.finish(modelUsage.begin("chat", model), "cut-off", null);
   const tool = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
     fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
@@ -156,7 +159,7 @@ test("status reads passive saved outcomes without writes or content", { timeout:
   assert.ok(started?.run);
   await entered.promise;
   await session.skills.stop(started.run.conversationId);
-  assert.equal((await snapshot()).deepResearch.reason, "research_stopped");
+  assert.partialDeepStrictEqual((await snapshot()).deepResearch, { outcome: "stopped", reason: "research_stopped" });
 
   const at = Date.now();
   const iso = (offset: number) => new Date(at + offset).toISOString();
@@ -176,16 +179,14 @@ test("status reads passive saved outcomes without writes or content", { timeout:
       run.run(id, time, JSON.stringify({ ...result, requestedAt: time, requestId: id, conversationId: 42, timeZone: "UTC" }));
     }
     scheduled("stopped", -3000, { status: "interrupted" });
-    assert.equal((await snapshot()).routines.reason, "run_stopped");
+    assert.partialDeepStrictEqual((await snapshot()).routines, { outcome: "stopped", reason: "run_stopped" });
     scheduled("calendar", -2000, { status: "completed", calendar: { ...calendar, status: "unavailable", reason: "connect" } });
-    const failed = (await snapshot()).routines;
-    assert.equal(failed.outcome, "failed");
-    assert.equal(failed.reason, "calendar_reconnect");
+    assert.partialDeepStrictEqual((await snapshot()).routines, { outcome: "failed", reason: "calendar_reconnect" });
     scheduled("gmail", -1000, { status: "completed", calendar: { ...calendar, status: "available" },
       gmail: { status: "unavailable", reason: "connect", query: "private query", candidates: [] } });
-    assert.equal((await snapshot()).routines.reason, "calendar_reconnect");
+    assert.partialDeepStrictEqual((await snapshot()).routines, { outcome: "failed", reason: "calendar_reconnect" });
     seed.prepare("UPDATE routines SET value = ? WHERE id = 'calendar'").run(JSON.stringify({ status: "paused" }));
-    assert.equal((await snapshot()).routines.reason, "gmail_reconnect");
+    assert.partialDeepStrictEqual((await snapshot()).routines, { outcome: "partial", reason: "gmail_reconnect" });
   } finally {
     seed.close();
   }
@@ -196,11 +197,11 @@ test("status reads passive saved outcomes without writes or content", { timeout:
     const before = versions();
     const calls = faux.state.callCount;
     const firstRead = await snapshot();
-    assert.equal(firstRead.deepResearch.reason, "research_stopped");
-    assert.equal(firstRead.routines.reason, "gmail_reconnect");
-    assert.equal(firstRead.watches.reason, "no_active_watches");
+    assert.partialDeepStrictEqual(firstRead.deepResearch, { outcome: "stopped", reason: "research_stopped" });
+    assert.partialDeepStrictEqual(firstRead.routines, { outcome: "partial", reason: "gmail_reconnect" });
+    assert.partialDeepStrictEqual(firstRead.watches, { outcome: "not_configured", reason: "no_active_watches" });
     assert.equal(local[0]!.prepare("SELECT state FROM watches WHERE id = 'expired-fixture'").get()?.state, "active");
-    assert.equal(firstRead.models.reason, "request_cut_off");
+    assert.partialDeepStrictEqual(firstRead.models, { outcome: "stopped", reason: "request_cut_off" });
     assert.deepEqual(await snapshot(), firstRead);
     assert.deepEqual(versions(), before);
     assert.equal(faux.state.callCount, calls);

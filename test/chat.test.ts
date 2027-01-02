@@ -61,7 +61,7 @@ test("chat streams through the gateway adapter and recovers after a process kill
   });
 
   async function start(hold: boolean) {
-    const child = spawn(process.execPath, ["test/fixtures/chat-worker.ts", path, String(port), String(hold)], {
+    const child = spawn(process.execPath, ["test/fixtures/chat-worker.ts", path, String(port), String(hold), "", "", "status"], {
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     });
     children.add(child);
@@ -164,6 +164,12 @@ test("chat streams through the gateway adapter and recovers after a process kill
     "First question", "Completed reply", "Second question", "Partial reply",
   ]);
   await recovered.until<Progress>("progress", (data) => data.status === "interrupted" && data.partial === "");
+  const status = await fetch(`http://localhost:${port}/api/status/v1`, { headers: {
+    authorization: "Bearer synthetic-status-token",
+  } });
+  assert.equal(status.status, 200);
+  const { outcome, reason } = (await status.json()).functions.chat;
+  assert.deepEqual({ outcome, reason }, { outcome: "failed", reason: "reply_failed" });
   assert.deepEqual(await (await submit("First question", firstId)).json(), firstSubmission);
   assert.deepEqual(await (await submit("Second question", interruptedId)).json(), secondSubmission);
   const after = await (await fetch(url + "/api/chat/export", { headers: auth })).json();
