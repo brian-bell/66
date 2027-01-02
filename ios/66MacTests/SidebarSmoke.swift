@@ -10,23 +10,22 @@ import Foundation
         }
 
         let sidebar = MacChatSelection()
-        let first = MacChatRoute.existing(1, nil)
-        sidebar.select(.chat(1), route: first)
+        sidebar.listSelection = .chat(1)
         let draft = sidebar.input!
         draft.draft = "Unsent existing message"
         let file = ChatFile(id: "file-1", name: "fixture.txt", mimeType: "text/plain", size: 5, preview: nil)
         draft.attachments = [.init(file: file, image: nil)]
-        sidebar.select(.chat(2), route: .existing(2, nil))
+        sidebar.listSelection = .chat(2)
         expect(sidebar.input?.draft.isEmpty == true, "Chat B must not show chat A's text")
-        sidebar.select(.chat(1), route: first)
+        sidebar.listSelection = .chat(1)
         expect(sidebar.input?.draft == draft.draft, "Chat A must restore its text")
         expect(sidebar.input?.attachments.map(\.id) == [file.id], "Chat A must restore the uploaded file ID")
 
         let oldVisit = sidebar.visit
         expect(sidebar.canNavigate(from: oldVisit), "A branch may open while its origin is still selected")
-        sidebar.select(.settings, route: nil)
+        sidebar.listSelection = .settings
         expect(!sidebar.canNavigate(from: oldVisit), "A late branch must not replace Settings")
-        sidebar.select(.chat(1), route: first)
+        sidebar.listSelection = .chat(1)
         expect(!sidebar.canNavigate(from: oldVisit), "Revisiting the origin must not reactivate its old navigation")
 
         sidebar.createDraft()
@@ -41,7 +40,7 @@ import Foundation
         let changed = Turn(text: "Changed input", requestId: "another-request", briefingRequestId: nil)
         expect(newDraft.turn(or: changed).requestId == "pending-request", "Retry must reuse the unresolved request")
         newDraft.sending = true
-        sidebar.select(.chat(1), route: first)
+        sidebar.listSelection = .chat(1)
         newDraft.attachments.append(.init(file: file, image: nil))
         sidebar.createDraft()
         expect(sidebar.input?.draft == newDraft.draft, "New chat must restore its text")
@@ -49,10 +48,10 @@ import Foundation
         expect(sidebar.input?.pending?.requestId == "pending-request", "Switching must preserve the pending request ID")
         expect(sidebar.input?.canStartSend == false, "Switching must preserve the in-flight send lock")
 
-        sidebar.select(.activity, route: nil)
+        sidebar.listSelection = .activity
         expect(!sidebar.created(3, input: newDraft), "A background first turn must not select its new chat")
         expect(sidebar.destination == .activity, "Background creation must leave the selection alone")
-        sidebar.select(.chat(3), route: .existing(3, nil))
+        sidebar.listSelection = .chat(3)
         expect(sidebar.input === newDraft, "The created chat must adopt its original composer")
         expect(sidebar.input?.canStartSend == false, "Promotion must not release an in-flight send")
         expect(sidebar.newDraft == nil, "A promoted chat must not also remain in the New chat slot")

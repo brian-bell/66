@@ -17,6 +17,18 @@ enum MacChatRoute: Hashable {
     private(set) var newDraft: ChatComposer?
     private var drafts: [Int: ChatComposer] = [:]
 
+    var listSelection: MacDestination? {
+        get { destination }
+        set {
+            guard newValue != destination else { return }
+            switch newValue {
+            case .chat(let id): select(.chat(id), route: .existing(id, nil))
+            case .new: createDraft()
+            default: select(newValue, route: nil)
+            }
+        }
+    }
+
     func select(_ destination: MacDestination?, route: MacChatRoute?) {
         guard self.destination != destination || self.route != route else { return }
         switch route {
@@ -61,8 +73,9 @@ struct MacChats: View {
     @State private var refresh = 0
 
     var body: some View {
+        @Bindable var sidebar = sidebar
         NavigationSplitView {
-            List(selection: Binding(get: { selection }, set: select)) {
+            List(selection: $sidebar.listSelection) {
                 Section {
                     Label("Routines", systemImage: "calendar").tag(MacDestination.routines)
                     Label("Watches", systemImage: "eye").tag(MacDestination.watches)
@@ -113,6 +126,11 @@ struct MacChats: View {
                 ContentUnavailableView("Select a chat", systemImage: "bubble.left")
             }
         }
+        .onChange(of: selection) { _, destination in
+            guard case .chat(let id) = destination else { return }
+            session.lastChat = id
+            if conversations?.contains(where: { $0.id == id }) != true { refresh += 1 }
+        }
         .task(id: [session.wake, refresh]) { await load() }
         .task {
             if selection == nil, let id = session.lastChat { open(id, nil) }
@@ -130,21 +148,9 @@ struct MacChats: View {
         return NavigationStack {
             Chat(api: api, conversationID: id, selectedBriefing: briefing, push: navigate,
                  newChat: newChat, retainedInput: input) { id in
-                if sidebar.created(id, input: input) { session.lastChat = id }
+                _ = sidebar.created(id, input: input)
                 refresh += 1
             }
-        }
-    }
-
-    private func select(_ destination: MacDestination?) {
-        guard selection != destination else { return }
-        switch destination {
-        case .chat(let id):
-            open(id, nil)
-        case .new:
-            newChat()
-        default:
-            sidebar.select(destination, route: nil)
         }
     }
 
@@ -158,8 +164,6 @@ struct MacChats: View {
 
     private func open(_ id: Int, _ briefing: String?) {
         sidebar.select(.chat(id), route: .existing(id, briefing))
-        session.lastChat = id
-        if conversations?.contains(where: { $0.id == id }) != true { refresh += 1 }
     }
 
     private func newChat() {
