@@ -77,7 +77,7 @@ struct ChatTextEditor: View {
 
     var body: some View {
         TextEditor(text: $text).padding().accessibilityLabel(title)
-            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(title).inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -106,7 +106,7 @@ struct CreateArtifactEditor: View {
             if let failure { Text(failure).foregroundStyle(.secondary) }
         }.disabled(busy).interactiveDismissDisabled(busy)
             .navigationTitle(kind == "draft" ? "Save draft" : "Save comparison")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
                 ToolbarItem(placement: .confirmationAction) {
@@ -159,7 +159,7 @@ struct ArtifactEditor: View {
         Form {
             Section("Revision \(artifact.current.revision)") {
                 TextEditor(text: $draft).frame(minHeight: 180).accessibilityLabel("Output text")
-                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = draft }
+                Button("Copy", systemImage: "doc.on.doc") { copyText(draft) }
             }
             if let conflict {
                 Section("Latest revision · \(conflict.current.revision)") {
@@ -181,15 +181,21 @@ struct ArtifactEditor: View {
             }
             if let message = error ?? refreshError { Text(message).foregroundStyle(.secondary) }
         }.disabled(busy).interactiveDismissDisabled(changed || busy)
-        .navigationTitle(artifact.title).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(artifact.title).inlineNavigationTitle()
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button(changed ? "Discard changes" : "Done") { dismiss() }.disabled(busy) }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") { save() }.disabled(blocked || !changed || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            #if os(macOS)
+            ToolbarItem {
+                Button("Reload", systemImage: "arrow.clockwise") { Task { await load() } }.disabled(busy)
+            }
+            #else
             ToolbarItem(placement: .bottomBar) {
                 Button("Reload", systemImage: "arrow.clockwise") { Task { await load() } }.disabled(busy)
             }
+            #endif
         }
         .confirmationDialog("Restore previous revision?", isPresented: Binding(get: { restore != nil }, set: { if !$0 { restore = nil } })) {
             if let restore { Button("Restore revision \(restore.revision)") { save(undo: restore.revision) } }

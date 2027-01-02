@@ -24,6 +24,24 @@
 		264CC2F727182BAEC838715B /* ChatFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69E3CE02BF1194FCE3779600 /* ChatFiles.swift */; };
 		1713C292F699A23415240B83 /* ChatOutputs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AB8A3108C521588228D4E7C /* ChatOutputs.swift */; };
 		2F67D46D4B5BA804E9D337BD /* Watches.swift in Sources */ = {isa = PBXBuildFile; fileRef = B430F21520A2435290AF59B2 /* Watches.swift */; };
+		5ACF1D5B554B0593AA92F05F /* MacApp.swift in Mac */ = {isa = PBXBuildFile; fileRef = 3A3569FBFE17E0A67438E004 /* MacApp.swift */; };
+		36F4717C344309EC3CE31B8B /* MacChats.swift in Mac */ = {isa = PBXBuildFile; fileRef = EDC1C175360CCF66EFBCE7FD /* MacChats.swift */; };
+		8C26F62266C71DCA1F361D75 /* MacJourneys.swift in Mac */ = {isa = PBXBuildFile; fileRef = 0D140B4E0FD0B674BA88301B /* MacJourneys.swift */; };
+		32A43380ECAD501A37A73DC5 /* API.swift in Mac */ = {isa = PBXBuildFile; fileRef = 0C49A694E75D11A37E50D535 /* API.swift */; };
+		CDF8FCEE3327A30FACC0203E /* Models.swift in Mac */ = {isa = PBXBuildFile; fileRef = 83D83C64C4B4A16748463B21 /* Models.swift */; };
+		8ABEB2B42655977EFF8EE38D /* Session.swift in Mac */ = {isa = PBXBuildFile; fileRef = BADC55736C5C4F334C4B1BC5 /* Session.swift */; };
+		FC2D8DBC8320DB5E1F7DF8EB /* MarkdownText.swift in Mac */ = {isa = PBXBuildFile; fileRef = 8866C32D3FD4A5BF201173B6 /* MarkdownText.swift */; };
+		FCD86489C706BAE4FE0BF770 /* Assets.xcassets in Mac */ = {isa = PBXBuildFile; fileRef = D6BC9A7618CC172CAA9E3CB9 /* Assets.xcassets */; };
+		4876C992CA662687A9FA60FA /* SharedViews.swift in Mac */ = {isa = PBXBuildFile; fileRef = 67A2FCE6778D6A9E9D31C380 /* SharedViews.swift */; };
+		30E68350AD1583B1CD2BCB78 /* SharedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67A2FCE6778D6A9E9D31C380 /* SharedViews.swift */; };
+		38D463B78D69AF7C5BA865CF /* Chat.swift in Mac */ = {isa = PBXBuildFile; fileRef = 5FABF6D78C6C84818F885278 /* Chat.swift */; };
+		59FC8444C69FF188FA527844 /* ChatCards.swift in Mac */ = {isa = PBXBuildFile; fileRef = C3B4F2887C8E6E93155F03A2 /* ChatCards.swift */; };
+		6E736AFF5E79F8DEE49338E3 /* ChatFiles.swift in Mac */ = {isa = PBXBuildFile; fileRef = 69E3CE02BF1194FCE3779600 /* ChatFiles.swift */; };
+		5C2D632B3AAF05F0CF9588F1 /* ChatOutputs.swift in Mac */ = {isa = PBXBuildFile; fileRef = 7AB8A3108C521588228D4E7C /* ChatOutputs.swift */; };
+		57973559FB70CB3EBB55880D /* Routines.swift in Mac */ = {isa = PBXBuildFile; fileRef = DAC93C752A6D87D6F086AB7A /* Routines.swift */; };
+		9C2A85E34CA4633404857E4F /* Watches.swift in Mac */ = {isa = PBXBuildFile; fileRef = B430F21520A2435290AF59B2 /* Watches.swift */; };
+		610CCB5F6C5B9BA338E32379 /* Settings.swift in Mac */ = {isa = PBXBuildFile; fileRef = 4D5783F752194A08485376BF /* Settings.swift */; };
+		EF1C29680AB4B8406180047A /* Activity.swift in Mac */ = {isa = PBXBuildFile; fileRef = 0C90B4764FC9C28307AE5CB4 /* Activity.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -40,6 +58,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 1342C8997A95D14A4A53E5B9;
 			remoteInfo = SixtySix;
+		};
+		C992B0CA4A94396A60836EDF /* Mac test target proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA4B60A0CF268C1FD55FD32B /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2BC56881B54899546499D25A;
+			remoteInfo = SixtySixMac;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -64,6 +89,12 @@
 		69E3CE02BF1194FCE3779600 /* ChatFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatFiles.swift; sourceTree = "<group>"; };
 		7AB8A3108C521588228D4E7C /* ChatOutputs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatOutputs.swift; sourceTree = "<group>"; };
 		B430F21520A2435290AF59B2 /* Watches.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Watches.swift; sourceTree = "<group>"; };
+		3A3569FBFE17E0A67438E004 /* MacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacApp.swift; sourceTree = "<group>"; };
+		EDC1C175360CCF66EFBCE7FD /* MacChats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacChats.swift; sourceTree = "<group>"; };
+		0D140B4E0FD0B674BA88301B /* MacJourneys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacJourneys.swift; sourceTree = "<group>"; };
+		79EE55E8572565517C58F00E /* SixtySixMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SixtySixMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0C71DD55D2EBB19753A5D578 /* SixtySixMacUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = SixtySixMacUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		67A2FCE6778D6A9E9D31C380 /* SharedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -81,6 +112,7 @@
 				8866C32D3FD4A5BF201173B6 /* MarkdownText.swift */,
 				83D83C64C4B4A16748463B21 /* Models.swift */,
 				DAC93C752A6D87D6F086AB7A /* Routines.swift */,
+				67A2FCE6778D6A9E9D31C380 /* SharedViews.swift */,
 				BADC55736C5C4F334C4B1BC5 /* Session.swift */,
 				4D5783F752194A08485376BF /* Settings.swift */,
 				B430F21520A2435290AF59B2 /* Watches.swift */,
@@ -103,6 +135,8 @@
 				7EFBDC330AD5444E43CA9923 /* 66 */,
 				8DBABDEDF19E3D4975663F03 /* 66Tests */,
 				BD951ED826A5E170514E223B /* 66UITests */,
+				A1C976B302B148719BB8F003 /* 66MacUITests */,
+				6EC697CED4BB2903AC4C06ED /* 66Mac */,
 				DDC7001647EC5289EFA1A95F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -121,6 +155,8 @@
 				26204D87337D446F4D31EBEF /* SixtySix.app */,
 				1E1622D5FB56C7EB40814D30 /* SixtySixTests.xctest */,
 				BE56D76CBA6573F63E07693A /* SixtySixUITests.xctest */,
+				0C71DD55D2EBB19753A5D578 /* SixtySixMacUITests.xctest */,
+				79EE55E8572565517C58F00E /* SixtySixMac.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -131,6 +167,23 @@
 				647E1C295FF5463958B301B0 /* chat.sse */,
 			);
 			path = Fixtures;
+			sourceTree = "<group>";
+		};
+		6EC697CED4BB2903AC4C06ED /* 66Mac */ = {
+			isa = PBXGroup;
+			children = (
+				3A3569FBFE17E0A67438E004 /* MacApp.swift */,
+				EDC1C175360CCF66EFBCE7FD /* MacChats.swift */,
+			);
+			path = 66Mac;
+			sourceTree = "<group>";
+		};
+		A1C976B302B148719BB8F003 /* 66MacUITests */ = {
+			isa = PBXGroup;
+			children = (
+				0D140B4E0FD0B674BA88301B /* MacJourneys.swift */,
+			);
+			path = 66MacUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -191,6 +244,35 @@
 			productReference = 1E1622D5FB56C7EB40814D30 /* SixtySixTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		2BC56881B54899546499D25A /* SixtySixMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 894E7583D84471806DBDEBDD /* SixtySixMac configurations */;
+			buildPhases = (
+				79F978A6A9CCFD485F1F4E49 /* SixtySixMac Sources */,
+				4F0219AFCB8ACF3088C86556 /* SixtySixMac Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = SixtySixMac;
+			productName = SixtySixMac;
+			productReference = 79EE55E8572565517C58F00E /* SixtySixMac.app */;
+			productType = "com.apple.product-type.application";
+		};
+		5681AC802282D10F4C69EDB0 /* SixtySixMacUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AE623C485C242B8E04F0BC51 /* SixtySixMacUITests configurations */;
+			buildPhases = (
+				49AACE47A8E8D27B4C403F71 /* SixtySixMacUITests Sources */,
+			);
+			buildRules = ();
+			dependencies = (
+				5F86F919B98E058BC6833B4D /* Mac test dependency */,
+			);
+			name = SixtySixMacUITests;
+			productName = SixtySixMacUITests;
+			productReference = 0C71DD55D2EBB19753A5D578 /* SixtySixMacUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -202,6 +284,9 @@
 				TargetAttributes = {
 					33F6F29CE15E4EDEF736B61F = {
 						TestTargetID = 1342C8997A95D14A4A53E5B9;
+					};
+					5681AC802282D10F4C69EDB0 = {
+						TestTargetID = 2BC56881B54899546499D25A;
 					};
 				};
 			};
@@ -222,6 +307,8 @@
 				1342C8997A95D14A4A53E5B9 /* SixtySix */,
 				692AF3C6EB2145DF17196A39 /* SixtySixTests */,
 				33F6F29CE15E4EDEF736B61F /* SixtySixUITests */,
+				5681AC802282D10F4C69EDB0 /* SixtySixMacUITests */,
+				2BC56881B54899546499D25A /* SixtySixMac */,
 			);
 		};
 /* End PBXProject section */
@@ -240,6 +327,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				8597FBD12284EF78BD8B043E /* chat.sse in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4F0219AFCB8ACF3088C86556 /* SixtySixMac Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FCD86489C706BAE4FE0BF770 /* Assets.xcassets in Mac */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -277,8 +372,39 @@
 				0F353B5592DCEA59198E2CD2 /* MarkdownText.swift in Sources */,
 				9A3403517E1322054A3A77AD /* Models.swift in Sources */,
 				4A4B28AE6C1BE2048403E505 /* Routines.swift in Sources */,
+				30E68350AD1583B1CD2BCB78 /* SharedViews.swift in Sources */,
 				3CAB1BB433F30A2B1ACB5BA7 /* Session.swift in Sources */,
 				25E37B1D145EA7866B99AF08 /* Settings.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		79F978A6A9CCFD485F1F4E49 /* SixtySixMac Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5ACF1D5B554B0593AA92F05F /* MacApp.swift in Mac */,
+				36F4717C344309EC3CE31B8B /* MacChats.swift in Mac */,
+				32A43380ECAD501A37A73DC5 /* API.swift in Mac */,
+				CDF8FCEE3327A30FACC0203E /* Models.swift in Mac */,
+				4876C992CA662687A9FA60FA /* SharedViews.swift in Mac */,
+				38D463B78D69AF7C5BA865CF /* Chat.swift in Mac */,
+				59FC8444C69FF188FA527844 /* ChatCards.swift in Mac */,
+				6E736AFF5E79F8DEE49338E3 /* ChatFiles.swift in Mac */,
+				5C2D632B3AAF05F0CF9588F1 /* ChatOutputs.swift in Mac */,
+				57973559FB70CB3EBB55880D /* Routines.swift in Mac */,
+				9C2A85E34CA4633404857E4F /* Watches.swift in Mac */,
+				610CCB5F6C5B9BA338E32379 /* Settings.swift in Mac */,
+				EF1C29680AB4B8406180047A /* Activity.swift in Mac */,
+				8ABEB2B42655977EFF8EE38D /* Session.swift in Mac */,
+				FC2D8DBC8320DB5E1F7DF8EB /* MarkdownText.swift in Mac */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		49AACE47A8E8D27B4C403F71 /* SixtySixMacUITests Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8C26F62266C71DCA1F361D75 /* MacJourneys.swift in Mac */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -294,6 +420,11 @@
 			isa = PBXTargetDependency;
 			target = 1342C8997A95D14A4A53E5B9 /* SixtySix */;
 			targetProxy = 9A483B9CF0571C8B678725DA /* PBXContainerItemProxy */;
+		};
+		5F86F919B98E058BC6833B4D /* Mac test dependency */ = {
+			isa = PBXTargetDependency;
+			target = 2BC56881B54899546499D25A /* SixtySixMac */;
+			targetProxy = C992B0CA4A94396A60836EDF /* Mac test target proxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -531,6 +662,73 @@
 			};
 			name = Debug;
 		};
+		FAA6F46D99E04EC987C886DE /* SixtySixMac Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.sixtysix.mac;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				TARGETED_DEVICE_FAMILY = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = Tint;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_KEY_CFBundleDisplayName = 66;
+				MARKETING_VERSION = 0.1.0;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = "Debug-Info.plist";
+			};
+			name = Debug;
+		};
+		BC5E35497C8291E4D0E9B59D /* SixtySixMac Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.sixtysix.mac;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				TARGETED_DEVICE_FAMILY = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = Tint;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_KEY_CFBundleDisplayName = 66;
+				MARKETING_VERSION = 0.1.0;
+				ENABLE_HARDENED_RUNTIME = YES;
+			};
+			name = Release;
+		};
+		C6D9EFD24E469E8D7892D6C5 /* SixtySixMacUITests Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.sixtysix.mac.ui-tests;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				TARGETED_DEVICE_FAMILY = "";
+				TEST_TARGET_NAME = SixtySixMac;
+			};
+			name = Debug;
+		};
+		92A09A82FC1427B1E245B5FE /* SixtySixMacUITests Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.sixtysix.mac.ui-tests;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				TARGETED_DEVICE_FAMILY = "";
+				TEST_TARGET_NAME = SixtySixMac;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -569,6 +767,24 @@
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
+		};
+		894E7583D84471806DBDEBDD /* SixtySixMac configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FAA6F46D99E04EC987C886DE /* SixtySixMac Debug */,
+				BC5E35497C8291E4D0E9B59D /* SixtySixMac Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AE623C485C242B8E04F0BC51 /* SixtySixMacUITests configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C6D9EFD24E469E8D7892D6C5 /* SixtySixMacUITests Debug */,
+				92A09A82FC1427B1E245B5FE /* SixtySixMacUITests Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
 	};

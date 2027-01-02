@@ -27,21 +27,6 @@ import UIKit
     }
 }
 
-extension Color {
-    static let ink = Color(red: 16/255, green: 16/255, blue: 16/255)
-    static let panel = Color(red: 28/255, green: 28/255, blue: 28/255)
-    static let gold = Color(red: 1, green: 182/255, blue: 18/255)
-    static let outgoing = Color(red: 60/255, green: 48/255, blue: 22/255)
-}
-
-struct Skyline: View {
-    var body: some View {
-        Image("Skyline", label: Text("Sunrise over the Pittsburgh skyline"))
-            .resizable().interpolation(.none).scaledToFit().accessibilityHidden(true)
-    }
-}
-
-
 struct SignIn: View {
     let session: Session
     @State private var address = ""
@@ -146,31 +131,3 @@ struct Tabs: View {
 }
 
 enum ChatRoute: Hashable { case chat(Int, String?), new(UUID) }
-
-struct FailureView: View {
-    let title: String
-    let detail: String?
-    let retry: () -> Void
-    var body: some View {
-        ContentUnavailableView {
-            Label(title, systemImage: "wifi.exclamationmark")
-        } description: {
-            if let detail { Text(detail) }
-        } actions: {
-            Button("Try again", action: retry).buttonStyle(.bordered)
-        }
-    }
-}
-
-func dateLabel(_ value: String, timeZone: String? = nil) -> String {
-    let date = (try? Date(value, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true).timeZone(separator: .colon)))
-        ?? (try? Date.ISO8601FormatStyle().parse(value))
-    guard let date else { return value }
-    return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened,
-                                           timeZone: timeZone.flatMap(TimeZone.init(identifier:)) ?? .current))
-}
-
-func externalURL(_ raw: String?) -> URL? {
-    guard let raw, let url = URL(string: raw), url.scheme == "https" || url.scheme == "http", url.host != nil else { return nil }
-    return url
-}

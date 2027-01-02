@@ -1,8 +1,8 @@
-# 66 for iPhone
+# 66 for iPhone and Mac
 
 The SwiftUI app connects to the 66 service and loads chats from it. It remembers the last chat’s ID and keeps the API key in the device-only Keychain, accessible while the phone is unlocked. See the [Xcode project](../ios/SixtySix.xcodeproj/project.pbxproj) for the minimum iOS version.
 
-## Run locally
+## Run on iPhone
 
 Open [`ios/SixtySix.xcodeproj`](../ios/SixtySix.xcodeproj) in Xcode and select the **SixtySix** scheme. To run the unsigned unit tests from the repository root, use `xcrun simctl list devices available` to find an iPhone simulator’s ID and substitute it below.
 
@@ -32,3 +32,26 @@ The native journeys use a disposable local service with fixture data. After inst
 4. On the iPhone, accept the TestFlight invitation, install 66, and connect Tailscale. Enter the private HTTPS server address and the same API key used on the web. Send a message and wait for its reply to verify the connection.
 
 Connect or reauthorize Google in the web app on the server. On the iPhone, you can edit the saved settings, use existing connections, and copy editable Gmail reply suggestions.
+
+## Run on Mac
+
+In the same Xcode project, select **SixtySixMac → My Mac** and run. Sign in with your server’s private HTTPS address and API key. Use **⌘N** to start a chat and **⌘Return** to send.
+
+Use **Message options** beside the composer to attach files or paste an attachment. Review the model input before sending. Open a sent attachment’s menu to download or delete it.
+
+Use **Message actions** beside a reply to save an editable draft or comparison, save a memory, or inspect the memories used in the reply. Open saved outputs from the transcript or **Conversation options**. Review a research brief in chat before starting it.
+
+The sidebar opens **Routines**, **Watches**, **Activity**, and **Settings**. Review and activate watch drafts in chat. Open a watch from **Watches** or **Activity** to inspect its checks and alerts or jump back to its chat.
+
+To run the Mac smoke test, start the disposable service on its Mac test port from the repository root after installing dependencies.
+
+```sh
+node ios/test-service.mjs "$(mktemp -d)" 4966
+```
+
+In another terminal, run the Mac scheme’s UI test. It uses a separate login Keychain entry for fixture credentials.
+
+```sh
+xcodebuild -project ios/SixtySix.xcodeproj -scheme SixtySixMac \
+  -destination 'platform=macOS' -parallel-testing-enabled NO test
+```

@@ -1,6 +1,6 @@
 # 66
 
-A single-owner personal assistant for Linux Mint with web and iPhone clients. Chat streams through Cloudflare AI Gateway and persists locally. Briefing routines can draw from Calendar, Gmail, GitHub, and public web sources.
+A single-owner personal assistant for Linux Mint with web, iPhone, and Mac clients. Chat streams through Cloudflare AI Gateway and persists locally. Briefing routines can draw from Calendar, Gmail, GitHub, and public web sources.
 
 Install the Node.js version in [.nvmrc](.nvmrc). Copy [.env.example](.env.example) to `.env` and fill in the owner and gateway settings.
 
@@ -16,4 +16,4 @@ Run `npm run check` and `npm test` to verify changes. Run `npm run build` to bui
 
 - [Using 66](docs/using-66.md)
 - [Linux Mint service](docs/linux-mint-service.md)
-- [66 for iPhone](docs/ios.md)
+- [66 for iPhone and Mac](docs/ios.md)

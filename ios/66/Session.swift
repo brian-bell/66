@@ -3,6 +3,12 @@ import Network
 import Observation
 import Security
 
+#if DEBUG && os(macOS)
+private var isolatedMacTestAccount: Bool {
+    ProcessInfo.processInfo.arguments.contains("-test-keychain")
+}
+#endif
+
 @MainActor
 protocol CredentialStore {
     func load() throws -> Credentials?
@@ -12,8 +18,19 @@ protocol CredentialStore {
 
 struct KeychainStore: CredentialStore {
     private var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "app.sixtysix.ios",
-         kSecAttrAccount as String: "server", kSecAttrSynchronizable as String: false]
+        #if os(macOS)
+        let service = Bundle.main.bundleIdentifier ?? "app.sixtysix.mac"
+        #if DEBUG
+        let account = isolatedMacTestAccount ? "test-server" : "server"
+        #else
+        let account = "server"
+        #endif
+        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                kSecAttrAccount as String: account]
+        #else
+        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "app.sixtysix.ios",
+                kSecAttrAccount as String: "server", kSecAttrSynchronizable as String: false]
+        #endif
     }
 
     func load() throws -> Credentials? {
@@ -29,8 +46,12 @@ struct KeychainStore: CredentialStore {
 
     func save(_ credentials: Credentials) throws {
         let data = try JSONEncoder().encode(credentials)
+        #if os(macOS)
+        let values: [String: Any] = [kSecValueData as String: data]
+        #else
         let values: [String: Any] = [kSecValueData as String: data,
                                      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        #endif
         let updated = SecItemUpdate(query as CFDictionary, values as CFDictionary)
         if updated == errSecItemNotFound {
             guard SecItemAdd(query.merging(values) { _, new in new } as CFDictionary, nil) == errSecSuccess else {
@@ -45,7 +66,13 @@ struct KeychainStore: CredentialStore {
     }
 
     struct KeychainFailure: LocalizedError {
-        var errorDescription: String? { "Couldn’t access this iPhone’s Keychain. Unlock your iPhone and try again." }
+        var errorDescription: String? {
+            #if os(macOS)
+            "Couldn’t access this Mac’s Keychain. Unlock your login keychain and try again."
+            #else
+            "Couldn’t access this iPhone’s Keychain. Unlock your iPhone and try again."
+            #endif
+        }
     }
 }
 
@@ -69,9 +96,16 @@ final class MemoryStore: CredentialStore {
     private var lastPath: NWPath?
     private var clearPending = false
     private var restored = false
+    private var lastChatKey: String {
+        #if DEBUG && os(macOS)
+        return isolatedMacTestAccount ? "testLastChat" : "lastChat"
+        #else
+        return "lastChat"
+        #endif
+    }
     var lastChat: Int? {
-        get { UserDefaults.standard.object(forKey: "lastChat") as? Int }
-        set { UserDefaults.standard.set(newValue, forKey: "lastChat") }
+        get { UserDefaults.standard.object(forKey: lastChatKey) as? Int }
+        set { UserDefaults.standard.set(newValue, forKey: lastChatKey) }
     }
 
     init() {

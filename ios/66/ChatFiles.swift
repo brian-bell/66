@@ -87,7 +87,7 @@ struct PDFPagePicker: View {
                 }
             } header: { Text("Select up to \(ChatFilePicker.maximumPages) pages") }
         }
-        .navigationTitle(selection.upload.name).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(selection.upload.name).inlineNavigationTitle()
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) { Button("Attach") { attach(pages.sorted()) }.disabled(pages.isEmpty) }
@@ -114,7 +114,7 @@ struct FilePreview: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding()
         }
-        .navigationTitle(file.name).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(file.name).inlineNavigationTitle()
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
     }
 }
@@ -146,7 +146,7 @@ struct SentFile: View {
         .confirmationDialog("Delete this attachment?", isPresented: $deleting) {
             Button("Delete file", role: .destructive) { remove() }
         }
-        .sheet(item: $fileShare) { ExportSheet(item: $0) }
+        .chatExporter($fileShare) { error = $0.localizedDescription }
     }
 
     private func fetch() {

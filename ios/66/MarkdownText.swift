@@ -31,7 +31,7 @@ struct MarkdownText: View {
                             Text(language ?? "Code").font(.caption.monospaced()).foregroundStyle(.secondary)
                             Spacer()
                             Button("Copy code", systemImage: "doc.on.doc") {
-                                UIPasteboard.general.string = String(block.text.characters)
+                                copyText(String(block.text.characters))
                             }.font(.footnote).frame(minHeight: 44)
                         }.padding(.horizontal, 12)
                         Divider()
@@ -139,4 +139,9 @@ struct MarkdownText: View {
         }
         return groupTables(blocks)
     }
+}
+
+func externalURL(_ raw: String?) -> URL? {
+    guard let raw, let url = URL(string: raw), url.scheme == "https" || url.scheme == "http", url.host != nil else { return nil }
+    return url
 }

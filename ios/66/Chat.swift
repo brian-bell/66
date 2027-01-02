@@ -2,7 +2,14 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 import PDFKit
+import ImageIO
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
+#if os(iOS)
 struct Chats: View {
     @Environment(Session.self) private var session
     let api: API
@@ -54,7 +61,7 @@ struct Chats: View {
         } catch {
             guard !Task.isCancelled else { return }
             conversations = nil
-            failure = "Check that Tailscale is connected on this iPhone."
+            failure = "Check that Tailscale is connected on this device."
         }
     }
     private func startBriefing() {
@@ -72,6 +79,8 @@ struct Chats: View {
     }
 }
 
+#endif
+
 struct Chat: View {
     @Environment(Session.self) private var session
     let api: API
@@ -79,6 +88,7 @@ struct Chat: View {
     let selectedBriefing: String?
     let push: (Int, String?) -> Void
     let newChat: () -> Void
+    var onCreated: ((Int) -> Void)? = nil
 
     @State private var createdID: Int?
     @State private var conversation: Conversation?
@@ -222,7 +232,7 @@ struct Chat: View {
                     }
                     if id != nil, transcript == nil, connection == .reconnecting {
                         Text("Couldn’t reach 66").font(.headline)
-                        Text("Check that Tailscale is connected on this iPhone.").foregroundStyle(.secondary)
+                        Text("Check that Tailscale is connected on this device.").foregroundStyle(.secondary)
                     }
                     if let id {
                         ForEach(visibleMessages) { message in
@@ -231,8 +241,11 @@ struct Chat: View {
                                     Text(correction.stateLabel).font(.caption.weight(.semibold)).foregroundStyle(Color.gold)
                                         .frame(maxWidth: .infinity, alignment: .trailing)
                                 }
-                                ChatRow(message: message, api: api, conversation: id, open: push)
-                            }.id(message.id).contextMenu { messageActions(message) }
+                                messageRow(message, conversation: id)
+                            }.id(message.id)
+                            #if os(iOS)
+                            .contextMenu { messageActions(message) }
+                            #endif
                             ForEach(artifacts.filter { $0.sourceTurnId == message.id }) { artifact in
                                 Button { selectedArtifact = artifact } label: { Label(artifact.title, systemImage: "doc.text") }
                                     .buttonStyle(.bordered)
@@ -256,7 +269,11 @@ struct Chat: View {
                     if let id, conversation?.kind == "skill", !hasSkillReport {
                         SkillProgress(api: api, conversation: id)
                     }
-                }.scrollTargetLayout().frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                }
+                .scrollTargetLayout()
+                .frame(maxWidth: chatWidth, alignment: .leading)
+                .padding(16)
+                .frame(maxWidth: .infinity)
             }
             .defaultScrollAnchor(isBriefing ? .top : .bottom, for: .initialOffset)
             .scrollPosition($position)
@@ -274,20 +291,22 @@ struct Chat: View {
             .overlay(alignment: .bottomTrailing) {
                 if !bottomVisible || historyWindow != nil {
                     Button(action: jumpLatest) {
-                        Label("Jump to latest", systemImage: "arrow.down").labelStyle(.iconOnly).foregroundStyle(Color.ink)
+                        Label("Jump to latest", systemImage: "arrow.down").labelStyle(.iconOnly).foregroundStyle(Color.onAccent)
                     }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).padding()
                 }
             }
             composer
         }
         .background(Color.ink)
+        #if os(iOS)
         .toolbarBackground(Color.ink, for: .navigationBar)
         .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        #endif
         .navigationTitle(conversation?.title ?? (isBriefing ? "Briefing" : "New chat"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarVisibility(.hidden, for: .tabBar)
+        .inlineNavigationTitle()
+        .hidePhoneTabs()
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: conversationToolbarPlacement) {
                 Menu {
                     if id != nil { Button("New chat", systemImage: "square.and.pencil", action: newChat) }
                     if id == nil, capabilities?.privateContext == true {
@@ -326,12 +345,12 @@ struct Chat: View {
                             Button(memory.text.isEmpty ? "Done" : "Cancel") { savingMemory = nil }
                         }
                     }
-            }.tint(.gold)
+            }.editorSheetSize().tint(.actionTint)
         }
         .sheet(item: $inspectingContext) { message in
             NavigationStack {
                 RetrievedMemorySettings(api: api, path: "\(path)/context?entryId=\(message.id)")
-            }.tint(.gold)
+            }.editorSheetSize().tint(.actionTint)
         }
         .sheet(isPresented: $choosingProject) {
             NavigationStack {
@@ -343,7 +362,7 @@ struct Chat: View {
                         Button("Cancel") { choosingProject = false }
                     }
                 }
-            }.tint(.gold)
+            }.editorSheetSize().tint(.actionTint)
         }
         .photosPicker(isPresented: $pickerOpen, selection: $photo, matching: .images)
         .photosPicker(isPresented: $multiPhotoPicker, selection: $photos, maxSelectionCount: max(1, attachmentCapacity), matching: .images)
@@ -369,10 +388,10 @@ struct Chat: View {
                 PDFPagePicker(selection: selection) { pages in
                     uploadPDF(selection, pages: pages)
                 }
-            }.tint(.gold)
+            }.editorSheetSize().tint(.actionTint)
         }
         .sheet(item: $attachmentPreview) { item in
-            NavigationStack { FilePreview(file: item.file, image: item.image) }.tint(.gold)
+            NavigationStack { FilePreview(file: item.file, image: item.image) }.editorSheetSize().tint(.actionTint)
         }
         .task(id: photo) {
             guard let photo else { return }
@@ -400,16 +419,14 @@ struct Chat: View {
                 return parsed.map(recent.contains) ?? false
             }
         }
-        .sheet(item: $export) { item in
-            ExportSheet(item: item)
-        }
+        .chatExporter($export) { failure = $0.localizedDescription }
         .sheet(isPresented: $searching) {
             NavigationStack {
                 SearchChat(api: api, path: path) { entry in
                     searching = false
                     openHistory(entry)
                 }
-            }.tint(.gold)
+            }.editorSheetSize().tint(.actionTint)
         }
         .sheet(item: $editingMessage) { message in
             NavigationStack {
@@ -417,7 +434,7 @@ struct Chat: View {
                     editingMessage = nil
                     revise("edit", message: message, text: text)
                 }
-            }.tint(.gold)
+            }.editorSheetSize().tint(.actionTint)
         }
         .sheet(item: $editingControl) { item in
             NavigationStack {
@@ -425,10 +442,10 @@ struct Chat: View {
                     editingControl = nil
                     updateControl(.init(action: "edit", requestId: item.requestId, text: text))
                 }
-            }.tint(.gold)
+            }.editorSheetSize().tint(.actionTint)
         }
         .sheet(item: $selectedArtifact) { artifact in
-            NavigationStack { ArtifactEditor(api: api, path: path, initial: artifact) { replaceArtifact($0) } }.tint(.gold)
+            NavigationStack { ArtifactEditor(api: api, path: path, initial: artifact) { replaceArtifact($0) } }.editorSheetSize().tint(.actionTint)
         }
         .sheet(item: $makingArtifact) { item in
             NavigationStack {
@@ -437,7 +454,7 @@ struct Chat: View {
                     replaceArtifact(artifact)
                     selectedArtifact = artifact
                 }
-            }.tint(.gold)
+            }.editorSheetSize().tint(.actionTint)
         }
         .task(id: StreamKey(id: id, wake: session.wake, reload: reload)) {
             if let id { await stream(id) }
@@ -456,6 +473,14 @@ struct Chat: View {
                 } while !Task.isCancelled
             } catch { }
         }
+    }
+
+    private var conversationToolbarPlacement: ToolbarItemPlacement {
+        #if os(macOS)
+        .automatic
+        #else
+        .topBarTrailing
+        #endif
     }
 
     private struct ArtifactRefresh: Hashable { let id, entry: Int?; let enabled: Bool; let wake: Int }
@@ -558,25 +583,48 @@ struct Chat: View {
                             Button(controlMode ? "Send correction" : "Queue follow-up", systemImage: "text.badge.plus") { controlMode.toggle() }
                         }
                     } label: {
-                        Label("Message options", systemImage: "plus").labelStyle(.iconOnly).frame(width: 44, height: 44)
-                            .background(Color.panel, in: .circle)
+                        Label("Message options", systemImage: "plus").labelStyle(.iconOnly)
+                            #if os(iOS)
+                            .frame(width: 44, height: 44).background(Color.panel, in: .circle)
+                            #endif
                     }.disabled(importing || sending)
+                    #if os(macOS)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    #endif
                 }
                 TextField(composerPrompt, text: $draft, axis: .vertical)
                     .accessibilityIdentifier("chat-message").focused($composerFocused).lineLimit(1...5).padding(10)
                     .frame(minHeight: 44).background(Color.panel, in: .rect(cornerRadius: 14)).disabled(sending)
                 if let active = progress.activeSubmissionId, progress.status == .running {
                     Button { stop(active) } label: {
-                        Label("Stop", systemImage: "stop.fill").labelStyle(.iconOnly).foregroundStyle(Color.ink)
+                        Label("Stop", systemImage: "stop.fill").labelStyle(.iconOnly).foregroundStyle(Color.onAccent)
                     }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).disabled(stopping)
                 }
                 if progress.status != .running || controlsEnabled {
                     Button(action: send) {
-                        Label(sendLabel, systemImage: "arrow.up").labelStyle(.iconOnly).foregroundStyle(Color.ink)
-                    }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).disabled(!canSend)
+                        Label(sendLabel, systemImage: "arrow.up").labelStyle(.iconOnly).foregroundStyle(Color.onAccent)
+                    }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).disabled(!canSend)
+                    #if os(macOS)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    #endif
                 }
             }
-        }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+        }
+        .frame(maxWidth: chatWidth, alignment: .leading)
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    private var chatWidth: CGFloat {
+        #if os(macOS)
+        760
+        #else
+        .infinity
+        #endif
     }
 
     private var composerPrompt: String {
@@ -721,6 +769,7 @@ struct Chat: View {
             do {
                 let result: FirstTurnAccepted = try await api.post("/api/conversations/first-turn", turn, timeout: timeout)
                 createdID = result.conversationId
+                onCreated?(result.conversationId)
                 return result.entryId
             } catch APIError.status(404, _) { }
         }
@@ -731,6 +780,7 @@ struct Chat: View {
                                                                                                             mode: turn.mode, projectId: turn.projectId))
             thread = created.id
             createdID = thread
+            onCreated?(thread)
         }
         var submitted = turn
         submitted.mode = nil
@@ -842,10 +892,30 @@ struct Chat: View {
         position.scrollTo(edge: .bottom)
     }
 
+    @ViewBuilder private func messageRow(_ message: Message, conversation: Int) -> some View {
+        #if os(macOS)
+        HStack(alignment: .top, spacing: 8) {
+            ChatRow(message: message, api: api, conversation: conversation, open: push)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Menu {
+                messageActions(message)
+            } label: {
+                Label("Message actions", systemImage: "ellipsis").labelStyle(.iconOnly)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityIdentifier("message-actions-\(message.id)")
+        }
+        #else
+        ChatRow(message: message, api: api, conversation: conversation, open: push)
+        #endif
+    }
+
     @ViewBuilder private func messageActions(_ message: Message) -> some View {
         let watchEntry = message.watchDraft == true || message.watchAlert == true
         if !message.text.isEmpty {
-            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
+            Button("Copy", systemImage: "doc.on.doc") { copyText(message.text) }
             if ordinary, !isTemporary, !watchEntry {
                 Button("Save to memories", systemImage: "bookmark") {
                     let source = id.flatMap { value in
@@ -1108,7 +1178,8 @@ struct ChatExport: Identifiable {
     var type: UTType = .json
 }
 
-struct ExportSheet: UIViewControllerRepresentable {
+#if os(iOS)
+private struct ExportSheet: UIViewControllerRepresentable {
     let item: ChatExport
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let attachment = NSItemProvider()
@@ -1124,6 +1195,41 @@ struct ExportSheet: UIViewControllerRepresentable {
         return UIActivityViewController(activityItemsConfiguration: configuration)
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+#else
+private struct ExportDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.data]
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+#endif
+
+extension View {
+    @ViewBuilder
+    func chatExporter(_ export: Binding<ChatExport?>, onFailure: @escaping (Error) -> Void) -> some View {
+        #if os(macOS)
+        fileExporter(
+            isPresented: Binding(get: { export.wrappedValue != nil }, set: { if !$0 { export.wrappedValue = nil } }),
+            document: export.wrappedValue.map { ExportDocument(data: $0.data) },
+            contentType: export.wrappedValue?.type ?? .data,
+            defaultFilename: export.wrappedValue?.name
+        ) { result in
+            if case .failure(let error) = result { onFailure(error) }
+        }
+        #else
+        sheet(item: export) { ExportSheet(item: $0) }
+        #endif
+    }
 }
 
 private struct ChatRow: View {
@@ -1188,11 +1294,19 @@ private struct Outgoing: View {
 struct PhotoThumbnail: View {
     let image: ChatImage
     var body: some View {
-        if let decoded = UIImage(data: image.data) {
-            Image(uiImage: decoded).resizable().scaledToFit().clipShape(.rect(cornerRadius: 8))
+        if let decoded = decodedImage {
+            decoded.resizable().scaledToFit().clipShape(.rect(cornerRadius: 8))
                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.1), lineWidth: 1) }
                 .accessibilityLabel("Attached photo")
         }
+    }
+
+    private var decodedImage: Image? {
+        #if os(macOS)
+        NSImage(data: image.data).map(Image.init(nsImage:))
+        #else
+        UIImage(data: image.data).map(Image.init(uiImage:))
+        #endif
     }
 }
 
@@ -1206,10 +1320,21 @@ extension ChatImage {
                 kCGImageSourceThumbnailMaxPixelSize: size
             ]
             if let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-               let bytes = UIImage(cgImage: thumb).jpegData(compressionQuality: 0.86), bytes.count <= 3_000_000 {
+               let bytes = jpegData(thumb), bytes.count <= 3_000_000 {
                 return ChatImage(mimeType: "image/jpeg", data: bytes)
             }
         }
         return nil
+    }
+
+    private static func jpegData(_ image: CGImage) -> Data? {
+        #if os(macOS)
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.86] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
+        #else
+        return UIImage(cgImage: image).jpegData(compressionQuality: 0.86)
+        #endif
     }
 }
